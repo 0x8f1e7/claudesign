@@ -3,12 +3,13 @@
 // in a tab. Files and folders are managed from a card's menu (right-click, or the menu key) and by
 // key on the focused card: rename, move to another folder, delete to the Trash, restore from it.
 
-import { askDeleteSystem } from "./delete-system.js";
+import { askDeleteSystem, deletedWords } from "./delete-system.js";
+import { copySystem, copiedWords } from "./system-copy.js";
 import { whileBusy, together } from "./busy.js";
 import { icon } from "./icons.js";
 import { viewRect, zoomOf } from "./view-rect.js";
-import { start as startModelState, checkNow } from "./model-state.js";
-import { ACTION_TARGET } from "./model-words.mjs";
+import { start as startModelState, checkNow, readNow, modelState, onModelState, chosen, OFF } from "./model-state.js";
+import { ACTION_TARGET, wordsFor, sayFor } from "./model-words.mjs";
 import { initSettings, keepCut, homePath } from "./settings.js";
 import { initFirstRun } from "./first-run.js";
 import { chatgptSite } from "./settings-models.js";
@@ -32,8 +33,12 @@ export function initDashboard(root, deps) {
   const view = { folder: null, sub: null, query: "", layout: "grid", recents: false, trash: false, trashed: null, systems: false, systemList: null, system: null }; // sub: the subfolder shown inside the folder, by id
   try { if (localStorage.getItem("baker.layout") === "list") view.layout = "list"; } catch {}
   let thumbs = [];
+  let landed = false, left = null; // shown since the page loaded; the view left for it (resume)
   let importing = null; // { name } of a file's zip while it is imported (Shell S1)
   let shownFolder = null; // the folder the dashboard shows (draw), or null
+  let startGate = null; // the new-file page's readiness subscription, while it is shown
+  const PLAN_HINT = "Claudesign plans the screens and their states first and shows you the plan. Nothing is built until you approve it.";
+  const QUICK_HINT = "Claudesign makes the file and starts building at once. It asks you in the chat when it needs to know more, and you refine from there.";
   // What the designer last used, the pointer or the keys: a dialog opened after a press or a drop shows no focus ring until a key is pressed (F2).
   let byPointer = false;
   for (const [type, pointer] of [["pointerdown", true], ["drop", true], ["keydown", false]]) addEventListener(type, () => { byPointer = pointer; }, true);
@@ -54,9 +59,14 @@ export function initDashboard(root, deps) {
         t.iframe.addEventListener("load", () => box.classList.add("ready"), { once: true });
         setTimeout(() => box.classList.add("ready"), 5000);
         box.replaceChildren(t.iframe);
+        widths.set(box, t.width); sized.observe(box);
       }, () => {});
     }
   }, { rootMargin: "200px" });
+  // A thumbnail is scaled again whenever its card's width changes (the window, the grid's columns), at once, with no
+  // transition (S4a §3.5, W9; L1). Figma's grid rescales its thumbnails live too. Disconnected with the thumbnails in draw().
+  const widths = new WeakMap();
+  const sized = new ResizeObserver((entries) => { for (const e of entries) { const w = widths.get(e.target), f = e.target.firstElementChild; if (w && f) f.style.transform = `scale(${e.target.clientWidth / w})`; } });
 
   const flowsOf = (p) => p.cards.map((c) => ({ ...c, ref: `${p.id}/${c.name}`, project: p }));
 
@@ -147,7 +157,7 @@ export function initDashboard(root, deps) {
   /** The items of a page. As a list: one table, its columns named and in line down every row. As a grid: folders first,
    *  small (a folder has nothing to preview), then files with their previews. */
   function listing(items, list, trash) {
-    if (list) return h("div", { class: "file-list" }, !trash && h("div", { class: "file-head", "aria-hidden": "true" }, ...["Name", "Location", "Contents", "Design system", "Edited"].map((t) => h("span", {}, t))), ...items);
+    if (list) return h("div", { class: trash ? "file-list trash" : "file-list" }, h("div", { class: "file-head", "aria-hidden": "true" }, ...(trash ? ["Name", "Was in", "Deleted", ""] : ["Name", "Location", "Contents", "Design system", "Edited"]).map((t) => h("span", {}, t))), ...items);
     const folders = items.filter((el) => el.classList?.contains("folder")), rest = items.filter((el) => !el.classList?.contains("folder"));
     if (!folders.length) return h("div", { class: "file-grid" }, ...items);
     return h("div", { class: "file-groups" }, h("h2", { class: "group-label" }, "Folders"), h("div", { class: "folder-grid" }, ...folders),
@@ -176,10 +186,13 @@ export function initDashboard(root, deps) {
       return res.ok ? { data: await res.json() } : { why: await refusal(res) };
     } catch { return { why: "Claudesign did not answer. Check that it is still running" }; }
   }
-  /** What a card stands for: { kind: "file" | "folder" | "sub", ref?, id?, title, project }, or null. */
+  /** What a card stands for: { kind: "file" | "folder" | "sub", ref?, id?, title, project }, { kind: "system", id, title, system }
+   *  (a design system's card, S4a: it has no project and is never selected), or null. */
   function itemOf(el) {
-    const card = el?.closest?.("[data-ref], [data-folder], [data-sub]");
+    const card = el?.closest?.("[data-ref], [data-folder], [data-sub], [data-system], [data-trash]");
     if (!card || !root.contains(card)) return null;
+    if (card.dataset.trash) { const item = trashOf(card.dataset.trash); return item ? { kind: "trash", id: item.id, title: item.title, item } : null; } // a Trash row (S4a §3.1)
+    if (card.dataset.system) { const s = systemOf(card.dataset.system); return s ? { kind: "system", id: s.id, title: s.name, system: s } : null; }
     const projects = deps.projects();
     if (card.dataset.sub) {
       const project = projects.find((p) => p.id === (card.dataset.project || view.folder)), x = project?.folders.find((y) => y.id === card.dataset.sub); // a folder inside Files is shown at the root, where none is open
@@ -193,7 +206,7 @@ export function initDashboard(root, deps) {
 
   /** A small dialog with one field. go() returns why it could not be done, or nothing when it was. While it is asked, its
    *  button is busy (busy.js): doing, the "…ing" word it then shows. */
-  function ask(title, field, label, go, doing = "") {
+  function ask(title, field, label, go, doing = "", { danger = false } = {}) { // danger: the submit is the dangerous button (S4a P6)
     const error = h("p", { class: "error", hidden: true });
     const submit = (e) => {
       e.preventDefault();
@@ -202,8 +215,14 @@ export function initDashboard(root, deps) {
         if (why) { error.textContent = why; error.hidden = false; } else dialog.close();
       }, doing);
     };
-    dialog.replaceChildren(h("form", { method: "dialog", onsubmit: submit }, h("h2", {}, title), field, error,
-      h("div", { class: "buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), h("button", { type: "submit", class: "primary" }, label))));
+    dialog.replaceChildren(h("form", { method: "dialog", class: "ask", onsubmit: submit }, h("h2", {}, title), field, error,
+      h("div", { class: "buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), h("button", { type: "submit", class: danger ? "danger" : "primary" }, label))));
+    // The focus ring only after a key (F2), as the other dialogs here: WebKit draws one on a button focused from script (Cancel,
+    // Empty Trash) even when the dialog was opened with the pointer.
+    dialog.dataset.ring = byPointer ? "off" : "key";
+    const keyed = () => { dialog.dataset.ring = "key"; }, pressed = () => { dialog.dataset.ring = "off"; };
+    dialog.addEventListener("keydown", keyed); dialog.addEventListener("pointerdown", pressed);
+    dialog.addEventListener("close", () => { dialog.removeEventListener("keydown", keyed); dialog.removeEventListener("pointerdown", pressed); delete dialog.dataset.ring; }, { once: true });
     dialog.showModal();
   }
 
@@ -268,7 +287,7 @@ export function initDashboard(root, deps) {
   }
 
   /** The more button of a thing's card, which shows it busy while it is deleted (no other control stays to show it). */
-  const moreOf = (t) => root.querySelector(t.kind === "file" ? `[data-ref="${CSS.escape(t.ref)}"] .more` : t.kind === "sub" ? `[data-sub="${CSS.escape(t.id)}"] .more` : `[data-folder="${CSS.escape(t.project.id)}"] .more`);
+  const moreOf = (t) => root.querySelector(t.kind === "trash" ? `[data-trash="${CSS.escape(t.id)}"] .more` : t.kind === "file" ? `[data-ref="${CSS.escape(t.ref)}"] .more` : t.kind === "sub" ? `[data-sub="${CSS.escape(t.id)}"] .more` : `[data-folder="${CSS.escape(t.project.id)}"] .more`);
   /** Deleting moves it to the Trash; nothing leaves the disk. */
   const trash = (t) => whileBusy(moreOf(t), () => trashNow(t));
   async function trashNow(t) {
@@ -290,27 +309,103 @@ export function initDashboard(root, deps) {
     notify(`“${t.title}” is in the Trash. It can be restored from there.`);
   }
 
+  // ── The Trash (S4a §3.1, W7): one list, rows selected as files are, Restore and Delete forever from the menu, the bar and ⌫ ──
   async function loadTrash() {
-    view.trashed = await deps.getJson("/api/trash").then((r) => r.items, () => []);
+    const got = await deps.getJson("/api/trash").then((r) => (Array.isArray(r?.items) ? r.items : null), () => null);
+    view.trashFailed = !got; // a list that couldn't be read says so (F6), not "The Trash is empty."
+    view.trashed = got || [];
     if (view.trash) render();
   }
-  const restore = (item, button) => whileBusy(button, () => restoreNow(item), "Restoring…");
-  async function restoreNow(item) {
-    const r = await call("/api/trash/restore", { id: item.id });
-    if (r.why) return notify(`It could not be restored: ${r.why}`);
+  const trashOf = (id) => (view.trashed || []).find((x) => x.id === id) || null;
+  /** Why Restore can't bring one item back, by the server's restoreWhy: Restore's tooltip, and the row's. */
+  function restoreTip(it) {
+    if (it.restoreWhy === "owner") return "Only its folder’s owner can bring it back";
+    if (it.restoreWhy === "folder-in-trash") return "Its folder is in the Trash: restore the folder first";
+    if (it.restoreWhy === "folder-gone") return "Its folder was deleted forever, so it can’t be brought back";
+    if (it.restoreWhy === "taken") {
+      const by = it.takenBy ? `, “${it.takenBy}”,` : "";
+      return it.kind === "project" ? `Another folder${by} is in its place now, so it can’t be brought back while that folder is there`
+        : `Another file${by} is in its place now. Move that file to another folder, then restore this one`;
+    }
+    return "";
+  }
+  const TO_FILES = "Its folder was deleted forever, so it comes back at the top of Files";
+  const FOREVER_NO = "Only its folder’s owner can delete it forever";
+  /** What Restore does for these items: the ones it brings back (a file whose folder is selected with it counts), folders first;
+   *  and, when none, the reason (the one they share, or the general one). */
+  function restorePlan(items, menu = false) {
+    const ids = new Set(items.map((x) => x.id));
+    const go = items.filter((x) => x.canRestore || (x.restoreWhy === "folder-in-trash" && x.folderItem && ids.has(x.folderItem)))
+      .sort((a, b) => (a.kind === "project" ? 0 : 1) - (b.kind === "project" ? 0 : 1));
+    const tips = [...new Set(items.filter((x) => !go.includes(x)).map(restoreTip))];
+    const why = go.length ? "" : tips.length === 1 ? tips[0] : "None of these can be brought back now. Point at each to see why";
+    // The menu of one such file says what its Restore to Files does; the bar, and the menu of several, keep one Restore (F11).
+    const tip = go.some((x) => x.restoreTo === "files") ? (items.length === 1 && menu ? TO_FILES : "Files whose folder was deleted forever come back at the top of Files") : "";
+    return { go, why, tip };
+  }
+  const OTHERS = { owner: "Only a folder’s owner can bring back the others.", "folder-in-trash": "The others’ folders are in the Trash: restore those first.",
+    "folder-gone": "The others’ folders were deleted forever.", taken: "Other items are in the others’ places now." };
+  /** Restore, one or many: one request each, in order, then the list read again and one toast. */
+  async function restoreTrash(items) {
+    const { go } = restorePlan(items), n = items.length, left = items.filter((x) => !go.includes(x)), refused = [];
+    let back = 0, top = 0, links = 0;
+    for (const it of go) {
+      const r = await call("/api/trash/restore", it.restoreTo === "files" ? { id: it.id, to: "files" } : { id: it.id });
+      if (r.why) { refused.push(`“${it.title}” wasn’t brought back. ${/[.!?]$/.test(r.why) ? r.why : r.why + "."}`); continue; }
+      back++; if (r.data?.to === "files") top++; links += Number(r.data?.shared) || 0;
+    }
+    picked.clear();
     await deps.refresh();
     await loadTrash();
-    notify(`“${item.title}” is back.`);
+    const said = [];
+    if (back) {
+      if (n === 1) said.push(`“${items[0].title}” is back${top ? ", at the top of Files" : ""}.`);
+      else {
+        said.push(back === n ? `${n} items are back.` : `${back} of ${n} are back.`);
+        if (top) said.push(top === 1 ? "1 is at the top of Files: its folder was deleted forever." : `${top} are at the top of Files: their folders were deleted forever.`);
+        if (left.length) { const whys = [...new Set(left.map((x) => x.restoreWhy))]; said.push(whys.length === 1 && OTHERS[whys[0]] ? OTHERS[whys[0]] : "The others can’t be brought back now. Point at each in the Trash to see why."); }
+      }
+      if (links) said.push(n === 1 ? "Its share link works again." : links === 1 ? "1 share link works again." : `${links} share links work again.`);
+    }
+    said.push(...refused);
+    if (said.length) notify(said.join(" "));
+  }
+  /** Delete forever, one or many, or the whole Trash: asked first in the shared dialog, its button the dangerous one (P6, F13). */
+  function deleteForever(items) {
+    const can = items.filter((x) => x.canDelete);
+    if (!can.length) return;
+    const names = can.slice(0, 5).map((i) => "“" + i.title + "”").join(", ") + (can.length > 5 ? ` and ${can.length - 5} more` : "");
+    ask(can.length === 1 ? `Delete “${can[0].title}” forever?` : `Delete ${can.length} items forever?`,
+      h("p", { class: "hint" }, `${names}. This can’t be undone.`), "Delete forever", async () => {
+        const r = await call("/api/trash/empty", { ids: can.map((i) => i.id) });
+        if (r.why) return `It couldn’t be deleted forever: ${r.why}`;
+        const k = Array.isArray(r.data?.removed) ? r.data.removed.length : 0, n = items.length;
+        picked.clear();
+        await loadTrash();
+        notify(k === n ? (n === 1 ? `“${items[0].title}” was deleted forever.` : `${n} items were deleted forever.`) : `${k} of ${n} were deleted forever. Only a folder’s owner can delete the others.`);
+      }, "Deleting…", { danger: true });
+    dialog.querySelector('button[type="button"]')?.focus(); // Cancel has the keyboard: Enter must not delete
+  }
+  /** The menu of a Trash row: Restore (or Restore to Files) and Delete forever; with several selected and pressed among them, for all of them. */
+  function trashMenu(card, t, x, y) {
+    const many = pickedItems().filter((p) => p.kind === "trash");
+    const items = many.length > 1 && picked.has(keyOf(t)) ? many.map((p) => p.item) : [t.item], one = items.length === 1;
+    const plan = restorePlan(items, true), deletable = items.some((it) => it.canDelete);
+    openMenu(x, y, [
+      ...(one ? [] : [[`${items.length} selected`, "", null]]),
+      [one && items[0].restoreTo === "files" ? "Restore to Files" : "Restore", "", plan.go.length ? () => whileBusy(moreOf(t), () => restoreTrash(items), "Restoring…") : null, plan.why || plan.tip],
+      ["Delete forever", "⌫", deletable ? () => deleteForever(items) : null, deletable ? "" : FOREVER_NO, true]], card);
   }
 
   // The menu on a card.
   let menu = null;
   const closeMenu = () => { menu?.remove(); menu = null; };
-  const MENU_ICON = { Open: "open", "Share…": "share", Rename: "rename", "Move to…": "move", Delete: "trash" };
+  const MENU_ICON = { Open: "open", "Share…": "share", Rename: "rename", "Move to…": "move", Delete: "trash", "Details…": "info", "Make an editable copy": "copy", "Download as a zip": "download", Restore: "restore", "Restore to Files": "restore", "Delete forever": "trash" };
   function openMenu(x, y, entries, back) {
     closeMenu();
-    menu = h("div", { class: "menu", role: "menu", style: `left:${x}px;top:${y}px` }, ...entries.map(([label, hint, run]) =>
-      h("button", { type: "button", role: "menuitem", disabled: !run, onclick: () => { closeMenu(); run(); } }, h("span", {}, MENU_ICON[label] && icon(MENU_ICON[label]), label), hint && h("kbd", {}, hint))));
+    // An entry: [label, hint, run (none: disabled), tooltip (why it is disabled, or what it does), destroys (F13: red)].
+    menu = h("div", { class: "menu", role: "menu", style: `left:${x}px;top:${y}px` }, ...entries.map(([label, hint, run, tip, destroys]) =>
+      h("button", { type: "button", role: "menuitem", ...(destroys ? { class: "danger" } : {}), disabled: !run, title: tip || null, onclick: () => { closeMenu(); run(); } }, h("span", {}, MENU_ICON[label] && icon(MENU_ICON[label]), label), hint && h("kbd", {}, hint))));
     document.body.append(menu);
     const r = menu.getBoundingClientRect(); // keep it on screen
     if (r.right > innerWidth - 4) menu.style.left = `${Math.max(4, innerWidth - r.width - 4)}px`;
@@ -376,13 +471,15 @@ export function initDashboard(root, deps) {
   function cardMenu(card, x, y) {
     const t = itemOf(card);
     if (!t) return;
+    if (t.kind === "system") return systemMenu(card, t.system, x, y);
+    if (t.kind === "trash") return trashMenu(card, t, x, y);
     const many = pickedItems();
-    if (many.length > 1 && picked.has(keyOf(t))) return openMenu(x, y, [[`${many.length} selected`, "", null], ["Move to…", "", () => moveMany(many)], ["Delete", "⌫", () => trashMany(many)]], card);
+    if (many.length > 1 && picked.has(keyOf(t))) return openMenu(x, y, [[`${many.length} selected`, "", null], ["Move to…", "", () => moveMany(many)], ["Delete", "⌫", () => trashMany(many), null, true]], card);
     const open = ["Open", "", () => card.click()];
     // Who has access is the owner's to decide (and only where there are accounts).
     const access = t.kind === "folder" && deps.me().signedIn && t.project.role === "owner" ? [["Access…", "", () => accessDialog(t.project)]] : [];
     openMenu(x, y, t.project.readOnly ? [open, [deps.me().signedIn ? "You can view and comment" : "You can view", "", null], ...access]
-      : [open, ...access, ...(t.kind === "file" ? [["Share…", "", () => deps.share(t.ref)]] : []), ["Rename", "F2", () => rename(t)], ...(t.kind !== "folder" ? [["Move to…", "", () => move(t)]] : []), ["Delete", "⌫", () => trash(t)]], card);
+      : [open, ...access, ...(t.kind === "file" ? [["Share…", "", () => deps.share(t.ref)]] : []), ["Rename", "F2", () => rename(t)], ...(t.kind !== "folder" ? [["Move to…", "", () => move(t)]] : []), ["Delete", "⌫", () => trash(t), null, true]], card);
   }
   root.addEventListener("contextmenu", (e) => {
     const card = itemOf(e.target) && e.target.closest("button");
@@ -396,8 +493,8 @@ export function initDashboard(root, deps) {
   // the run from the last one, ⌘A takes all that is shown. What is selected can be moved or deleted together, from the
   // bar that appears, the menu, or the keys. Going to another place drops the selection.
   const picked = new Set(); let anchor = null, opening = false, bar = null;
-  const keyOf = (t) => (t.kind === "file" ? "file:" + t.ref : t.kind === "folder" ? "folder:" + t.project.id : "sub:" + t.project.id + "/" + t.id);
-  const cards = () => [...root.querySelectorAll(".dash-main button[data-ref], .dash-main button[data-folder], .dash-main button[data-sub]")];
+  const keyOf = (t) => (t.kind === "trash" ? "trash:" + t.id : t.kind === "file" ? "file:" + t.ref : t.kind === "folder" ? "folder:" + t.project.id : "sub:" + t.project.id + "/" + t.id);
+  const cards = () => [...root.querySelectorAll(".dash-main button[data-ref], .dash-main button[data-folder], .dash-main button[data-sub], .dash-main button[data-trash]")];
   const pickedItems = () => cards().map((c) => itemOf(c)).filter((t) => t && picked.has(keyOf(t)));
   function markPicked() {
     const shown = new Set();
@@ -406,12 +503,21 @@ export function initDashboard(root, deps) {
     bar?.remove(); bar = null;
     const items = pickedItems();
     if (!items.length) return;
+    if (items[0].kind === "trash") { // the Trash's bar: Restore and Delete forever, no Move (S4a §3.1)
+      const all = items.map((t) => t.item), plan = restorePlan(all), deletable = all.some((it) => it.canDelete);
+      bar = h("div", { class: "pick-bar", role: "toolbar", "aria-label": "Selected items" },
+        h("span", { class: "count" }, items.length === 1 ? "1 selected" : `${items.length} selected`),
+        h("button", { type: "button", id: "pick-restore", disabled: !plan.go.length, title: plan.why || plan.tip, onclick: (e) => whileBusy(e.currentTarget, () => restoreTrash(pickedItems().map((t) => t.item)), "Restoring…") }, icon("restore"), "Restore"),
+        h("button", { type: "button", id: "pick-forever", disabled: !deletable, title: deletable ? "" : FOREVER_NO, onclick: () => deleteForever(pickedItems().map((t) => t.item)) }, icon("trash"), "Delete forever"),
+        h("button", { type: "button", id: "pick-clear", class: "quiet", title: "Clear the selection (Esc)", "aria-label": "Clear the selection", onclick: () => { picked.clear(); markPicked(); } }, icon("close", { size: 12 })));
+      return root.append(bar);
+    }
     const locked = items.every((t) => t.project.readOnly);
     bar = h("div", { class: "pick-bar", role: "toolbar", "aria-label": "Selected items" },
       h("span", { class: "count" }, items.length === 1 ? "1 selected" : `${items.length} selected`),
       items.length === 1 ? h("button", { type: "button", id: "pick-open", onclick: () => openCard(cards().find((c) => { const t = itemOf(c); return t && keyOf(t) === keyOf(items[0]); })) }, icon("open"), "Open") : null,
-      h("button", { type: "button", id: "pick-move", disabled: locked, onclick: () => moveMany(pickedItems()) }, icon("move"), "Move to…"),
-      h("button", { type: "button", id: "pick-delete", disabled: locked, onclick: () => trashMany(pickedItems()) }, icon("trash"), "Delete"),
+      h("button", { type: "button", id: "pick-move", disabled: locked, title: locked ? "You can only view this folder" : "", onclick: () => moveMany(pickedItems()) }, icon("move"), "Move to…"),
+      h("button", { type: "button", id: "pick-delete", disabled: locked, title: locked ? "You can only view this folder" : "", onclick: () => trashMany(pickedItems()) }, icon("trash"), "Delete"),
       h("button", { type: "button", id: "pick-clear", class: "quiet", title: "Clear the selection (Esc)", "aria-label": "Clear the selection", onclick: () => { picked.clear(); markPicked(); } }, icon("close", { size: 12 })));
     root.append(bar);
   }
@@ -419,14 +525,14 @@ export function initDashboard(root, deps) {
   function openCard(card) { if (!card) return; picked.clear(); opening = true; try { card.click(); } finally { opening = false; } }
   root.addEventListener("click", (e) => {
     if (opening || justDragged || e.target.closest?.(".more, .pick-bar")) return;
-    const card = e.target.closest?.("button[data-ref], button[data-folder], button[data-sub]"), t = card && root.querySelector(".dash-main")?.contains(card) ? itemOf(card) : null;
+    const card = e.target.closest?.("button[data-ref], button[data-folder], button[data-sub], button[data-trash]"), t = card && root.querySelector(".dash-main")?.contains(card) ? itemOf(card) : null;
     if (!t) { // a press on the empty page lets the selection go
       if (picked.size && e.target.closest?.(".dash-main") && !e.target.closest("button, a, input, select, textarea, label")) { picked.clear(); markPicked(); }
       return;
     }
     // The keyboard (Enter or Space on the card): its own press goes on to the card. A click() from inside this one did nothing
     // in either engine (an element's click() is ignored while its click is being dispatched), so the card never opened.
-    if (e.detail === 0) { picked.clear(); return; }
+    if (e.detail === 0) { if (t.kind !== "trash") picked.clear(); return; } // a Trash row opens nothing: Enter leaves it as it is
     e.stopPropagation(); e.preventDefault();
     const k = keyOf(t), keys = cards().map((c) => { const x = itemOf(c); return x ? keyOf(x) : ""; });
     if (e.shiftKey && anchor && keys.includes(anchor)) {
@@ -436,10 +542,14 @@ export function initDashboard(root, deps) {
     } else if (e.metaKey || e.ctrlKey) { if (picked.has(k)) picked.delete(k); else picked.add(k); anchor = k; }
     else { picked.clear(); picked.add(k); anchor = k; }
     markPicked();
+    // The keys after a press (S4a §3.1): WebKit gives a pressed button no focus, so Esc, ⌫, F2 and ⌘A went to the page, not
+    // here, and ⌫ went back a page. The press puts the keyboard on the card, with no ring until a key (F2). A card that has the
+    // keyboard with its ring (after Esc, say) loses the ring to the press too: Chrome keeps it, WebKit drops it.
+    if (document.activeElement !== card || card.matches(":focus-visible")) { if (document.activeElement === card) card.blur(); card.focus({ preventScroll: true, focusVisible: false }); }
   }, true);
   root.addEventListener("dblclick", (e) => {
     const card = e.target.closest?.("button[data-ref], button[data-folder], button[data-sub]");
-    if (card && !e.target.closest(".more") && root.querySelector(".dash-main")?.contains(card) && itemOf(card)) { e.preventDefault(); openCard(card); }
+    if (card && !e.target.closest(".more") && root.querySelector(".dash-main")?.contains(card) && itemOf(card)) { e.preventDefault(); openCard(card); } // a Trash row isn't one of these: it opens nothing
   });
   /** Several things to the Trash at once. What cannot go is left, and said. */
   async function trashMany(items) {
@@ -503,66 +613,194 @@ export function initDashboard(root, deps) {
     if (e.target.closest("input, select, textarea") || e.altKey) return;
     if ((e.metaKey || e.ctrlKey) && e.code === "KeyA" && cards().length && !view.creating) { e.preventDefault(); for (const c of cards()) { const t = itemOf(c); if (t) picked.add(keyOf(t)); } return markPicked(); }
     if (e.metaKey || e.ctrlKey) return;
+    // A design system's card (S4a §2.1): Enter and Space open it (its own press), the menu key and ⇧F10 open its menu, and ⌫ or
+    // Delete asks to delete it where Delete is offered.
+    const sys = e.target.closest?.("button[data-system]");
+    if (sys) {
+      const s = systemOf(sys.dataset.system);
+      if (!s) return;
+      if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) { e.preventDefault(); const r = viewRect(sys); return systemMenu(sys, s, r.left + 16, r.top + 16); }
+      // Space, here: the canvas takes Space on the window for its pan (canvas.js) and stops a button's own Space press.
+      if (e.key === " " && !e.repeat) { e.preventDefault(); return deps.openSystem(s.id); }
+      // ⌫ on a card means Delete, and nothing where Delete isn't offered: never the browser's own (WebKit goes back a page on it).
+      if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); if (canDelete(s)) removeSystem(s); }
+      return;
+    }
     if (e.key === "Escape" && picked.size) { e.preventDefault(); picked.clear(); return markPicked(); }
+    // The Trash: ⌫ or Delete asks Delete forever for what is selected (or the row with the keyboard); the menu key and ⇧F10 open
+    // the row's menu. Nothing else: a trashed item isn't renamed or opened.
+    const row = e.target.closest?.("button[data-trash]"), inTrash = pickedItems().filter((t) => t.kind === "trash");
+    if (row || inTrash.length) {
+      const t = itemOf(row) || inTrash[0];
+      if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) { if (!row || !t) return; e.preventDefault(); const r = viewRect(row); return cardMenu(row, r.left + 16, r.top + 16); }
+      if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); const items = (inTrash.length ? inTrash : t ? [t] : []).map((x) => x.item); if (items.length) deleteForever(items); }
+      return;
+    }
+    // A file's or a folder's card or row: the menu key and ⇧F10 open its menu, as the Trash's rows do (its ⋯ takes no Tab stop).
+    const card = e.target.closest?.("button[data-ref], button[data-folder], button[data-sub]");
+    if (card && (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) { e.preventDefault(); const r = viewRect(card); return cardMenu(card, r.left + 16, r.top + 16); }
     const many = pickedItems();
     if (many.length > 1) { if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); trashMany(many); } return; }
     const t = many[0] || itemOf(document.activeElement);
-    if (!t || t.project.readOnly) return;
+    if (!t) return;
+    // A card in a folder the person can only view: F2 and ⌫ change nothing and say why (S4a §3.4b, F6).
+    if (t.project.readOnly) { if (e.key === "F2" || e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); notify("You can only view this folder."); } return; }
     if (e.key === "F2") { e.preventDefault(); rename(t); }
     if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); picked.clear(); trash(t); }
   });
 
-  /** Remove what the Trash holds from disk. Asked first, naming how many and that it is for good; only the items listed at that moment go. */
-  function emptyTrash() {
-    const items = view.trashed || [];
-    if (!items.length) return;
-    const names = items.slice(0, 5).map((i) => "“" + i.title + "”").join(", ") + (items.length > 5 ? ` and ${items.length - 5} more` : "");
-    ask(items.length === 1 ? "Delete 1 item for good?" : `Delete ${items.length} items for good?`,
-      h("p", { class: "hint" }, `${names}. This removes ${items.length === 1 ? "it" : "them"} from the drive. It cannot be undone.`), "Delete for good", async () => {
-        const r = await call("/api/trash/empty", { ids: items.map((i) => i.id) });
-        if (r.why) return `The Trash could not be emptied: ${r.why}`;
-        await loadTrash();
-        notify(r.data.removed.length === 1 ? "1 item was deleted for good." : `${r.data.removed.length} items were deleted for good.`);
-      }, "Deleting…");
-    dialog.querySelector('button[type="button"]')?.focus(); // Cancel has the keyboard: Enter must not delete
-  }
+  /** Empty Trash: Delete forever for every item listed at that moment, the same dialog (S4a §3.1). */
+  const emptyTrash = () => deleteForever(view.trashed || []);
 
-  // ── Design systems: what Baker can design with, and adding one ──
-  async function loadSystems() {
-    view.systemList = await deps.getJson("/api/systems").then((r) => r.systems, () => []);
-    if (view.systems) render();
+  // ── Design systems: what Baker can design with, and adding one (Shell S4a, shell-s4a-spec.md §2) ──
+  // A card says what a system is and where it is used; its menu (⋯, a right-click, the menu key) opens it, shows its Details,
+  // makes an editable copy, downloads it as a zip, or deletes it. What a person may not do is left out of the menu.
+  const NO_ANSWER = "Claudesign isn’t answering. Wait a moment, then try again.", ELSE = "Something went wrong. Wait a moment, then try again.";
+  let systemsSig = "", waitTimer = 0;
+  const isWaiting = (s) => s?.waiting === true && s.origin?.way === "artifact"; // made from a Claude artifact whose files have not arrived yet (Q1)
+  /** Read the list. force: draw it whatever it holds (a page shown, a change made); otherwise only when it changed (the poll). */
+  async function loadSystems(force = true) {
+    const got = await deps.getJson("/api/systems").catch(() => null);
+    const was = view.systemList;
+    view.systemsFailed = !got;
+    view.systemList = got?.systems || [];
+    view.canPull = got?.canPull !== false; // not sent (an older server): the pull is the server's to refuse
+    const sig = JSON.stringify(view.systemList), changed = sig !== systemsSig;
+    systemsSig = sig;
+    // A system that was waiting and is filled in now: the lists that offer systems (New file) are read again.
+    if (was && was.some((s) => isWaiting(s) && view.systemList.some((x) => x.id === s.id && !isWaiting(x)))) await deps.systemsChanged();
+    clearTimeout(waitTimer);
+    if (view.systemList.some(isWaiting)) waitTimer = setTimeout(() => { if (view.systems) loadSystems(false); }, 2500); // the card fills in when its files arrive
+    if (view.systems && (force || changed)) render();
+    return changed;
   }
   const count = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+  const systemOf = (id) => (view.systemList || []).find((x) => x.id === id) || null;
+  const hasFiles = (s) => s.id !== "plain" && !isWaiting(s);
+  // The view's own rule (system-editor.js), from the list's own flags: a copy is offered for a read-only system the server can
+  // copy (canCopy) that has its files, to an administrator.
+  const canCopy = (s) => s.canCopy === true && s.editable === false && hasFiles(s) && !!deps.me().admin;
+  const canDelete = (s) => !s.builtIn && !!deps.me().admin;
   function systemCard(s) {
-    const origin = s.builtIn ? "Part of Claudesign" : s.lastChange?.at ? `Changed ${ago(s.lastChange.at)}${s.lastChange.by ? " by " + s.lastChange.by : ""}` : "Added";
+    const tail = s.builtIn ? "Part of Claudesign" : s.lastChange?.at ? `Changed ${ago(s.lastChange.at)}` : "Added";
+    const first = isWaiting(s) ? "Waiting for its Claude artifact" : [s.release && `Release ${s.release}`, tail].filter(Boolean).join(" · ");
+    const used = s.usedBy === 1 ? "Used in 1 file" : s.usedBy ? `Used in ${s.usedBy} files` : "Not used in any file";
+    const line = (text, cls = "sub") => h("span", { class: cls, title: text }, text); // ends in "…"; the whole line in its tooltip (V2)
     return h("button", { class: "file-card system", "data-system": s.id, onclick: () => deps.openSystem(s.id) },
-      h("span", { class: "name" }, icon("component"), h("span", {}, s.name)),
-      h("span", { class: "sub" }, [s.release && `Release ${s.release}`, origin].filter(Boolean).join(" · ")),
-      h("span", { class: "sub" }, [count(s.tokens, "token"), count(s.components.length, "component"), s.themes.length > 1 && s.themes.join(" / "), `used by ${count(s.usedBy, "file")}`].filter(Boolean).join(" · ")),
-      s.notes.length > 0 && h("span", { class: "sub warn" }, count(s.notes.length, "note")));
+      h("span", { class: "name", title: s.name }, icon("component"), h("span", {}, s.name)),
+      line(first), line(`${count(s.tokens || 0, "token")} · ${count((s.components || []).length, "component")}`), line(used),
+      (s.notes || []).length > 0 && line(count(s.notes.length, "note"), "sub warn"),
+      moreButton(s.name));
   }
-  /** What a design system holds, and (for one that was added and no file uses) setting it aside. */
+  /** The card's menu (§2.2), the same from ⋯, a right-click and the keys (F10). Each action gives the focus back to the card first,
+   *  so a dialog it opens returns there (F3). */
+  function systemMenu(card, s, x, y) {
+    const then = (run) => () => { card.focus({ preventScroll: true }); run(); };
+    openMenu(x, y, [["Open", "", then(() => deps.openSystem(s.id))], ["Details…", "", then(() => showSystem(s))],
+      ...(canCopy(s) ? [["Make an editable copy", "", then(() => makeCopy(s))]] : []),
+      ...(hasFiles(s) ? [["Download as a zip", "", then(() => downloadZip(s))]] : []),
+      ...(canDelete(s) ? [["Delete", "⌫", then(() => removeSystem(s)), null, true]] : [])], card);
+  }
+  // Busy on what has no button (a menu item, closed at once): the bar under the top bar (#busy; busy.js shows it after 180 ms,
+  // for at least 300 ms). The page's own count (app.js) may hold it too: it is let go only if it was not on before.
+  let barCount = 0, barHad = false;
+  async function onBar(work) {
+    const body = document.body;
+    if (!barCount++) barHad = body.hasAttribute("data-busy");
+    body.setAttribute("data-busy", "");
+    try { return await work(); } finally { if (!--barCount && !barHad) body.removeAttribute("data-busy"); }
+  }
+  const doing = new Set(); // what is under way, by action and system: a second press while it is does nothing more (the bar shows it)
+  async function busyWith(key, button, work) {
+    if (doing.has(key)) return undefined;
+    doing.add(key);
+    try { return await (button ? whileBusy(button, work) : onBar(work)); } finally { doing.delete(key); }
+  }
+  /** §2.4: the copy opens in its own tab, as from the view. */
+  async function makeCopy(s) {
+    const r = await busyWith(`copy:${s.id}`, null, async () => {
+      const out = await copySystem({ post, refusal, system: s });
+      if (!out.why || out.unread) { await deps.systemsChanged(); await loadSystems(false); } // unread: the copy may have been made; drawn again only if it was
+      return out;
+    });
+    if (!r) return;
+    if (r.why) return notify(r.why);
+    notify(copiedWords(r.name));
+    deps.openSystem(r.created);
+  }
+  /** §2.5: fetched, then saved as "{name}.zip", so a refusal is said and never saved as a page (M2: nothing leaves Baker). The
+   *  download is the result: no toast. button: Details' own, busy itself; from the menu, the bar. */
+  const ZIP_SAID = ["It has no files to download.", "It’s too large to download as one zip."], ZIP_STATUS = { 404: ZIP_SAID[0], 413: ZIP_SAID[1] };
+  async function downloadZip(s, button = null) {
+    const lead = `“${s.name}” wasn’t downloaded.`;
+    const got = await busyWith(`zip:${s.id}`, button, async () => {
+      let res = null;
+      try { res = await fetch(`/api/system/export?id=${encodeURIComponent(s.id)}`); } catch { return { why: `${lead} ${NO_ANSWER}` }; }
+      if (!res.ok) { const said = await refusal(res); return { why: `${lead} ${ZIP_SAID.includes(said) ? said : ZIP_STATUS[res.status] || ELSE}` }; }
+      const file = await res.blob().catch(() => null);
+      return file ? { file } : { why: `${lead} ${NO_ANSWER}` };
+    });
+    if (!got) return;
+    if (got.why) return notify(got.why);
+    const a = h("a", { href: URL.createObjectURL(got.file), download: `${s.name.replace(/[/\\:]/g, "").trim() || s.id}.zip` });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  /** §2.6: asked in the shared dialog (delete-system.js); the toast is its one sentence. */
+  async function removeSystem(s) {
+    const at = (view.systemList || []).findIndex((x) => x.id === s.id);
+    const done = await askDeleteSystem({ h, post: deps.post, refusal: deps.refusal, system: s, notify });
+    // Closed with nothing: the list is read again, since a refused answer may still have deleted it. It is drawn again only if
+    // it changed, so a card keeps the focus the dialog gave back and an open menu stays open (L1, F3).
+    if (!done) { if (await loadSystems(false)) refocus(at); return; }
+    deps.systemGone(s.id);
+    await deps.systemsChanged(); await loadSystems(false); refocus(at);
+    notify(deletedWords({ name: s.name, files: done.files }));
+  }
+  /** After a card is gone, the focus goes to the card now in its place (or the last), else New design system: never the page. */
+  function refocus(at) {
+    const a = document.activeElement;
+    if (a && a !== document.body && a.isConnected) return; // still on a control that is there
+    const cards = [...root.querySelectorAll("button[data-system]")];
+    (cards[Math.min(Math.max(at, 0), cards.length - 1)] || root.querySelector("#add-system:not(:disabled)"))?.focus();
+  }
+  /** "Came from" (§2.3): the origin the server keeps, else read from what an older system has. */
+  function cameFrom(s) {
+    if (s.builtIn) return "Part of Claudesign";
+    const o = s.origin || {}, note = s.lastChange?.note || "";
+    // "files": an older system whose folder or zip was never kept (the server's word for it).
+    const WAYS = { "built-in": "Part of Claudesign", scratch: "Made in Claudesign", stylesheet: "Made in Claudesign from a stylesheet", folder: "Added from a folder", zip: "Added from a zip", files: "Added from a folder or a zip", artifact: "Follows a Claude artifact" };
+    if (o.way === "copy") return o.from ? `A copy of “${o.from}”` : "";
+    if (WAYS[o.way]) return WAYS[o.way];
+    if (s.source?.follows) return WAYS.artifact;
+    const copied = note.match(/^Copied from (.+?)\.?$/);
+    if (copied) return `A copy of “${copied[1]}”`;
+    if (/^Started in Claudesign/.test(note)) return WAYS.scratch;
+    if (/^Made in Claudesign from a stylesheet/.test(note)) return WAYS.stylesheet;
+    return "Added from a folder or a zip";
+  }
+  /** Details (§2.3): what a system holds, where it came from, and the files that use it, each opened by a press. */
   function showSystem(s) {
-    const error = h("p", { class: "error", hidden: true });
     const line = (label, value) => value && h("tr", {}, h("th", {}, label), h("td", {}, value));
-    const remove = async () => {
-      dialog.close();
-      const done = await askDeleteSystem({ h, post: deps.post, refusal: deps.refusal, system: s });
-      if (!done) return;
-      const r = { data: done };
-      deps.systemGone(s.id);
-      await deps.systemsChanged(); await loadSystems();
-      notify(`“${s.name}” was set aside. Its files are kept, under ${r.data.keptAt} in the design systems folder.`);
-    };
-    dialog.replaceChildren(h("form", { method: "dialog" }, h("h2", {}, s.name),
+    const lc = s.lastChange, when = lc?.at ? new Date(lc.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
+    const last = lc && [when, lc.by && `by ${lc.by}`, lc.via && lc.via !== lc.by && `via ${lc.via}`].filter(Boolean).join(" ");
+    const used = s.usedBy || 0;
+    // The files the person may open, most recently edited first (the server's order, at most 200); then those past the 200, and
+    // those the person can't open (usedHidden), each on its own line.
+    const files = (s.usedIn || []).filter((f) => f && typeof f === "object" && f.ref && f.title), hidden = Math.max(0, s.usedHidden || 0), more = Math.max(0, used - hidden - files.length);
+    const names = (s.usedIn || []).some((f) => typeof f === "string"); // an older server's shape: names only, nothing to open, so no list
+    const list = used > 0 && !names && h("div", { class: "used-in", role: "list", "aria-label": "Files that use it" },
+      ...files.map((f) => h("div", { role: "listitem" }, h("button", { type: "button", class: "used-file", "data-ref": f.ref, title: [f.title, f.place].filter(Boolean).join(" · "),
+        onclick: () => { dialog.close(); deps.open(f.ref); } }, icon("file"), h("span", { class: "title" }, f.title), f.place && h("span", { class: "place" }, f.place)))),
+      more > 0 && h("p", { class: "more", role: "listitem" }, `and ${more} more`), hidden > 0 && h("p", { class: "more", role: "listitem" }, `and ${hidden} more you can’t open`));
+    dialog.replaceChildren(h("form", { method: "dialog", class: "system-details" }, h("h2", {}, s.name),
       h("table", {}, h("tbody", {},
-        line("Release", s.release), line("Came from", s.builtIn ? "Part of Claudesign" : "A folder in the design systems folder"),
-        line("Last change", s.lastChange && [s.lastChange.at && new Date(s.lastChange.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }), s.lastChange.by, s.lastChange.via && "via " + s.lastChange.via].filter(Boolean).join(" · ")),
-        line("What changed", s.lastChange?.note), line("Themes", s.themes.join(", ")), line("Screen sizes", s.devices.join(", ")), line("Tokens", String(s.tokens)),
-        line("Components", s.components.length ? `${s.components.length}: ${s.components.join(", ")}` : "None yet"), line("Used by", count(s.usedBy, "file")))),
-      ...s.notes.map((n) => h("p", { class: "note warn" }, n)), error,
-      h("div", { class: "buttons" }, s.id !== "plain" && h("a", { class: "button", id: "download-system", href: `/api/system/export?id=${encodeURIComponent(s.id)}`, download: `${s.id}.zip`, title: "Every file of this design system in one zip: to hand to someone, or to add to another Claudesign" }, "Download as a zip"),
-        !s.builtIn && h("button", { type: "button", id: "remove-system", title: s.usedBy ? "Delete it from Claudesign: files use it, and Claudesign asks first" : "Delete it from Claudesign: its files are set aside, not destroyed", onclick: remove }, "Delete"),
+        line("Release", s.release), line("Came from", cameFrom(s)), line("Last change", last), line("What changed", lc?.note),
+        line("Themes", (s.themes || []).join(", ")), line("Screen sizes", (s.devices || []).join(", ")), line("Tokens", String(s.tokens || 0)),
+        line("Components", (s.components || []).length ? `${s.components.length}: ${s.components.join(", ")}` : "None yet"),
+        line("Used in", used === 1 ? "1 file" : used ? `${used} files` : "No file uses it yet."))),
+      list, ...(s.notes || []).map((n) => h("p", { class: "note warn" }, n)),
+      h("div", { class: "buttons" }, hasFiles(s) && h("button", { type: "button", id: "download-system", onclick: (e) => downloadZip(s, e.currentTarget) }, "Download as a zip"),
+        canDelete(s) && h("button", { type: "button", id: "remove-system", onclick: () => { dialog.close(); removeSystem(s); } }, "Delete"),
         h("button", { type: "submit", class: "primary" }, "Close"))));
     dialog.showModal();
   }
@@ -620,85 +858,264 @@ export function initDashboard(root, deps) {
     }
     return out;
   }
-  /** then: called with the added system's data once it is added (the first run); a press passes its event, which is ignored. */
+  /** New design system (S4a §2.7: B1, B2, W5, P5). One dialog, anchored at its top so the fold grows it downwards only (L1); two
+   *  ways as Baker's own radio cards, the other ways behind Baker's own disclosure; one status slot in the foot, so a refusal or
+   *  the wait never moves Cancel or Create (L1). Everything but the artifact way works offline (M2). */
+  const ADD_SAID = ["Claudesign already has a design system with this name.", "Its name needs a letter from A to Z or a number.", "No design system was found in it.", "Its design system has no name.",
+    "Claudesign can’t read it as a design system.", "The zip can’t be opened.", "Claudesign can’t change files there. Allow it in Get Info.", "Only on the computer Claudesign runs on.", "Only on a Mac."];
+  /** The pull's own refusals (pullSystem, Model's code), read into the dialog's words. Nothing else it refuses is a name clash. */
+  const PULL_SAID = [[/^A shared Claudesign cannot fetch/, "Only on the computer Claudesign runs on."], [/only on a Mac/i, "Only on a Mac."]];
+  /** Only these read a 409 as a taken name (B3); the pull's 409s are its own refusals. */
+  const NAMED = new Set(["/api/system/create", "/api/system/import", "/api/system/import-zip"]);
+  /** A request of the dialog: { data }, or { why }: the reason as it is shown after the lead (§7), a model's refusal in Model's
+   *  words (x-baker-reason), or the shared sentences. */
+  async function addRequest(url, body) {
+    let res;
+    try { res = await post(url, body); } catch { return { why: NO_ANSWER }; }
+    if (res.ok) {
+      // A 200 whose body can't be read, or a made system without its id and name, is no success to name: it is said as the shared
+      // sentence, and the list is read again, since the server may have made it (F6, W3).
+      const data = await res.json().catch(() => null);
+      if (NAMED.has(url) && !(typeof data?.created === "string" && data.created && typeof data.name === "string" && data.name)) {
+        await deps.systemsChanged(); await loadSystems(false); // drawn again only if it changed
+        return { why: ELSE };
+      }
+      return { data: data || {} };
+    }
+    const reason = res.headers.get("x-baker-reason"), said = await refusal(res);
+    // A model's refusal (the artifact way's gate): Model's line for its key, read from Model's table. The todo and its action
+    // are the off state's, in the Link row, once the state is read again (ux, 2026-12-13).
+    if (reason) { const w = wordsFor(reason, { name: "Claude Code" }); return { why: w.line || said, reason }; }
+    if (!NAMED.has(url)) { const known = ADD_SAID.slice(-2).find((x) => x === said) || PULL_SAID.find(([re]) => re.test(said))?.[1]; return { why: known || ELSE }; }
+    return { why: ADD_SAID.includes(said) ? said : res.status === 409 ? ADD_SAID[0] : ELSE, taken: res.status === 409 && (said === ADD_SAID[0] || !ADD_SAID.includes(said)) };
+  }
+  /** A name taken (B3's 409) by a card in the list still waiting for its artifact (a wait that timed out, or was closed): the way
+   *  out is said. The ux-designer's words (2026-12-13, shortened in the review to fit two lines); every other 409 keeps B3's
+   *  sentence. A long name pushes its end into "…", and the whole is in the slot's tooltip. */
+  const STILL_WAITING = "A card with this name is waiting for its artifact. Delete or update that card.";
+  /** A refusal's lead inside the dialog: the Name field already shows the name (ux, 2026-12-13), so a long one never pushes the
+   *  reason into "…". Toasts keep the name. */
+  const ADD_LEAD = "It wasn’t added.";
+  const sameName = (a) => String(a || "").normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+  const waitingNamed = (nm) => (view.systemList || []).some((s) => isWaiting(s) && sameName(s.name) === sameName(nm));
+  const MB = 1024 * 1024, sizeOf = (n) => (n < MB ? `${Math.max(1, Math.round(n / 1024))} KB` : `${Math.round((n / MB) * 10) / 10} MB`);
+  /** then: called with the added system's data once it is added (Claudesign's first run); a press passes its event, which is ignored. */
   function addSystem(then) {
-    const error = h("p", { class: "error", hidden: true });
-    const say = (why) => { error.textContent = why; error.hidden = !why; };
+    let way = "scratch", closed = false, waiting = null, sheetFiles = [], rowKey = "";
+    const status = h("p", { class: "status", id: "system-status" });
+    /** The one slot: an error (the default), or the wait, in text-2 and not as an error (B2). An error names the control it
+     *  answers (by): that control gets the focus, set here since WebKit on a Mac gives a pressed button none, and reads the
+     *  sentence again through aria-describedby; the reference goes when the slot is cleared or says something else. */
+    const say = (text, kind = "error", by = null) => {
+      status.setAttribute("role", kind === "wait" ? "status" : "alert");
+      status.className = `status ${kind === "wait" ? "wait" : "error"}`;
+      status.textContent = text || ""; status.title = text || "";
+      for (const el of dialog.querySelectorAll('[aria-describedby="system-status"]')) el.removeAttribute("aria-describedby");
+      if (text && kind !== "wait" && by) { by.setAttribute("aria-describedby", "system-status"); by.focus(); }
+    };
     const added = async (data) => {
       dialog.close();
       await deps.systemsChanged(); await loadSystems();
-      notify(`“${data.name}” was added. ${data.notes.length ? count(data.notes.length, "note") + ": " + data.notes[0] : "New files can use it now."}`);
+      notify(`“${data.name}” was added. ${data.notes?.length ? count(data.notes.length, "note") + ": " + data.notes[0] : "New files can use it now."}`);
       if (typeof then === "function") then(data);
     };
-    const folder = h("input", { type: "file", id: "system-folder", webkitdirectory: true, multiple: true, hidden: true, "aria-label": "A design system's folder" });
-    folder.addEventListener("change", () => whileBusy(dialog.querySelector(".buttons.start button"), async () => {
-      say("");
-      try {
-        const files = await folderFiles(folder.files);
-        if (!files.length) return say("That folder has no files Claudesign can read.");
-        const r = await call("/api/system/import", { files });
-        r.why ? say(`It could not be added: ${r.why}`) : await added(r.data);
-      } catch (e) { say(`It could not be added: ${e.message}`); }
-      folder.value = "";
-    }, "Adding…"));
-    const zipFile = h("input", { type: "file", id: "system-zip", accept: ".zip,application/zip", hidden: true, "aria-label": "A design system's zip file" });
-    zipFile.addEventListener("change", () => whileBusy(dialog.querySelector("#choose-zip"), async () => {
-      say("");
+    const name = h("input", { type: "text", id: "system-name", maxlength: "80", autocomplete: "off", spellcheck: "false" });
+    const link = h("input", { type: "text", inputmode: "url", id: "system-artifact", autocomplete: "off", spellcheck: "false", maxlength: "400", placeholder: "claude.ai/artifact/…" });
+    const linkField = h("label", { class: "field" }, h("span", {}, "Link"), link);
+    const linkRow = h("div", { class: "link-row", id: "system-link-row" });
+    const createButton = h("button", { type: "submit", class: "primary", id: "system-create" }, "Create");
+
+    // How to start: Baker's radio cards (F4), one Tab stop, the arrow keys move and choose.
+    const WAYS = [["scratch", "Start from scratch", "A small set of tokens to replace, then your own components."], ["artifact", "From a Claude artifact", "It follows the artifact. Make a copy to change it in Claudesign."]];
+    const wayButtons = WAYS.map(([id, title, text]) => h("button", { type: "button", class: "way", role: "radio", id: `system-way-${id}`, "data-way": id, onclick: (e) => choose(id, e.detail > 0) },
+      h("strong", {}, title), h("span", {}, text)));
+    const wayKeys = (e) => {
+      const order = WAYS.map(([id]) => id), at = order.indexOf(way);
+      const to = ["ArrowDown", "ArrowRight"].includes(e.key) ? order[(at + 1) % order.length] : ["ArrowUp", "ArrowLeft"].includes(e.key) ? order[(at + order.length - 1) % order.length] : null;
+      if (!to) return;
+      e.preventDefault(); choose(to, false);
+      wayButtons[order.indexOf(to)].focus();
+    };
+    /** Why the artifact way can't be used now (B2), or null: on a shared Baker the pull can't run; otherwise Model's state, live.
+     *  Before the state's first answer it is on, and Create's gate on the server decides. */
+    const off = () => {
+      if (view.canPull === false) return { line: "Only on the computer Claudesign runs on.", todo: null, action: "none", label: null };
+      const st = modelState(), e = st?.programs?.["claude-code"]?.artifacts;
+      if (!e) return null;
+      const reason = st.network?.status === "offline" ? "offline" : OFF.includes(e.status) ? e.reason : null;
+      return reason ? wordsFor(reason, { name: "Claude Code" }) : null;
+    };
+    /** The card, the link row and Create, as the way and the state are now. The row keeps a text field's height whatever it holds
+     *  (L1): the Link field under the artifact way, the hint under Start from scratch. It is built again only when what it
+     *  holds changes, so a field being typed in keeps the keyboard. */
+    const paint = () => {
+      const o = off();
+      for (const b of wayButtons) { const on = b.dataset.way === way; b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1; }
+      wayButtons[1].querySelector("span").textContent = o?.line || WAYS[1][2];
+      const key = way === "scratch" ? "scratch" : o ? `off:${o.line}|${o.todo}|${o.label}` : "link";
+      if (key !== rowKey) {
+        rowKey = key;
+        linkRow.replaceChildren(...(way === "scratch" ? [h("p", { class: "hint" }, "Starts with 8 colours, 3 text styles, 4 spaces and 3 radii.")]
+          : !o ? [linkField]
+          : [o.todo && h("span", { class: "todo", title: o.todo }, o.todo), o.label && h("button", { type: "button", id: "system-action", onclick: (e) => act(o.action, e.currentTarget) }, o.label)].filter(Boolean)));
+      }
+      if (createButton.getAttribute("aria-busy") !== "true") createButton.disabled = way === "artifact" && !!o;
+      if (way === "artifact" && o) createButton.title = o.line; else createButton.removeAttribute("title"); // F7
+    };
+    const choose = (id, pressed) => { way = id; say(""); paint(); if (pressed && id === "artifact" && !off()) link.focus(); };
+    // A changed name or link clears a refusal (not the wait's sentence), as a change of way does.
+    for (const field of [name, link]) field.addEventListener("input", () => { if (status.classList.contains("error") && status.textContent) say(""); });
+    /** Model's action (S3's openAction): Check again works here, busy on its button; one that opens Settings closes this first,
+     *  with nothing made, as Share's Connect Claude does. */
+    const act = (action, button) => {
+      if (ACTION_TARGET[action] === "here") return whileBusy(button, () => checkNow({ network: true }));
+      dialog.close(); openAction(action);
+    };
+
+    // Other ways to start, behind Baker's own disclosure (W5).
+    const folder = h("input", { type: "file", id: "system-folder", webkitdirectory: true, multiple: true, hidden: true, "aria-label": "A design system’s folder" });
+    const zipFile = h("input", { type: "file", id: "system-zip", accept: ".zip,application/zip", hidden: true, "aria-label": "A design system’s zip file" });
+    const sheets = h("input", { type: "file", id: "system-css", accept: ".css,text/css", multiple: true, hidden: true, "aria-label": "Stylesheets" });
+    const chooseFolder = h("button", { type: "button", id: "choose-folder", onclick: () => folder.click() }, icon("folder"), "Choose folder…");
+    const chooseZip = h("button", { type: "button", id: "choose-zip", onclick: () => zipFile.click() }, icon("file"), "Choose zip…");
+    const chooseCss = h("button", { type: "button", id: "choose-css", onclick: () => sheets.click() }, icon("attach"), "Choose stylesheets…");
+    const picked = h("span", { class: "picked", id: "system-css-picked", hidden: true });
+    const clear = h("button", { type: "button", class: "clear", id: "system-css-clear", hidden: true, title: "Clear the stylesheets", "aria-label": "Clear the stylesheets",
+      onclick: () => { sheetFiles = []; paintSheets(); chooseCss.focus(); } }, icon("close", { size: 12 }));
+    const paintSheets = () => {
+      const n = sheetFiles.length;
+      picked.textContent = n === 1 ? sheetFiles[0].name : n ? `${n} stylesheets · ${sizeOf(sheetFiles.reduce((t, f) => t + f.size, 0))}` : "";
+      picked.title = sheetFiles.map((f) => f.name).join("\n");
+      picked.hidden = clear.hidden = !n;
+    };
+    sheets.addEventListener("change", () => { sheetFiles = [...sheets.files]; sheets.value = ""; paintSheets(); });
+    const moreBox = h("div", { id: "system-more", hidden: true },
+      h("p", { class: "hint" }, "From its files, laid out as Claude’s Design System artifact lays them out: the folder that holds “project”, or a zip of it. Its name comes from its files."),
+      h("div", { class: "from-files" }, chooseFolder, chooseZip, folder, zipFile),
+      h("div", { class: "field sheets" }, h("span", {}, "From a stylesheet"), chooseCss, picked, clear, sheets),
+      h("p", { class: "hint" }, "With a stylesheet and Start from scratch, the colours and lengths it declares become the tokens."));
+    const disclose = h("button", { type: "button", class: "disclose", id: "system-disclose", "aria-expanded": "false", "aria-controls": "system-more",
+      onclick: () => { const open = moreBox.hidden; moreBox.hidden = !open; disclose.setAttribute("aria-expanded", String(open)); } }, icon("chevron-right", { size: 12 }), "Other ways to start");
+
+    // A folder or a zip starts adding as soon as it is chosen, busy on its button; its name comes from its files. What it came to
+    // is said once the spinner stops (F5).
+    // A throw inside ends as the shared sentence after the lead (F6), never as silence; whileBusy gives the button back either way.
+    const fromFiles = async (button, work) => { say(""); const why = await whileBusy(button, work).catch(() => `${ADD_LEAD} ${ELSE}`); if (why) say(why, "error", button); };
+    const lead = ADD_LEAD;
+    folder.addEventListener("change", () => fromFiles(chooseFolder, async () => {
+      let files;
+      try { files = await folderFiles(folder.files); } catch { return "It’s too large: over 4,200 files or 30 MB."; } finally { folder.value = ""; }
+      if (!files.length) return "The folder has no files Claudesign can read.";
+      const r = await addRequest("/api/system/import", { files });
+      if (r.why) return `${lead} ${r.why}`;
+      await added(r.data);
+    }));
+    zipFile.addEventListener("change", () => {
       const file = zipFile.files[0];
       zipFile.value = "";
       if (!file) return;
-      if (file.size > 30 * 1024 * 1024) return say("That zip is too large to be a design system (more than 30 MB).");
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      const r = await call("/api/system/import-zip", { zip: btoa(bin) });
-      r.why ? say(`It could not be added: ${r.why}`) : await added(r.data);
-    }, "Adding…"));
-    // Two ways to start: from scratch, or from a design system kept as a Claude artifact.
-    const link = h("input", { type: "url", id: "system-artifact", "aria-label": "Link to the Claude artifact", placeholder: "https://claude.ai/artifact/…", spellcheck: "false", maxlength: "400" });
-    const linkField = h("label", { class: "field", hidden: true }, h("span", {}, "Link"), link);
-    const way = (value, title, text, checked) => h("label", { class: "way" }, h("input", { type: "radio", name: "system-way", value, checked, onchange: () => { linkField.hidden = value !== "artifact"; say(""); if (value === "artifact") link.focus(); } }), h("span", {}, h("strong", {}, title), h("small", {}, text)));
-    const fromArtifact = async () => {
-      // The link as the address bar has it: its key and the part after # are not part of the address, and are never kept.
-      let url = link.value.trim(); try { const u = new URL(url); url = u.origin + u.pathname; } catch {}
-      if (!/^https:\/\/claude\.ai\/(?:code\/)?artifact\/[A-Za-z0-9-]{6,80}$/.test(url)) { link.focus(); return say("That is not the link of a Claude artifact. Copy it from the artifact's page."); }
-      const made = await call("/api/system/create", { name: name.value.trim(), kind: "artifact", css: "", url });
-      if (made.why) return say(`It could not be added: ${made.why}`);
-      const id = made.data.created, pull = await call("/api/system/pull", { id });
-      await deps.systemsChanged(); await loadSystems();
-      if (pull.why) { dialog.close(); notify(`“${made.data.name}” is linked to the artifact, but its files could not be fetched: ${pull.why}. Open it and use Update from artifact.`); return; }
-      say("A Terminal window opened with Claude Code. Approve saving the files there when it asks; the design system opens here when it is done.");
-      for (let i = 0; i < 300 && dialog.open; i++) {
-        await new Promise((done) => setTimeout(done, 2500));
-        const now = await deps.getJson(`/api/system?id=${encodeURIComponent(id)}`).catch(() => null);
-        if (now?.source?.pulledAt) { dialog.close(); await deps.systemsChanged(); await loadSystems(); notify(`“${now.name}” was added from its Claude artifact. It follows the artifact: make a copy to change it in Claudesign.`);
-          if (typeof then === "function") return then({ created: id, name: now.name }); // the first run goes on with it, and stays in front
-          return deps.openSystem(id); }
+      fromFiles(chooseZip, async () => {
+        if (file.size > 30 * MB) return "The zip is over 30 MB.";
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        const r = await addRequest("/api/system/import-zip", { zip: btoa(bin) });
+        if (r.why) return `${lead} ${r.why}`;
+        await added(r.data);
+      });
+    });
+
+    /** From a Claude artifact: made, then fetched by Claude Code in Terminal while Create stays busy and the slot says so. The page
+     *  asks every 2.5 s; after 12.5 minutes with nothing, it says so (F6). Closing the dialog meanwhile keeps the system (Q1).
+     *  The server says when the fetch ended without its files (S4-B2, 2026-12-15): its window closed or what came could not be
+     *  taken in, or its name is another system's (B3). The wait stops at that answer, not at the 12.5 minutes. */
+    async function fromArtifact(nm) {
+      let url = link.value.trim();
+      if (url && !/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) url = `https://${url}`; // the placeholder's form, without its scheme
+      try { const u = new URL(url); url = u.origin + u.pathname; } catch {} // the key and the part after # are never kept
+      if (!/^https:\/\/claude\.ai\/(?:code\/)?artifact\/[A-Za-z0-9-]{6,80}$/.test(url)) return { why: "That isn’t a Claude artifact’s link. Copy it from the artifact’s page.", focus: link };
+      const lead = ADD_LEAD;
+      const made = await addRequest("/api/system/create", { name: nm, kind: "artifact", css: "", url });
+      if (made.why) return { why: `${lead} ${made.taken && waitingNamed(nm) ? STILL_WAITING : made.why}`, reason: made.reason };
+      const id = made.data.created;
+      const pull = await addRequest("/api/system/pull", { id });
+      if (pull.why) { // refused just after a create that passed: what was made goes (B2), and the list is read again
+        await post("/api/system/remove", { id }).catch(() => null);
+        await deps.systemsChanged(); await loadSystems(false);
+        return { why: `${lead} ${pull.why}`, reason: pull.reason };
       }
-    };
-    const name = h("input", { type: "text", "aria-label": "Design system name", maxlength: "80", placeholder: "Name" });
-    const sheets = h("input", { type: "file", id: "system-css", accept: ".css,text/css", multiple: true, "aria-label": "Stylesheets" });
-    const create = (e) => { e.preventDefault(); return whileBusy(e.currentTarget.querySelector('button[type="submit"]'), () => createNow(), "Creating…"); };
-    const createNow = async () => {
+      waiting = { id, name: made.data.name || nm };
+      say("Claude Code is fetching its files in Terminal. Approve saving them when it asks.", "wait");
+      let ended = null; // why the server says the fetch ended: "closed", "failed" or "taken"
+      for (let i = 0; i < 300 && !closed; i++) {
+        await new Promise((done) => setTimeout(done, 2500));
+        if (closed) return {};
+        const now = await deps.getJson(`/api/system?id=${encodeURIComponent(id)}`).catch(() => null);
+        if (!now?.source?.pulledAt && now?.pull?.state === "ended") { ended = now.pull.why; break; }
+        if (!now?.source?.pulledAt) continue;
+        waiting = null; dialog.close();
+        await deps.systemsChanged(); await loadSystems();
+        notify(`“${now.name || nm}” was added from its Claude artifact. It follows the artifact: make a copy to change it in Claudesign.`);
+        if (typeof then === "function") then({ created: id, name: now.name || nm }); // the first run goes on with it, and stays in front
+        else deps.openSystem(id);
+        return {};
+      }
+      if (closed) return {};
+      waiting = null;
+      return { why: `${lead} ${ended === "taken" ? ADD_SAID[0] : "Claude Code didn’t finish. Check Terminal, then try again."}` };
+    }
+    async function createNow() {
+      const nm = name.value.trim();
+      if (!nm) return { why: "Give it a name.", focus: name };
+      if (way === "artifact") return fromArtifact(nm);
+      if (sheetFiles.reduce((t, f) => t + f.size, 0) > 2 * MB) return { why: "The stylesheets are over 2 MB together." };
+      const css = (await Promise.all(sheetFiles.map((f) => f.text()))).join("\n");
+      const r = await addRequest("/api/system/create", { name: nm, kind: css.trim() ? "css" : "empty", css });
+      if (r.why) return { why: `${ADD_LEAD} ${r.taken && waitingNamed(nm) ? STILL_WAITING : r.why}` };
+      await added(r.data);
+      return {};
+    }
+    const create = async (e) => {
+      e.preventDefault();
+      if (createButton.disabled) return;
       say("");
-      if (!name.value.trim()) { name.focus(); return say("Give it a name."); }
-      if (dialog.querySelector('input[name="system-way"]:checked')?.value === "artifact") return fromArtifact();
-      const css = (await Promise.all([...sheets.files].map((f) => f.text()))).join("\n");
-      if (css.length > 2 * 1024 * 1024) return say("Those stylesheets are too large (more than 2 MB together).");
-      const r = await call("/api/system/create", { name: name.value.trim(), kind: css.trim() ? "css" : "empty", css });
-      r.why ? say(`It could not be added: ${r.why}`) : await added(r.data);
+      const r = await whileBusy(createButton, createNow).catch(() => ({ why: `${ADD_LEAD} ${ELSE}` })); // a throw inside: said, not silent (F6)
+      if (!r || closed) return;
+      if (r.why && r.reason) return gateRefused(r.why);
+      if (r.why) say(r.why, "error", r.focus || createButton); // a field to fix (a name, a link), else Create, pressed
+      else r.focus?.focus();
     };
-    dialog.replaceChildren(h("form", { method: "dialog", onsubmit: create }, h("h2", {}, "New design system"),
+    /** The gate refused (ux, 2026-12-13): the slot keeps "It wasn’t added. {line}"; the state is read again, once (a read, never a
+     *  model call), so the dialog falls into B2's off state in place. The focus goes to the row's action, else the artifact way
+     *  (an action of none), never to a disabled Create; and if the state still reads ready, to Create, which can be pressed again. */
+    async function gateRefused(text) {
+      say(text);
+      await readNow().catch(() => null);
+      if (closed) return;
+      paint();
+      const o = way === "artifact" ? off() : null;
+      say(text, "error", !o ? createButton : linkRow.querySelector("#system-action") || wayButtons[1]);
+    }
+
+    dialog.setAttribute("aria-labelledby", "system-new-title"); // the dialog's name; the system's own is in the Name field
+    dialog.replaceChildren(h("form", { method: "dialog", class: "system-new", onsubmit: create }, h("h2", { id: "system-new-title" }, "New design system"),
       h("label", { class: "field" }, h("span", {}, "Name"), name),
-      h("div", { class: "ways", role: "radiogroup", "aria-label": "How to start" },
-        way("scratch", "Start from scratch", "A small set of tokens to replace, then your own components.", true),
-        way("artifact", "From a Claude artifact", "A design system kept as a Claude artifact. It follows the artifact; a copy of it can be changed here.", false)),
-      linkField,
-      h("details", { class: "more-ways" }, h("summary", {}, "Other ways to start"),
-        h("p", { class: "hint" }, "From its files, in the layout of Claude's Design System artifact: the folder that holds “project”, or a zip of it."),
-        h("div", { class: "buttons start" }, h("button", { type: "button", onclick: () => folder.click() }, icon("folder"), "Choose folder…"), h("button", { type: "button", id: "choose-zip", onclick: () => zipFile.click() }, icon("file"), "Choose zip…"), folder, zipFile),
-        h("label", { class: "field" }, h("span", {}, "From a stylesheet"), sheets),
-        h("p", { class: "hint" }, "With a stylesheet and Start from scratch, the colours and lengths it declares on its root become the tokens.")),
-      error, h("div", { class: "buttons" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), h("button", { type: "submit", class: "primary" }, "Create"))));
+      h("div", { class: "ways", role: "radiogroup", "aria-label": "How to start", onkeydown: wayKeys }, ...wayButtons),
+      linkRow, disclose, moreBox,
+      h("div", { class: "foot" }, status, h("div", { class: "buttons" }, h("button", { type: "button", id: "system-cancel", onclick: () => dialog.close() }, "Cancel"), createButton))));
+    paint();
+    const stopState = onModelState(paint); // ready while the dialog is open: the card, the row and Create change in place
+    // The focus ring only after a key (F2): a dialog opened by a press shows none until a key is pressed.
+    dialog.dataset.ring = byPointer ? "off" : "key";
+    const keyed = () => { dialog.dataset.ring = "key"; }, pressed = () => { dialog.dataset.ring = "off"; };
+    dialog.addEventListener("keydown", keyed); dialog.addEventListener("pointerdown", pressed);
+    dialog.addEventListener("close", () => {
+      closed = true; stopState();
+      dialog.removeEventListener("keydown", keyed); dialog.removeEventListener("pointerdown", pressed); delete dialog.dataset.ring;
+      dialog.removeAttribute("aria-labelledby");
+      if (!waiting) return;
+      notify(`“${waiting.name}” is added when Claude Code finishes in Terminal.`); // Q1: it stays, as a card that fills in
+      loadSystems();
+    }, { once: true });
     dialog.showModal();
     name.focus();
   }
@@ -911,10 +1328,13 @@ export function initDashboard(root, deps) {
     takeZip(file, t);
   });
 
+  /** A Trash row: a button that selects, as a file's row does, and opens nothing. "Was in" is the server's fromPath; "—" where
+   *  the place can't be named, and for a file that comes back at the top of Files. */
   function trashRow(item) {
-    const from = item.kind === "flow" ? `File · from ${deps.projects().find((p) => p.id === item.from.split("/")[0])?.name || item.from.split("/")[0]}` : "Folder";
-    return h("div", { class: "file-row trash", "data-trash": item.id }, h("span", { class: "name" }, item.title), h("span", {}, from),
-      h("span", {}, item.deletedAt ? `Deleted ${ago(item.deletedAt)}` : ""), h("button", { type: "button", onclick: (e) => restore(item, e.currentTarget) }, "Restore"));
+    const was = item.restoreTo !== "files" && Array.isArray(item.fromPath) && item.fromPath.length ? item.fromPath.join(" / ") : "—";
+    return h("button", { type: "button", class: "file-row trash", "data-trash": item.id, title: item.canRestore ? "Restore it to open it" : restoreTip(item) || "Restore it to open it" },
+      h("span", { class: "name" }, icon(item.kind === "project" ? "folder" : "file"), h("span", {}, item.title)), h("span", { class: "where" }, was),
+      h("span", {}, item.deletedAt ? ago(item.deletedAt) : ""), moreButton(item.title));
   }
 
   /** Draw the page again. The new-file box is made anew each time, so what it held is put back: the text is kept in
@@ -936,6 +1356,7 @@ export function initDashboard(root, deps) {
     for (const t of thumbs) t.dispose();
     thumbs = [];
     near.disconnect();
+    sized.disconnect();
     // The place that holds the files kept at the root (Files) is not shown as a folder: its files and its folders are listed
     // at the root, and one of its folders opens under "Files" alone. (Decided 2026-12-02: one way of keeping files; a new
     // folder at the root is a folder inside Files.)
@@ -953,11 +1374,12 @@ export function initDashboard(root, deps) {
     if (view.systems && !q) {
       crumbs = [h("span", { class: "here" }, "Design systems")];
       items = (view.systemList || []).filter((x) => x.id !== "plain").map(systemCard); // "no design system" is a choice for a folder, not a design system
-      empty = view.systemList ? "No design system yet." : "Loading…";
+      // A list that could not be read says so (F6), not "No design system yet".
+      empty = !view.systemList ? "Loading…" : view.systemsFailed ? NO_ANSWER : deps.me().admin ? "No design system yet. Make one with New design system." : "No design system yet.";
     } else if (view.trash && !q) {
       crumbs = [h("span", { class: "here" }, "Trash")];
       items = (view.trashed || []).map(trashRow);
-      empty = view.trashed ? "The Trash is empty." : "Loading…";
+      empty = !view.trashed ? "Loading…" : view.trashFailed ? NO_ANSWER : "The Trash is empty.";
     } else if (q) {
       crumbs = [h("span", { class: "here" }, `Search: ${view.query.trim()}`)];
       items = everything.filter((f) => `${f.title} ${f.name} ${f.project.name}`.toLowerCase().includes(q)).map(fileCard);
@@ -1016,7 +1438,9 @@ export function initDashboard(root, deps) {
       h("div", { class: view.creating ? "dash-main creating" : "dash-main" },
         view.creating ? startBox() : null,
         h("header", {}, h("h1", {}, ...crumbs), h("span", { class: "spacer" }),
-          ...(view.systems && !q ? [h("button", { id: "add-system", class: "primary", disabled: !deps.me().admin, title: !deps.me().admin ? "Only an administrator can add a design system" : "Add a design system: from a folder, from a stylesheet, or empty", onclick: addSystem }, icon("plus", { size: 14 }), "Add design system")] : [
+          // The Trash offers only Empty Trash (S4a §3.1): nothing is made, imported or laid out there.
+          ...(view.trash && !q ? [(view.trashed || []).length > 0 && h("button", { id: "empty-trash", disabled: !view.trashed.some((x) => x.canDelete), title: view.trashed.some((x) => x.canDelete) ? "Delete everything in the Trash forever" : "Only a folder’s owner can delete these forever", onclick: emptyTrash }, icon("trash"), "Empty Trash")]
+          : view.systems && !q ? [h("button", { id: "add-system", class: "primary", disabled: !deps.me().admin, title: !deps.me().admin ? "Only an administrator can add a design system" : "New design system: from scratch, a Claude artifact, a folder, a zip or a stylesheet", onclick: addSystem }, icon("plus", { size: 14 }), "New design system")] : [
           h("button", { id: "new-file", class: "primary", title: "New file: from a request, or empty", onclick: () => deps.newFile(folder && !folder.readOnly ? folder.id : null) }, icon("plus", { size: 14 }), "New file"),
           // A Baker file from its .zip (Shell S1): where New file would put one. Busy while it comes in, whether chosen here or dropped.
           h("button", { id: "import-file", type: "button", disabled: !!folder?.readOnly && !q && !view.recents && !view.trash,
@@ -1032,7 +1456,6 @@ export function initDashboard(root, deps) {
               if (!root) return;
               show({ folder: null }); newSub(root);
             }) }, icon("folder"), "New folder"),
-          view.trash && !q && (view.trashed || []).length > 0 && h("button", { id: "empty-trash", title: "Delete everything in the Trash for good", onclick: emptyTrash }, icon("trash"), "Empty Trash"),
           h("div", { class: "segmented icons", role: "radiogroup", "aria-label": "Layout" }, layout("grid", "Grid"), layout("list", "List"))])),
         page ? page : items.length ? listing(items, (view.layout === "list" && !(view.systems && !q)) || (view.trash && !q), view.trash && !q) : h("p", { class: "empty" }, empty)));
   }
@@ -1077,55 +1500,99 @@ export function initDashboard(root, deps) {
     const way = () => { try { return localStorage.getItem("baker.start") === "plan" ? "plan" : "quick"; } catch { return "quick"; } };
     const go = h("button", { type: "submit", id: "start-send" }, icon("send"), h("span", { class: "sr" }));
     const hint = h("p", { class: "hint", id: "start-hint" });
+    // The hand start (4b.1, shell-s4b1-spec.md; owner, 2026-12-15, "Yes to both"): two equal starts under the box. The request
+    // start sends what the round Send sends; with no model ready the empty start is the filled one, and the request start, Send
+    // and Enter are off, with Model's reason. Readiness is the chosen model's (deps.model: the page's state.model), read live;
+    // before the first answer it is "checking", which turns nothing off. The picker's change repaints it.
+    const picker = deps.modelPicker?.() || null;
+    const on = () => chosen(deps.model?.().id);
+    const off = () => OFF.includes(on().status);
+    const why = () => sayFor(on().reason, { name: deps.model?.().name });
+    const blocked = () => !box.value.trim() || off(); // one rule for Send, the request start and Enter (C5, F7)
+    const readyAtOpen = !off(); // the ideas are drawn only with a model ready at open: each fills the box with a request to send
+    const goStart = h("button", { type: "button", id: "start-go", onclick: () => send(goStart) });
+    const emptyStart = h("button", { type: "button", id: "start-empty", title: "One empty screen at the chosen size, named by what you typed, or Untitled",
+      onclick: (e) => whileBusy(e.currentTarget, async () => { const name = box.value.trim(), project = await place(); if (!project) return; const o = { name, project, profile: system.value, device: size.value, unique: true }; if (await deps.startEmpty(o)) leave(); }, "Creating…") }, "Start with an empty screen");
+    const busyNow = () => go.getAttribute("aria-busy") === "true" || goStart.getAttribute("aria-busy") === "true";
+    // The hint: the way's text with a model ready; Model's reason and its action with none. Drawn again only when it changes,
+    // so a focused action keeps the keyboard.
+    let hintKey = "";
+    const paintHint = () => {
+      const w = way(), o = off() ? wordsFor(on().reason, { name: deps.model?.().name }) : null, text = o ? why() : w === "plan" ? PLAN_HINT : QUICK_HINT;
+      const key = `${text}|${o?.label || ""}`;
+      if (key === hintKey) return;
+      hintKey = key;
+      hint.replaceChildren(text, ...(o?.label ? [" ", h("button", { type: "button", class: "quiet", id: "start-action", onclick: (e) => (ACTION_TARGET[o.action] === "here" ? whileBusy(e.currentTarget, () => checkNow({ network: true })) : openAction(o.action)) }, o.label)] : []));
+    };
+    /** Readiness as it is now: which start is filled, what is off and why. Only colours change, never a size or a place (L1). */
+    const paintGate = () => {
+      const isOff = off(), stop = blocked();
+      emptyStart.classList.toggle("primary", isOff); goStart.classList.toggle("primary", !isOff);
+      if (!busyNow()) { go.disabled = stop; goStart.disabled = stop; }
+      // Disabled always says why (F7): Model's reason when off; with a model ready and nothing typed, what to do first.
+      if (isOff) { go.title = goStart.title = why(); } else { go.title = way() === "plan" ? "Plan the screens (Enter)" : "Build it now (Enter)"; if (stop) goStart.title = "Type what to design first"; else goStart.removeAttribute("title"); }
+      paintHint();
+    };
     // What starting it this way has cost before (spec-cost-estimate.md §4): Quick plans, then builds; Plan first writes the plan.
     const cost = deps.costLine?.(() => ({ what: way() === "plan" ? "plan" : "quick" })) || null;
     const ways = h("div", { class: "ways", id: "start-way", role: "radiogroup", "aria-label": "How to start" },
       ...[["quick", "Quick", "Make the file now and build in its chat. Claudesign asks you as it goes."], ["plan", "Plan first", "Claudesign writes a plan of the screens and their states for you to approve before anything is built."]].map(([id, label, title]) =>
         h("button", { type: "button", role: "radio", "data-way": id, title, onclick: () => { try { localStorage.setItem("baker.start", id); } catch {} sayWay(); } }, label)));
     const sayWay = () => { const w = way(); for (const b of ways.children) b.setAttribute("aria-checked", String(b.dataset.way === w));
-      go.title = w === "plan" ? "Plan the screens (Enter)" : "Build it now (Enter)"; go.querySelector(".sr").textContent = w === "plan" ? "Plan the screens" : "Build it now";
+      go.querySelector(".sr").textContent = goStart.textContent = w === "plan" ? "Plan the screens" : "Build it now";
       cost?.redraw();
-      hint.textContent = w === "plan" ? "Claudesign plans the screens and their states first and shows you the plan. Nothing is built until you approve it." : "Claudesign makes the file and starts building at once. It asks you in the chat when it needs to know more, and you refine from there."; };
+      paintGate(); };
     sayWay();
     const files = h("div", { class: "files", id: "start-files" });
-    const paint = () => { go.disabled = !box.value.trim();
+    const paint = () => { paintGate();
       files.replaceChildren(...start.files.map((a, i) => h("span", { class: "file" }, a.kind === "image" ? h("img", { src: `data:${a.type};base64,${a.data}`, alt: "" }) : icon("doc"), h("span", { class: "name" }, a.name),
         h("button", { type: "button", "aria-label": `Remove ${a.name}`, title: "Remove", onclick: () => { start.files.splice(i, 1); paint(); } }, icon("close", { size: 12 }))))); };
     const take = async (list) => { await deps.takeFiles(list, start.files); paint(); };
     const pick = h("input", { type: "file", hidden: true, multiple: true, id: "start-file", onchange: (e) => { take([...e.target.files]); e.target.value = ""; } });
-    const send = async () => {
+    // Send, the request start and Enter: nothing with the model off, the hint says why. The button pressed is the one busy (F5).
+    const send = async (button = go) => {
       const request = box.value.trim();
-      if (!request || !system.value || go.getAttribute("aria-busy") === "true") return;
-      const project = await whileBusy(go, place); // the folder it goes in is found or made first: the button is busy meanwhile
+      if (blocked() || !system.value || busyNow()) return;
+      const project = await whileBusy(button, place); // the folder it goes in is found or made first: the button is busy meanwhile
       if (!project) return;
       const o = { request, project, profile: system.value, device: size.value, files: start.files.splice(0) }, plan = way() === "plan";
       leave(); render(); // home again under the plan's dialog; a quick start opens the file
-      if (plan) deps.startFlow(o); else deps.startQuick(o);
+      // The plan's requests ask readiness again before each post (§8): a model turned off meanwhile sends nothing.
+      if (plan) deps.startFlow({ ...o, gate: () => (off() ? why() : "") }); else deps.startQuick(o);
     };
-    box.addEventListener("input", () => { start.text = box.value; go.disabled = !box.value.trim(); box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 200) + "px"; });
+    box.addEventListener("input", () => { start.text = box.value; paintGate(); box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 200) + "px"; });
     box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
     box.addEventListener("paste", (e) => { const got = [...(e.clipboardData?.files || [])]; if (got.length) { e.preventDefault(); take(got); } });
     const idea = (label, text) => h("button", { type: "button", class: "starter", onclick: () => { box.value = start.text = text; box.dispatchEvent(new Event("input")); box.focus(); } }, label);
     paint();
-    return h("form", { class: "start", id: "start", autocomplete: "off", onsubmit: (e) => { e.preventDefault(); send(); }, onkeydown: (e) => { if (e.key === "Escape" && !e.defaultPrevented) { view.creating = null; render(); } } },
+    // Readiness while the page is shown: a change repaints the gate in place. Dropped when the page is left (Back, Esc, a start,
+    // or the page drawn again), and by itself once its form is no longer in the page.
+    startGate?.();
+    const listening = new AbortController(), stopModel = onModelState(() => (form.isConnected ? paintGate() : drop()));
+    const drop = () => { stopModel(); listening.abort(); if (startGate === drop) startGate = null; };
+    startGate = drop;
+    picker?.addEventListener("change", () => (form.isConnected ? paintGate() : drop()), { signal: listening.signal }); // another model chosen
+    const form = h("form", { class: "start", id: "start", autocomplete: "off", onsubmit: (e) => { e.preventDefault(); send(); }, onkeydown: (e) => { if (e.key === "Escape" && !e.defaultPrevented) { view.creating = null; render(); } } },
       h("p", { class: "start-top" }, h("button", { type: "button", class: "quiet", id: "start-back", title: "Back to your files (Esc)", onclick: () => { view.creating = null; render(); } }, "← Back")),
       h("h2", {}, "What do you want to design?"),
       start.error ? h("p", { class: "error", id: "start-error" }, start.error) : null,
       h("div", { class: "bar" }, files, box, h("div", { class: "under" },
         h("button", { type: "button", class: "tool", id: "start-attach", title: "Attach a screenshot or notes to work from", "aria-label": "Attach a screenshot or notes", onclick: () => pick.click() }, icon("attach")), pick,
         where, system, size, h("span", { class: "spacer" })),
-        h("div", { class: "under", id: "start-run" }, h("span", { class: "start-model", id: "start-model" }, deps.modelPicker?.() || null), h("span", { class: "spacer" }), ways, go)),
+        h("div", { class: "under", id: "start-run" }, h("span", { class: "start-model", id: "start-model" }, picker), h("span", { class: "spacer" }), ways, go)),
+      h("div", { class: "start-row", id: "start-row" }, emptyStart, goStart),
       h("div", { id: "start-cost" }, cost),
-      h("p", { class: "start-more" }, h("button", { type: "button", class: "quiet", id: "start-empty", title: "One empty screen, named by what you typed, to design by prompt and by hand", onclick: (e) => whileBusy(e.currentTarget, async () => { const name = box.value.trim(), project = await place(); if (!project) return; const o = { name, project, profile: system.value, device: size.value }; if (await deps.startEmpty(o)) leave(); }, "Creating…") }, "Start with an empty screen")),
-      h("div", { class: "starters" }, idea("A new flow, every state", "Resetting a password: enter the email, confirm, and the result. Include the empty, loading and error states."),
+      !readyAtOpen ? null : h("div", { class: "starters" }, idea("A new flow, every state", "Resetting a password: enter the email, confirm, and the result. Include the empty, loading and error states."),
         idea("Recreate a screenshot", "Recreate the attached screenshot with our components and tokens. Keep its content; fix what breaks our rules."), idea("One screen", "A screen that shows a profile: photo, name, recent activity, and a way to edit it.")),
       hint);
+    return form;
   }
 
   /** Show the dashboard at a folder, at the root, or on Recents. { models: true } opens Settings ▸ Models over the dashboard as
    *  it is, as openAction("open-models") does. */
   function show(at = {}) {
     if (at.models) { openAction("open-models"); const { models, ...rest } = at; if (!Object.keys(rest).length) return; at = rest; }
+    landed = true;
     picked.clear(); anchor = null;
     view.creating = at.creating || null;
     view.folder = at.folder ?? null;
@@ -1133,7 +1600,7 @@ export function initDashboard(root, deps) {
     view.recents = !!at.recents;
     view.trash = !!at.trash;
     view.systems = !!at.systems;
-    if (view.systems) { view.systemList = null; loadSystems(); }
+    if (view.systems) { view.systemList = null; loadSystems(); } else clearTimeout(waitTimer);
     view.query = "";
     if (view.trash) { view.trashed = null; loadTrash(); }
     render();
@@ -1153,7 +1620,23 @@ export function initDashboard(root, deps) {
     const box = root.querySelector("#start-text");
     box?.focus(); if (box?.value) box.select();
   }
-  const resume = () => show({ folder: view.folder, sub: view.sub, recents: view.recents, trash: view.trash, systems: view.systems, creating: view.creating }); // the new-file page stays open through a redraw
+  // After a reload the dashboard has no place of its own yet (S4a §3.4, L5): leaving a file lands on the folder that holds it,
+  // as if it had been opened from there, and leaving a design system lands on Design systems. The view being left is the one
+  // the page's data-view held before "dashboard"; the file being left is this window's own, read from its address while the
+  // editor shows it. Not the head of Recents: that is shared by every window, and another one may have opened a file since.
+  let mine = null;
+  const views = new MutationObserver((records) => {
+    for (const r of records) left = r.oldValue;
+    if (document.body.dataset.view === "editor") mine = new URL(location.href).searchParams.get("flow") || mine;
+  });
+  views.observe(document.body, { attributes: true, attributeFilter: ["data-view"], attributeOldValue: true });
+  const resume = () => {
+    for (const r of views.takeRecords()) left = r.oldValue;
+    if (!landed && left === "system") return show({ systems: true });
+    const f = !landed && left === "editor" ? deps.projects().flatMap(flowsOf).find((x) => x.ref === (mine || deps.recents()[0])) : null;
+    if (f) return show({ folder: f.project.id, sub: f.folder ?? null }); // a file at the top of Files: draw() shows Files
+    show({ folder: view.folder, sub: view.sub, recents: view.recents, trash: view.trash, systems: view.systems, creating: view.creating }); // the new-file page stays open through a redraw
+  };
   /** Rename a file from elsewhere in the app (its tab): the same dialog as on its card. */
   function renameFile(ref) {
     const [id, name] = ref.split("/"), project = deps.projects().find((p) => p.id === id), c = project?.cards.find((x) => x.name === name);

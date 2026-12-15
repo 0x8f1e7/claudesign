@@ -15,6 +15,10 @@ function screenFile(profile, root, title) {
   return `<!doctype html>\n${doc.documentElement.outerHTML}`;
 }
 
+/** A file's folder as the server names it from the file's name (dev-server.mjs slugify), to see a name taken before asking. */
+const slug = (v) => v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[đĐ]/g, "d").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+const folderOf = (v) => slug(v).slice(0, 60);
+
 /** deps: { h, post, refusal, vet, starterOf, loadProfile(id), profiles(), projects(), current(), refresh(), onCreated(ref), onBuilt(ref) } */
 export function initNewFlow(dialog, deps) {
   const { h, post, refusal, vet, starterOf } = deps;
@@ -44,9 +48,14 @@ export function initNewFlow(dialog, deps) {
     name.focus();
   }
 
-  async function writeBrief(request, answers, spent, project, profile, device, files = []) {
+  // A request's gate (4b.1 §8): gate() gives Model's reason when the chosen model is off, else "". Each request asks it just
+  // before it posts: with the model off nothing is sent and nothing waits on a timeout. The brief goes back to the new-file
+  // page with the request still typed and the reason said; a state's build says it on its row.
+  async function writeBrief(request, answers, spent, project, profile, device, files = [], gate = null) {
+    const off = gate?.();
+    if (off) { run = null; dialog.close(); return deps.backToNew(request, off); }
     show(h("h2", {}, "New flow"), h("p", { class: "hint" }, "The model is writing the brief. This takes a minute or two…"), buttons(h("button", { type: "button", onclick: close }, "Cancel")));
-    const mine = (run = { request, spent, project, profile, device, files, stop: false }); // files: what was attached to the request, sent with the plan and with every state built from it
+    const mine = (run = { request, spent, project, profile, device, files, gate, stop: false }); // files: what was attached to the request, sent with the plan and with every state built from it
     let res;
     // A plan that cannot be written goes back to the new-file page, with the request still typed and why said.
     const back = (message) => { run = null; dialog.close(); deps.backToNew(request, message); };
@@ -79,7 +88,7 @@ export function initNewFlow(dialog, deps) {
       deps.costLine ? h("p", { class: "hint brief-cost" }, deps.costLine(() => ({ what: "build", count: plan.screens.length }), { anchor: "left" })) : null,
       buttons(h("button", { type: "button", onclick: close }, "Cancel"),
         h("button", { type: "button", onclick: () => { run = null; dialog.close(); deps.backToNew(r.request, ""); } }, "Change request"),
-        questions.length ? h("button", { type: "button", onclick: () => writeBrief(r.request, collect(), r.spent, r.project, r.profile, r.device, r.files) }, "Revise with answers") : null,
+        questions.length ? h("button", { type: "button", onclick: () => writeBrief(r.request, collect(), r.spent, r.project, r.profile, r.device, r.files, r.gate) }, "Revise with answers") : null,
         h("button", { type: "submit", class: "primary", onclick: () => approve(r) }, `Approve and build ${plan.screens.length} ${plan.screens.length === 1 ? "state" : "states"}`)));
   }
 
@@ -98,7 +107,7 @@ export function initNewFlow(dialog, deps) {
   /** Build planned states of a file one after another, saying where it is (the canvas and the file's chat follow). Returns each state with what became of it. */
   async function buildRows(ref, r, profile, name, entries) {
     const rows = entries.map((s) => ({ ...s, status: "waiting", note: "" }));
-    const render = (done) => deps.onProgress(ref, { name, rows: rows.map((x) => ({ file: x.file, status: x.status, note: x.note, ...(x.name ? { name: x.name } : {}) })), spent: r.spent, done, stopping: r.stop && !done, stop: () => { r.stop = true; render(false); } });
+    const render = (done) => (r.report || deps.onProgress)(ref, { name, rows: rows.map((x) => ({ file: x.file, status: x.status, note: x.note, ...(x.name ? { name: x.name } : {}) })), spent: r.spent, done, stopping: r.stop && !done, stop: () => { r.stop = true; render(false); } });
     render(false);
 
     // A model that reads the design system builds the states together, a few at a time, in one call: one hand, so the
@@ -115,6 +124,8 @@ export function initNewFlow(dialog, deps) {
       const group = rows.slice(at, at + 8);
       for (const row of group) row.status = "building";
       render(false);
+      const off = r.gate?.();
+      if (off) { for (const row of group) { row.status = "failed"; row.note = off; } render(false); continue; }
       let res;
       try {
         for (let tries = 0; ; tries++) {
@@ -141,6 +152,8 @@ export function initNewFlow(dialog, deps) {
       if (r.stop) { row.status = "skipped"; continue; }
       row.status = "building"; render(false);
       try {
+        const off = r.gate?.();
+        if (off) throw new Error(off);
         // Example markup for this state's components, from the design system's own material.
         const starters = {};
         for (const name of row.components) {
@@ -182,26 +195,38 @@ export function initNewFlow(dialog, deps) {
 
   dialog.addEventListener("cancel", () => { if (run) run.stop = true; });
   /** From the home screen's prompt: straight to the plan, in the folder named (or the first that takes files). */
-  async function start({ request, project, profile, device, files = [] }) {
+  async function start({ request, project, profile, device, files = [], gate = null }) {
+    const off = gate?.();
+    if (off) return deps.backToNew(request, off);
     dialog.showModal();
     const system = await deps.loadProfile(profile);
-    writeBrief(request, "", 0, project, profile, system.devices.some((d) => d.id === device) ? device : system.devices[0].id, files);
+    writeBrief(request, "", 0, project, profile, system.devices.some((d) => d.id === device) ? device : system.devices[0].id, files, gate);
   }
   /** An empty file, straight from the home box: one empty screen, named by what was typed. */
-  /** unique: a name already taken gets a number after it instead of a refusal (a quick start should not stop on a name). Resolves true when the file was made and opened. */
+  /** unique: a name already taken gets a number after it instead of a refusal (a quick start should not stop on a name). Resolves true when the file was made and opened.
+   *  The number is the lowest free one, "Untitled 2", "Untitled 3", … with no upper bound (4b.1 §5): picked from the folder's
+   *  files first, then a taken name (409) tries the next. The name keeps the 80-character rule and its folder the server's 60,
+   *  cut before the number. Figma repeats "Untitled"; Baker numbers them because each file is a folder on disk and the server
+   *  refuses a taken name. */
   async function startEmpty({ name, project, profile: system, device: size, unique = false }) {
     const at = { id: project };
     const profile = await deps.loadProfile(system), device = profile.devices.some((d) => d.id === size) ? size : profile.devices[0].id;
     const base = (name || "Untitled").split("\n")[0].slice(0, 80);
-    let res = await post("/api/flow/blank", { project: at.id, device, profile: system, name: base });
-    for (let n = 2; unique && res.status === 409 && n <= 9; n++) res = await post("/api/flow/blank", { project: at.id, device, profile: system, name: `${base.slice(0, 76)} ${n}` });
+    const taken = new Set(deps.projects().find((p) => p.id === at.id)?.flows || []);
+    let n = 1, called = base;
+    const next = () => { n++; let cut = base; while (cut.length > 1 && (`${cut} ${n}`.length > 80 || slug(`${cut} ${n}`).length > 60)) cut = cut.slice(0, -1).trimEnd(); return (called = `${cut} ${n}`); };
+    if (unique) while (taken.has(folderOf(called))) next();
+    let res = await post("/api/flow/blank", { project: at.id, device, profile: system, name: called });
+    // At most 100 tries: a server that keeps refusing ends the busy state with its refusal said, never a loop (ux review, 2026-12-15).
+    for (let tries = 1; unique && res.status === 409 && tries < 100; tries++) res = await post("/api/flow/blank", { project: at.id, device, profile: system, name: next() });
     if (!res.ok) return deps.notify(res.status === 409 ? "There is already a file with that name here. Type another name in the box first." : `The file could not be made: ${await refusal(res)}`);
     await deps.onCreated((await res.json()).created);
     return true;
   }
-  /** New states that joined a file's plan: built as a new file's are. */
-  async function build(ref, entries, files = [], stopper = null, label = "") {
-    const project = deps.projects().find((p) => p.id === ref.split("/")[0]), profile = await deps.loadProfile((project.cards || []).find((c) => c.name === ref.split("/")[1])?.profile || project.profile), r = { spent: 0, stop: false, files };
+  /** New states that joined a file's plan: built as a new file's are. `report`: where its progress goes instead of
+   *  deps.onProgress (a request's own reply: canvas-progress-block-ux.md §7, no message of its own). */
+  async function build(ref, entries, files = [], stopper = null, label = "", gate = null, report = null) {
+    const project = deps.projects().find((p) => p.id === ref.split("/")[0]), profile = await deps.loadProfile((project.cards || []).find((c) => c.name === ref.split("/")[1])?.profile || project.profile), r = { spent: 0, stop: false, files, gate, report };
     if (stopper) stopper.stop = () => { r.stop = true; };
     const rows = await buildRows(ref, r, profile, entries.length === 1 ? label || entries[0].file.replace(/\.html$/, "") : `${entries.length} new screens`, entries);
     return { rows, spent: r.spent };

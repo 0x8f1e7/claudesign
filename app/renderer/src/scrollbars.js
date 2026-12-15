@@ -59,12 +59,52 @@ export function initScrollbars() {
     const opening = host.localName === "dialog" ? host.getAnimations?.() || [] : [];
     if (opening.length) Promise.all(opening.map((a) => a.finished)).then(() => { if (box === el && frame.host === host) { measure(host); place(); } }, () => {});
     place();
+    if (thumb.classList.contains("on") || track) watch(box); // while the thumb is on, its area is the one watched (a hide kept by the pointer included)
     if (!track) return;
     thumb.classList.add("on");
     clearTimeout(timer);
     if (!near && !over && !drag) timer = setTimeout(hide, REST);
   }
-  function hide() { clearTimeout(timer); if (near || over || drag) return; thumb.classList.remove("on"); }
+  function hide() { clearTimeout(timer); if (near || over || drag) return; thumb.classList.remove("on"); unwatch(); }
+
+  // While the thumb is on, its area is watched: when the area's size or its content's size changes (a list replaced, a section
+  // folded), or the area leaves the page, the thumb is placed again in the next frame, and goes with its own fade once the area
+  // fits (S4a W6, L2). An area replaced by another (the dashboard's main area) hands the thumb to what scrolls in its place, in
+  // the same layer only. What is observed is the area and its children now: a child that leaves is let go. Nothing is watched
+  // while the thumb is off; the observers only ask for a frame, so nothing is read in theirs.
+  let watched = null, again = 0;
+  const changed = () => { if (!again) again = requestAnimationFrame(replace); };
+  const sizes = new ResizeObserver(changed);
+  const kids = new MutationObserver((records) => {
+    for (const r of records) {
+      for (const n of r.removedNodes) if (n.nodeType === 1 && n.parentElement !== watched) sizes.unobserve(n);
+      for (const n of r.addedNodes) if (n.nodeType === 1 && n !== thumb && n.parentElement === watched) sizes.observe(n);
+    }
+    changed();
+  });
+  function watch(el) {
+    if (watched === el) return;
+    unwatch();
+    watched = el;
+    sizes.observe(el);
+    for (const c of el.children) if (c !== thumb) sizes.observe(c);
+    kids.observe(el, { childList: true });
+  }
+  function unwatch() { cancelAnimationFrame(again); again = 0; if (!watched) return; sizes.disconnect(); kids.disconnect(); watched = null; }
+  function replace() {
+    again = 0;
+    if (!thumb.classList.contains("on") || drag || !box) return;
+    let moved = false;
+    if (!box.isConnected && track) { const r = track.r, el = scrollerOf(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); if (el && hostOf(el) === frame.host) { box = el; moved = true; watch(el); } }
+    // Measured as show() measures: when the area is another, and always in a dialog (it may still be opening, scaled).
+    if (frame.host?.isConnected && (moved || frame.host.localName === "dialog")) measure(frame.host);
+    place();
+    if (track) return;
+    // It no longer scrolls: the thumb goes now, even under the pointer.
+    near = over = false;
+    thumb.classList.remove("near");
+    hide();
+  }
   const later = () => { clearTimeout(timer); timer = setTimeout(hide, REST); };
 
   // Any scroll of an area: the thumb is that area's, where it now is.

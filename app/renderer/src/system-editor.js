@@ -8,7 +8,7 @@
 //
 // Nothing here is trusted to be valid: the server checks every file again before it writes.
 
-import { askDeleteSystem } from "./delete-system.js";
+import { askDeleteSystem, deletedWords } from "./delete-system.js";
 import { icon } from "./icons.js";
 import { markdown, styles, stylesFacts } from "./reading.js";
 import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
@@ -92,12 +92,12 @@ export function initSystemEditor(deps) {
   /** Delete it from Baker: asked twice, since a click is easy. Its files are set aside in the design systems folder, not destroyed. */
   async function remove() {
     // Asked in a dialog that says what follows; one that files use needs its name typed (delete-system.js).
-    const out = await askDeleteSystem({ h, post, refusal, system: { id: s.id, name: s.data.name, usedBy: s.data.usedBy, usedIn: s.data.usedIn } });
+    const out = await askDeleteSystem({ h, post, refusal, notify, system: { id: s.id, name: s.data.name, usedBy: s.data.usedBy, usedIn: s.data.usedIn } });
     if (!out) return;
     const name = s.data.name, id = s.id;
     await deps.changed();
     deps.gone?.(id);
-    notify(`“${name}” was deleted from Claudesign. Its files are kept under ${out.keptAt} in the design systems folder.`);
+    notify(deletedWords({ name, files: out.files }));
   }
   /** A copy to change in Baker, under the next free name; it opens when it is made. */
   async function copy() {

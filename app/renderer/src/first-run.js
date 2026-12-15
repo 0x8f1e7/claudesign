@@ -25,7 +25,7 @@ const SAY = {
   startWith: "What do you want to start with?",
   example: ["The example", "A small design system with a few components, to try things out."],
   exampleGone: "The example was removed from this folder.",
-  folder: ["A design system’s folder", "Bring your own: a folder with its stylesheet, tokens and components."],
+  folder: ["Your own design system", "Start from scratch, from a Claude artifact or from its files."],
   notAdmin: "Only an administrator can add a design system", // Baker’s own words (dashboard.js, Add design system)
   back: "Back",
   next: "Continue",
@@ -132,7 +132,13 @@ export function initFirstRun(deps) {
       if (choice !== "folder") return;
       // Baker's own New design system opens over this one; an added system goes on to step 3 with it. A cancel leaves this
       // step as it was, and the add's failures are said in its own dialog (F6).
+      const next = primary;
       deps.addSystem((data) => { if (finished || step !== 2 || !data?.created) return; system = data.created; go(3); });
+      // Its close gives the keyboard back to Continue (F3): WebKit on a Mac gives a pressed button no focus, so it has nothing
+      // to return to and leaves it on this dialog. Chrome returns it there itself. On an add the close comes before the add's
+      // then, so Continue has it until step 3 takes it, as in Chrome.
+      const over = [...document.querySelectorAll("dialog[open]")].filter((d) => d !== dialog).pop();
+      over?.addEventListener("close", () => { if (!finished && step === 2 && next.isConnected && document.activeElement !== next) next.focus(); }, { once: true });
     }
     return [h("h2", {}, SAY.startWith), cards, h("div", { class: "buttons" }, skipButton(), button(SAY.back, () => go(1), { id: "first-run-back" }), primary)];
   }

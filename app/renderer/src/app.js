@@ -422,7 +422,7 @@ async function start() {
       const was = builds.get(ref), list = chats.get(ref) || chats.set(ref, []).get(ref);
       const msg = was?.msg || { at: new Date().toISOString(), role: "model", text: "", pending: true, since: Date.now() };
       if (!was?.msg) list.push(msg);
-      builds.set(ref, { ...p, msg });
+      builds.set(ref, { ...p, msg: p.done ? null : msg }); // settled, the entry keeps its rows for the canvas, not its message: the next build makes its own (§7)
       // The designer's names in what the chat says; the notes keep the file (the model reads them; noteOf names them when drawn).
       const off = state.flow === ref ? null : screenNames([], { plan: p.rows });
       const named = (f) => f.replace(/\.html$/, ""), shown = (f) => (off ? off.get(f)?.label : nameOf(f).label) || named(f), built = p.rows.filter((x) => x.status === "built"), now = p.rows.find((x) => x.status === "building"), not = p.rows.filter((x) => x.status === "failed" || x.status === "skipped");
@@ -447,6 +447,7 @@ async function start() {
     // A design system was added or set aside: what was read of each is forgotten, and the lists are read again.
     systemsChanged: async () => { forgetProfiles(); await refreshProjects(); },
     openSystem, me: () => state.me,
+    model: () => ({ id: state.model, name: state.models?.find((m) => m.id === state.model)?.name }), // the chosen model, for the new-file page's readiness (4b.1)
     share: (ref) => shareDialog(ref),
     // A system that was set aside: its tab goes with it.
     systemGone: (id) => { tabs = tabs.filter((r) => r !== DS + id); systemEditors.delete(id); if (state.view === "system" && state.system === id) { state.system = null; showDashboard(); dashboard.show({ systems: true }); } },
@@ -1592,7 +1593,16 @@ function renamePage(page) {
   field.addEventListener("blur", () => finish(true));
   row.replaceWith(field); field.focus(); field.select();
 }
-const hiddenBlank = (s) => !frameOf(s.file) && isBlank(s) && (VIEW || quickStarting || (chats.get(state.flow) || []).length > 0); // a page's frame is shown empty: it was made to be filled
+/** A blank screen is hidden only while page memory says a build that will fill it is running in this file (4b.1 §7, S4-B4): a
+ *  build whose rows have it not yet built, or a quick start making its file. Nothing stored counts (not the chat, nor a failed
+ *  or stopped answer), so after a reload every screen on disk shows; a shared link shows them all (owner, 2026-12-15, "Yes to
+ *  both", superseding "A blank screen is not shown" of 2026-12-01 there). A page's frame is shown empty: it was made to be filled. */
+const hiddenBlank = (s) => {
+  if (frameOf(s.file) || !isBlank(s)) return false;
+  if (quickStarting) return true;
+  const b = builds.get(state.flow);
+  return !!b && !b.done && b.rows.some((x) => x.file === s.file && x.status !== "built");
+};
 /** The states that have a place on the canvas and no screen yet: a blank being built, and what is planned. */
 function ghostFiles() {
   const b = builds.get(state.flow);
@@ -3164,7 +3174,10 @@ async function startQuick({ request, project, profile, device, files = [] }) {
   if (!made) return;
   if (state.sel) select(null); // nothing selected: the talk is with the file
   attached.splice(0, attached.length, ...files); renderAttached();
-  if (ask.busy || !promptScope() || promptScope().kind !== "all") { $("prompt-text").value = request.slice(0, 2000); build(); return; } // not ready to send: the request waits in the box, and the blank is there to see
+  // Not ready to send (the composer busy, or the chosen model off since the page was drawn, 4b.1 §6): the request waits in the
+  // box with what was attached, the blank is there to see, and nothing is said or stored in the chat. The composer's own guards
+  // say why it can't be sent.
+  if (ask.busy || OFF.includes(chosen(state.model).status) || !promptScope() || promptScope().kind !== "all") { $("prompt-text").value = request.slice(0, 2000); build(); return; }
   await sendToFile(request.slice(0, 2000));
 }
 // What was attached to the talk with a file goes with every message of that talk, not only the one it came with: an
@@ -3178,9 +3191,9 @@ async function sendToFile(typed) {
   const files = fresh.length ? fresh : talkFiles.get(flow) || [];
   renderAttached();
   ask.busy = true; ask.thread = []; ask.file = false;
-  const shownBlank = canvas.items.some((it) => isBlank(it.frame.screen));
+  // The blank stays on the canvas while the model is asked (4b.1 §7): it leaves only when this file's build claims it
+  // (hiddenBlank), and comes back if that build ends with it not built.
   say({ role: "you", text: typed, scope: "Whole file", ...(files.length ? { files: files.map((f) => f.name) } : {}) }); // with what was attached before, if the talk goes on
-  if (shownBlank) build(); // the file is being talked to: a blank screen leaves the canvas until it is designed
   const run = { stop: false, ctl: new AbortController(), build: {}, talk: said };
   const reply = say({ role: "model", text: "Thinking…", pending: true, since: Date.now(), stop: () => { run.stop = true; run.ctl?.abort(); run.build.stop?.(); } });
   run.progress = progressTo(reply);
@@ -3188,10 +3201,24 @@ async function sendToFile(typed) {
   renderPrompt();
   let cost = 0, question = null; // the model's question, and the screen it is about when there is one
   const made = []; // the screens the plan added or filled and the build made: a build answer's (C2 step 6, §1)
-  const hist = state.history, from = state.done; // the steps it makes: its chat waits for their screens to be written
-  const changed = () => (state.history === hist && state.done > from ? { unsaved: new Set(hist.slice(from, state.done).map((x) => x.screen)) } : {});
+  // The screens it changes: its chat waits for them to be written (ab777cf). openFlow(flow, true) starts a new history, so
+  // they are gathered segment by segment: each reading again adds up the steps before it, then counts from the new history.
+  // With them, a screen it added that reading it again changed (an instance filled), which no server wrote.
+  let hist = state.history, from = state.done;
+  const gathered = new Set(), ours = new Set();
+  const gather = () => { if (state.flow !== flow) return; if (state.history === hist) for (const x of hist.slice(from, state.done)) gathered.add(x.screen); hist = state.history; from = state.done; };
+  const reopen = async () => { gather(); await openFlow(flow, true); gather(); };
+  const changed = () => {
+    gather();
+    if (state.flow === flow) for (const s of state.screens) if (ours.has(s.file) && s.touched && serialize(s) !== s.saved) gathered.add(s);
+    return gathered.size ? { unsaved: new Set(gathered) } : {};
+  };
   const money = () => `$${cost.toFixed(2)}`;
-  const finish = (fields) => { settleSteps(reply.steps, run.stop ? "it was stopped before this" : question ? "the model asked a question first" : ""); Object.assign(reply, { pending: false, stop: null }, fields, changed()); ask.busy = false; renderChat(); renderPrompt(); if (state.flow !== flow) queueChatSave(flow); };
+  // However it ends (refused, failed, stopped, a question, or a build that did not fill it), a blank no build holds is drawn
+  // again in its place, with the view and the selection as they are (4b.1 §7; C6).
+  const blankBack = () => { if (state.flow === flow && state.view === "editor" && state.screens.some((s) => onPage(s.file) && isBlank(s) && !hiddenBlank(s) && !canvas.items.some((it) => it.frame.screen.file === s.file))) build(); };
+  // blankBack before changed(): a step its redraw writes (a text being edited is ended) is in the set the chat save waits on (ab777cf).
+  const finish = (fields) => { settleSteps(reply.steps, run.stop ? "it was stopped before this" : question ? "the model asked a question first" : ""); blankBack(); Object.assign(reply, { pending: false, stop: null }, fields, changed()); ask.busy = false; renderChat(); renderPrompt(); if (state.flow !== flow) queueChatSave(flow); };
   try {
     const res = await post("/api/file/ask", { flow, ...(state.page ? { page: state.page } : {}), request: typed.slice(0, 2000), outline: outlineFor(typed), ...(talk.length ? { talk } : {}), ...(files.length ? { attachments: files } : {}) }, run.ctl.signal, run.progress);
     if (!res.ok) return finish({ text: `The model could not be asked: ${await refusal(res)}`, error: true });
@@ -3208,6 +3235,7 @@ async function sendToFile(typed) {
     // The plan, as a checklist that follows the work: each action of the model's is a step.
     const stepOf = new Map(steps.map((a) => [a, { label: a.kind === "add" ? `Add ${named(a.file)}` : a.kind === "copy" ? `Copy ${named(a.from)} as ${named(a.file)}` : a.kind === "frame" ? `Add the frame ${a.name}` : a.kind === "link" ? `Link ${named(a.file)} → ${a.to === "back" ? "back" : a.to}` : `Change ${named(a.file)}`, status: "waiting" }]));
     reply.steps = [...stepOf.values()];
+    for (const a of [...fills, ...adds, ...copies]) ours.add(a.file);
     const mark = (a, status, reason = "") => { const s = stepOf.get(a); if (s) { s.status = status; if (reason) s.reason = reason; else delete s.reason; } renderChat(); }; // a failed step always says why
     const saying = (now) => { reply.text = `${out.reply}\n\n${now}`; renderChat(); };
     let done = 0;
@@ -3223,15 +3251,27 @@ async function sendToFile(typed) {
           const from = state.screens.find((s) => s.file === a.from), kept = from && (await post("/api/save", { flow, file: a.file, html: copyTitled(from, a.file) }));
           if (kept?.ok) { done++; mark(a, "done"); } else { notes.push(`${named(a.file)}: the copy could not be made`); mark(a, "failed", "the copy could not be made"); }
         }
-        await openFlow(flow, true);
+        await reopen();
         if (adds.length && !run.stop) {
           const together = [...fills.map((a) => ({ file: a.file, template: "", components: [] })), ...adds.map((a) => ({ file: a.file, template: a.template, components: a.components }))];
           saying(`Building ${together.length} ${together.length === 1 ? "screen" : "screens"}: watch the canvas.`);
-          const built = await newFlow.build(flow, together, files, run.build, together.length === 1 ? nameOf(together[0].file).label : "");
+          // Readiness asked again before each build request (4b.1 §8): a model turned off meanwhile sends nothing; the row says why.
+          const gate = () => { const on = chosen(state.model); return OFF.includes(on.status) ? sayFor(on.reason, { name: (state.models || []).find((x) => x.id === state.model)?.name }) : ""; };
+          // The build reports into this reply, never in a message of its own (canvas-progress-block-ux.md §7): its rows turn the
+          // adds' and fills' steps, the line says where it is, and the canvas shows it as the new-file build's does.
+          const report = (ref, p) => {
+            builds.set(ref, { ...p, msg: null });
+            for (const a of [...fills, ...adds]) { const row = p.rows.find((x) => x.file === a.file), s = stepOf.get(a); if (!row || !s) continue; s.status = row.status === "built" ? "done" : row.status === "building" ? "active" : row.status === "failed" ? "failed" : "waiting"; if (row.status === "failed" && row.note) s.reason = row.note; else delete s.reason; }
+            const now = p.rows.find((x) => x.status === "building"), n = p.rows.filter((x) => x.status === "built").length;
+            if (!p.done) saying(now ? `Building ${n + 1} of ${p.rows.length}: ${named(now.file)}${p.stopping ? ". Stopping after this one" : ""}` : `Building ${p.rows.length} ${p.rows.length === 1 ? "screen" : "screens"}: watch the canvas.`);
+            if (state.view === "editor" && state.flow === ref) { renderChat(); showGhosts(); }
+          };
+          const built = await newFlow.build(flow, together, files, run.build, together.length === 1 ? nameOf(together[0].file).label : "", gate, report);
           cost += built.spent || 0;
+          gather(); // the build reads the file again as each screen is written (onBuilt): count from its history
           for (const row of built.rows) { if (row.status === "built") { done++; made.push(row.file); } else notes.push(`${named(row.file)}: not built${row.note ? `: ${row.note}` : ""}`); }
           for (const a of [...fills, ...adds]) { const row = built.rows.find((x) => x.file === a.file); mark(a, row?.status === "built" ? "done" : row?.status === "skipped" || !row ? "waiting" : "failed", row && !["built", "skipped"].includes(row.status) ? `not built${row.note ? `: ${row.note}` : ""}` : ""); }
-          if (state.flow === flow && !unsaved().length) await openFlow(flow, true);
+          if (state.flow === flow && !unsaved().length) await reopen();
         }
       }
     }
@@ -3241,9 +3281,9 @@ async function sendToFile(typed) {
       if (unsaved().length) await save({ auto: true });
       for (const a of frames) {
         const made = await post("/api/frame/create", { flow, page: state.page, title: a.section || "", name: a.name, width: a.width, height: a.height });
-        if (made.ok) a.file = (await made.json()).file; else { const why = `the frame could not be added: ${await refusal(made)}`; notes.push(`${a.name}: ${why}`); mark(a, "failed", why); }
+        if (made.ok) ours.add(a.file = (await made.json()).file); else { const why = `the frame could not be added: ${await refusal(made)}`; notes.push(`${a.name}: ${why}`); mark(a, "failed", why); }
       }
-      await openFlow(flow, true);
+      await reopen();
     }
     // Links: written by Baker on the layer, at once, each an undoable step; nothing of the screen's markup changes.
     for (const a of steps.filter((x) => x.kind === "link")) {

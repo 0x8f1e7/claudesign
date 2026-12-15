@@ -78,15 +78,15 @@ dialog details summary:hover { color: var(--text); }
 
 /* ── Filled controls: buttons and selects that rest on the field colour ── */
 .dash-main header > button:not(.primary):hover:not(:disabled), dialog .buttons button:not(.primary):hover:not(:disabled), .actions button:hover:not(:disabled),
-.revision button:hover, .asset > button:hover, .file-row.trash button:hover, .asset-grid button:hover,
+.revision button:hover, .asset > button:hover, .asset-grid button:hover,
 #toolbar select:hover:not(:disabled), .row select:hover:not(:disabled), #design select:hover:not(:disabled), dialog select:hover:not(:disabled) { background-color: var(--field-hover); border-color: transparent; }
 .dash-main header > button:not(.primary):active:not(:disabled), dialog .buttons button:not(.primary):active:not(:disabled), .actions button:active:not(:disabled),
-.revision button:active, .asset > button:active, .file-row.trash button:active, .asset-grid button:active { background-color: var(--field-pressed); border-color: transparent; }
+.revision button:active, .asset > button:active, .asset-grid button:active { background-color: var(--field-pressed); border-color: transparent; }
 .dash-main header > button:not(.primary):hover:not(:disabled), .dash-main header > button:not(.primary):active:not(:disabled) { border-color: var(--line); }
 
 /* ── Primary actions ── */
-dialog .buttons button.primary:hover:not(:disabled), #prompt-send:hover:not(:disabled) { background: var(--accent-hover); }
-dialog .buttons button.primary:active:not(:disabled), #prompt-send:active:not(:disabled) { background: var(--accent-pressed); }
+dialog .buttons button.primary:hover:not(:disabled) { background: var(--accent-fill-hover); } #prompt-send:hover:not(:disabled) { background: var(--accent-hover); }
+dialog .buttons button.primary:active:not(:disabled) { background: var(--accent-fill-pressed); } #prompt-send:active:not(:disabled) { background: var(--accent-pressed); }
 .dash-main header > button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 86%, var(--panel)); }
 .dash-main header > button.primary:active:not(:disabled) { background: color-mix(in srgb, var(--text) 72%, var(--panel)); }
 
@@ -101,8 +101,7 @@ dialog textarea:hover:not(:focus), dialog input[type="text"]:hover:not(:focus), 
 
 /* ── Cards ── */
 .file-card:hover, .file-row:hover { border-color: var(--text-3); box-shadow: 0 2px 10px #0000001f; }
-.file-card:active, .file-row:not(.trash):active { background: color-mix(in srgb, var(--panel) 92%, var(--text)); box-shadow: none; }
-.file-row.trash:hover { border-color: var(--line); box-shadow: none; }
+.file-card:active, .file-row:active { background: color-mix(in srgb, var(--panel) 92%, var(--text)); box-shadow: none; }
 
 /* ── The sweep of 2026-12-06 (ux spec item 12; PRINCIPLES F1): every control that answered hover only, or nothing ── */
 /* Quiet controls (an icon or a word on nothing): hover a tint, press a stronger one. */
@@ -121,11 +120,16 @@ dialog textarea:hover:not(:focus), dialog input[type="text"]:hover:not(:focus), 
 /* The Properties of a component (hierarchy, type, size, state): `#right select` set their fill with an id, over the rule above. */
 #right .row select:hover:not(:disabled) { background-color: var(--field-hover); }
 #right .row select:active:not(:disabled) { background-color: var(--field-pressed); }
+/* The new-file page's two starts (4b.1): the secondary on the field colours, the filled on the accent's. */
+.start .start-row button:not(.primary):hover:not(:disabled) { background: var(--field-hover); }
+.start .start-row button:not(.primary):active:not(:disabled) { background: var(--field-pressed); }
+.start .start-row button.primary:hover:not(:disabled) { background: var(--accent-fill-hover); }
+.start .start-row button.primary:active:not(:disabled) { background: var(--accent-fill-pressed); }
 /* Filled controls on the system page. */
 .add-row:active:not(:disabled) { background: var(--field-pressed); }
-.sys .add-row.primary:hover:not(:disabled) { background: var(--accent-hover); }
-.add-row.primary:active:not(:disabled), .sys .add-row.primary:active:not(:disabled) { background: var(--accent-pressed); }
-.sys-top .sys-delete:active:not(:disabled):not(.sure) { background: var(--field-pressed); }
+.sys .add-row.primary:hover:not(:disabled) { background: var(--accent-fill-hover); }
+.add-row.primary:active:not(:disabled), .sys .add-row.primary:active:not(:disabled) { background: var(--accent-fill-pressed); }
+.sys-top .sys-delete:active:not(:disabled):not(.sure) { background: var(--field-pressed); color: var(--danger-text-pressed); }
 /* Hover only before (ux review of step 5, E): attach in both chats, Copy under a message, New page, Add section, a page's or a
    section's ⋯, and the system page's component and colour cards. */
 #prompt .tool:hover:not(:disabled), .sys-prompt .tool:hover:not(:disabled), .msg .foot .act:hover, .msg .copy-row .act:hover,
@@ -147,10 +151,25 @@ dialog textarea:hover:not(:focus), dialog input[type="text"]:hover:not(:focus), 
 .busy-text .busy-label { overflow: hidden; text-overflow: clip; }
 /* Busy is not "not available": it keeps its look (no dimmed word, no grey primary), and takes no hover or press. */
 button[aria-busy="true"]:disabled, select[aria-busy="true"]:disabled { transform: none !important; }
-button.primary[aria-busy="true"]:disabled, dialog .buttons button.primary[aria-busy="true"]:disabled, .dash-main header > button.primary[aria-busy="true"]:disabled { color: #ffffff !important; background: var(--accent); }
+button.primary[aria-busy="true"]:disabled, dialog .buttons button.primary[aria-busy="true"]:disabled, .dash-main header > button.primary[aria-busy="true"]:disabled { color: #ffffff !important; background: var(--accent-fill); }
 .dash-main header > button.primary[aria-busy="true"]:disabled { color: var(--panel) !important; background: var(--text); }
-#start-send[aria-busy="true"]:disabled { background: linear-gradient(135deg, var(--brand-2), var(--brand)); box-shadow: 0 2px 10px #ff37a547; color: #ffffff; }
+#start-send[aria-busy="true"]:disabled { background: linear-gradient(135deg, var(--brand-2), var(--brand)); box-shadow: 0 2px 10px #0f9ba047; color: #ffffff; }
 #comment-post[aria-busy="true"]:disabled { background: var(--accent); color: #ffffff; } /* as #start-send: Post keeps its fill while it posts */
 .file-card .more[aria-busy="true"], .file-row .more[aria-busy="true"] { opacity: 1; }
 .dash-main header > button.primary .spin circle { stroke: color-mix(in srgb, var(--panel) 35%, transparent); }
 .dash-main header > button.primary .spin .head { stroke: var(--panel); }
+
+/* ── Design systems from their cards (Shell S4a): Details' file rows, and New design system's own controls ── */
+dialog .used-file:hover { background: var(--hover); } dialog .used-file:active { background: var(--tint-pressed); }
+dialog .used-file:focus-visible { outline-offset: -2px !important; } /* inside the row, so the list does not cut it */
+dialog form.system-new :is(.link-row, .from-files, .sheets) > button:not(.clear):hover:not(:disabled) { background: var(--field-hover); }
+dialog form.system-new :is(.link-row, .from-files, .sheets) > button:not(.clear):active:not(:disabled) { background: var(--field-pressed); }
+dialog form.system-new button.disclose:hover, dialog form.system-new .sheets > .clear:hover { background: var(--hover); color: var(--text); }
+dialog form.system-new button.disclose:active, dialog form.system-new .sheets > .clear:active { background: var(--tint-pressed); }
+dialog form.system-new button.disclose:focus-visible { outline-offset: 2px !important; }
+dialog[data-ring="off"] form.system-new :focus-visible { outline: none !important; } /* opened or pressed with the pointer: no ring until a key (F2) */
+dialog[data-ring="off"] form.ask button:focus-visible { outline: none !important; } /* the same for ask()'s dialogs (Empty Trash, Rename…) */
+/* A dialog's dangerous button (S4a P6; the delete dialog's since 4a.1): busy, it keeps its rest look (styles.css), the spinner in its text colour. */
+dialog .buttons button.danger:not(.quiet):hover:not(:disabled) { background: var(--danger-hover); } /* F1: it outranks the shared rule above */
+dialog .buttons button.danger:not(.quiet):active:not(:disabled) { background: var(--danger-pressed); }
+dialog .buttons button.danger:not(.quiet) .spin circle { stroke: color-mix(in srgb, currentColor 35%, transparent); } dialog .buttons button.danger:not(.quiet) .spin .head { stroke: currentColor; }

@@ -51,10 +51,12 @@ const KEY_REASONS = ["key-missing", "key-refused", "key-missing-elsewhere", "key
  *  key, else Try it. */
 const BUTTON_OF = { "check-again": "check", "setup-claude": "claude", "sign-in-claude": "claude", "update-claude": "claude",
   "setup-codex": "chatgpt", "sign-in-codex": "chatgpt", "sign-in-chatgpt": "signin" };
-/** Whether this server offers ChatGPT Sites (shell-settings-fixes-brief.md §3): its state's `destinations` holds "chatgpt-site".
- *  A state without the field (an older server, or none read yet) keeps today's ChatGPT row. Without it, Codex's steps are
- *  done on the model's own row: Sign in in place, Set up as the link to OpenAI's page (BUTTON_OF's "chatgpt" is not used). */
-export const chatgptSite = () => { const d = modelState()?.destinations; return d === undefined || (Array.isArray(d) && d.includes("chatgpt-site")); };
+/** Whether this server offers ChatGPT Sites (shell-settings-fixes-brief.md §3), read three ways (§5, Claudesign's QA,
+ *  2026-12-15): null while no state has been read yet (not known: decided on the first answer); true when its `destinations`
+ *  holds "chatgpt-site", or a state arrived without the field (an older server: today's ChatGPT row); false otherwise. Without
+ *  it, Codex's steps are done on the model's own row: Sign in in place, Set up as the link to OpenAI's page (BUTTON_OF's
+ *  "chatgpt" is not used). */
+export const chatgptSite = () => { const s = modelState(); if (!s) return null; const d = s.destinations; return d === undefined || (Array.isArray(d) && d.includes("chatgpt-site")); };
 /** In the Mac app: its page's marker and its message handler, as settings.js reads it; the marker alone is a browser. */
 const isMac = () => document.documentElement.dataset.shell === "mac" && !!window.webkit?.messageHandlers?.baker;
 const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -221,7 +223,7 @@ export function initModels(kit) {
   /** The row's one button (§3.1): [kind, label]. */
   function buttonOf(m) {
     const reason = reasonOf(m), w = wordsFor(reason, opts(m));
-    const to = BUTTON_OF[w.action] === "chatgpt" && !chatgptSite() ? (w.action === "setup-codex" ? "setup" : "signin") : BUTTON_OF[w.action];
+    const to = BUTTON_OF[w.action] === "chatgpt" && chatgptSite() === false ? (w.action === "setup-codex" ? "setup" : "signin") : BUTTON_OF[w.action]; // not known yet: today's
     if (to && w.label) return [to === "signin" && m.account?.needsApp ? "signin-off" : to, w.label]; // off as key-off is
     if (KEY_REASONS.includes(reason)) return [m.addKey ? "key" : "key-off", "Add key in Terminal"];
     return ["try", "Try it"];

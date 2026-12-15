@@ -588,7 +588,8 @@ export function initDashboard(root, deps) {
     if (to === "here") return action === "check-again" ? checkNow({ network: true }) : action === "stop" && typeof stop === "function" ? stop() : null;
     if (to === "accounts:claude-code") return settings.open({ tab: "accounts", row: "claude" });
     // Without ChatGPT Sites on this server there is no ChatGPT row: Settings ▸ Models, at the model (brief §3).
-    if (to === "accounts:chatgpt") return chatgptSite() ? settings.open({ tab: "accounts", row: "chatgpt" }) : settings.open({ tab: "models", models: { model } });
+    // Not known yet (no state read): Accounts, where its slot is decided on the first answer.
+    if (to === "accounts:chatgpt") { const site = chatgptSite(); return site ? settings.open({ tab: "accounts", row: "chatgpt" }) : site === null ? settings.open({ tab: "accounts" }) : settings.open({ tab: "models", models: { model } }); }
     if (to === "models") return settings.open({ tab: "models", models: { model, chatgpt: action === "sign-in-chatgpt" } });
     if (to !== null) deps.log?.("action with no place", `${action}: ${to}`);
     return null;

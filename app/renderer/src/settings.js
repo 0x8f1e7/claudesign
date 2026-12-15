@@ -119,6 +119,7 @@ export function initSettings(deps) {
   // The state moved: the foot and the open rows are written in place. When Claude Code turns ready, who it is is read once.
   let wasReady = false;
   onModelState(() => {
+    decideChatgpt();
     const ready = !!accountOf("claude").ready;
     if (ready && (!wasReady || !account?.email)) readAccount(); else tell();
     wasReady = ready;
@@ -308,13 +309,22 @@ export function initSettings(deps) {
   // ── Accounts (§2.2) ──
   function accounts(panel) {
     // The Claude Code row is the mounted one (mountRow), the dialog's own: its said lines are the dialog's, it ends with it.
-    // The ChatGPT row only where this server offers ChatGPT Sites (chatgptSite; brief §3). Decided as the tab is built: a row
-    // drawn (before the first answer too, "Checking…") stays while Settings is open (L1).
-    const claude = mountRow({ said: ui.said, stops: ui.stops }), chatgpt = chatgptSite() ? row("chatgpt", "chat") : null;
+    // The ChatGPT row only where this server offers ChatGPT Sites (chatgptSite; brief §3). Decided as the tab is built when the
+    // state is known; before the first answer its slot is held empty and decided on that answer (drawn or not, §5). A row
+    // drawn stays while Settings is open (L1).
+    const claude = mountRow({ said: ui.said, stops: ui.stops }), site = chatgptSite();
     ui.rows.claude = claude.r;
-    if (chatgpt) chatgpt.name.textContent = "ChatGPT";
-    panel.replaceChildren(group("Accounts", SAY.accountsHint, claude.card, chatgpt && card(chatgpt)));
+    ui.chatgptSlot = site === null ? h("div", { hidden: true }) : null;
+    panel.replaceChildren(group("Accounts", SAY.accountsHint, claude.card, site ? chatgptCard() : ui.chatgptSlot));
     paintAccounts();
+  }
+  const chatgptCard = () => { const r = row("chatgpt", "chat"); r.name.textContent = "ChatGPT"; return card(r); };
+  /** The first state answer while Accounts holds the ChatGPT slot: the row is drawn there, or the slot goes (it took no room). */
+  function decideChatgpt() {
+    const slot = ui?.chatgptSlot, site = chatgptSite();
+    if (!slot || site === null) return;
+    ui.chatgptSlot = null;
+    if (site) { slot.replaceWith(chatgptCard()); paintAccounts(); } else slot.remove();
   }
   function paintAccounts() {
     if (!ui?.rows.chatgpt) return;

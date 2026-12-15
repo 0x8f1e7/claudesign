@@ -1548,6 +1548,10 @@ async function destinationConnect(req, res, origin) {
 // stops when the file is trashed or sharing is stopped. Comments stay with the file either way.
 // Until Baker has accounts, the address is the only thing that decides who may look: whoever has
 // it and can reach this server.
+// Baker's page frames only srcdoc documents (frames.js, system-editor.js, a picture's export). A frame may never be navigated
+// anywhere, by its screen's code or a <meta refresh>: the browser checks the parent's frame-src on a child's own navigation
+// (a policy inside the srcdoc does not), so no screen can carry what it reads to another address. (frame lock, 2026-12-15)
+const PAGE_POLICY = "frame-src 'none'";
 const SHARE_TOKEN = /^[A-Za-z0-9_-]{32}$/;
 const COMMENT = { text: 2000, name: 60, kept: 500 };
 const sameToken = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -1687,7 +1691,7 @@ async function sharedSystemPage(req, res, pathname) {
   if (!id) return send(res, 404, "This link does not open a shared design system. It may have been stopped.");
   const quiet = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" };
   if (req.method !== "GET") return send(res, 405, "Method not allowed");
-  if (!rest) return send(res, 200, await fs.readFile(path.join(RENDERER, "index.html")), TYPES[".html"], { ...quiet, "content-security-policy": "frame-ancestors 'none'" });
+  if (!rest) return send(res, 200, await fs.readFile(path.join(RENDERER, "index.html")), TYPES[".html"], { ...quiet, "content-security-policy": PAGE_POLICY + "; frame-ancestors 'none'" });
   if (rest === "me") return send(res, 200, JSON.stringify({ email: req.who.email, name: req.who.name, admin: false, signedIn: !req.who.local }), TYPES[".json"], quiet);
   if (rest !== "system") return send(res, 404, "Not found");
   const d = await systemDetail(id);
@@ -1713,7 +1717,7 @@ async function shared(req, res, pathname, origin) {
   // One answer for every address that is not a shared file: wrong, stopped or never made.
   if (!flow) return send(res, 404, "This link does not open a shared file. It may have been stopped.");
   const quiet = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" };
-  if (req.method === "GET" && !rest) return send(res, 200, await fs.readFile(path.join(RENDERER, "index.html")), TYPES[".html"], { ...quiet, "content-security-policy": "frame-ancestors 'none'" });
+  if (req.method === "GET" && !rest) return send(res, 200, await fs.readFile(path.join(RENDERER, "index.html")), TYPES[".html"], { ...quiet, "content-security-policy": PAGE_POLICY + "; frame-ancestors 'none'" });
   if (req.method === "GET" && rest === "flow") {
     const payload = await flowPayload(flow);
     if (!payload) return send(res, 404, "This file can't be read.");
@@ -5389,6 +5393,7 @@ async function handle(req, res, port, ctx) {
     // frame, a file:// page) that can reach this server can read these font files; nothing else of a profile is opened up.
     // Whether a public website can reach a server on this Mac is up to the browser's local-network protections, not Baker.
     const headers = font ? { vary: "origin", ...(req.headers.origin === "null" ? { "access-control-allow-origin": "null" } : {}) } : {};
+    if (file === path.join(RENDERER, "index.html")) headers["content-security-policy"] = PAGE_POLICY; // the page itself: see PAGE_POLICY
     send(res, 200, await fs.readFile(file), font || TYPES[path.extname(file).toLowerCase()] || "application/octet-stream", headers);
   } catch { send(res, 404, "Not found"); }
 }

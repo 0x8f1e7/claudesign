@@ -1,0 +1,958 @@
+// The canvas: an infinite pan/zoom surface of frames. Rules measured in Phase 0 (PLAN.md):
+//  1. A frame is a live iframe only on screen at LIVE_Z or closer; otherwise it shows its bitmap.
+//  2. Nothing in the world layer depends on zoom: names and selection are drawn in screen space
+//     on one overlay canvas.
+//  3. While the view moves the world is one promoted layer and no frame switches mode; IDLE_MS
+//     after the last change the layer is dropped and modes are re-evaluated.
+//  4. Frames never receive pointer input; the stage owns wheel and pointer events. Keyboard focus goes into one frame only
+//     while a text in it is edited (owner, 2026-12-05): a press in that text is passed to it as a caret point.
+//  5. What the pointer is over (hover) is drawn on the same overlay, and asked about at most once
+//     per animation frame, never while the view is being dragged.
+
+import { DEVICE } from "./frames.js";
+import { iconPaths } from "./icons.js";
+
+let W = DEVICE.width, H = DEVICE.height; // the profile's screen size; re-read whenever frames are set
+const GAP_X = 80, GAP_Y = 140, LABEL_H = 22;
+export const HEADING_H = 96; // a section's heading on the canvas: its text, and the room under it before its frames (world units)
+const Z_MIN = 0.02, Z_MAX = 8, LIVE_Z = 0.4, IDLE_MS = 160;
+
+// Where the editor's canvas takes keys (C5; Shell's finding, 2026-12-13): the editor shown, no dialog or focus mode open, no menu
+// open (canvasShown), and the keyboard on no field, text, menu or control (canvasKey). Space, ⇧1, ⇧2 and ⌘0 below, and app.js's
+// ⌫ and Delete, use it: one test for the canvas's keys.
+const OWN = "input, select, textarea, [contenteditable]:not([contenteditable='false']), button, a[href], summary, .menu, [role=button], [role=link], [role=menuitem], [role=option], [role=tab], [role=radio], [role=checkbox], [role=switch]";
+export const canvasShown = () => document.body.dataset.view === "editor" && !document.querySelector("dialog[open], #focus, .menu");
+export const canvasKey = (e) => canvasShown() && !e.target.closest?.(OWN);
+
+export class Canvas {
+  view = { x: 0, y: 0, z: 1 };
+  items = [];
+  bounds = { w: 0, h: 0 };
+  selection = null; // { item, rect? } — rect in frame px
+  pins = []; // comments from a shared link: { file, x, y, n } — a numbered pin where each was placed (x, y: 0 to 1 across the screen)
+  markers = []; // review findings: { item, rect, n, color } — drawn as numbered dots
+  hover = null; // what a click would select: { item, rect?, name? } — a frame, or a layer in it (rect in frame px)
+  swap = true;
+  #moving = false; #idle = 0; #space = false; #drag = null;
+
+  also = []; // what is selected besides the one selection: { item, rect } (rect: a layer's; none: the screen)
+  headings = []; // a page's sections: { x, y, text }
+  measuring = false; // ⌥ held: the distances between the selection and what the pointer is over are drawn
+  marquee = null; // the rectangle being dragged over the empty canvas, in the stage's own points
+  #marq = null;
+  editing = null; // the text being edited: { item } (its box is the selection's rect); the page says how a press in it goes (onTextPress)
+  #textDrag = null; #presses = { n: 0, t: 0, x: 0, y: 0 };
+  constructor({ stage, world, overlay, onPick, onView, onHover, onMarquee, onLabelAction, onMenu, onDouble, onTextPress }) {
+    Object.assign(this, { stage, world, overlay, onPick, onView, onHover, onMarquee, onLabelAction, onMenu, onDouble, onTextPress });
+    this.ctx = overlay.getContext("2d");
+    this.#bind();
+    new ResizeObserver(() => this.draw()).observe(stage);
+  }
+
+  /** rows: [[{ frame, name, bitmapUrl, col?, row? }]]. An item sits where it says (col, row), else at its place in the rows. */
+  ghosts = []; // states that are planned and not built: { row, col, name, state: "waiting" | "building" | "failed" | "planned", note } — a place on the canvas, drawn here
+  setFrames(rows, ghosts = [], headings = []) {
+    W = DEVICE.width; H = DEVICE.height;
+    this.world.style.setProperty("--frame-w", `${W}px`);
+    this.world.style.setProperty("--frame-h", `${H}px`);
+    // A frame kept from before keeps its element, where it is: an iframe taken out of the page and put back is loaded anew.
+    const before = new Map(this.items.map((it) => [it.frame, it])), stays = new Set();
+    for (const row of rows) for (const item of row) if (before.has(item.frame)) stays.add(item.frame);
+    for (const it of this.items) if (!stays.has(it.frame)) it.el.remove();
+    for (const child of [...this.world.children]) if (![...stays].some((f) => before.get(f).el === child)) child.remove();
+    this.items = [];
+    let cols = 0;
+    rows.forEach((row, r) => {
+      row.forEach((item, c) => {
+        const was = before.get(item.frame), reused = !!was && stays.has(item.frame);
+        const el = reused ? was.el : document.createElement("div");
+        el.className = reused ? was.el.className : "frame";
+        el.style.removeProperty("--frame-w"); el.style.removeProperty("--frame-h");
+        // Its size: its own (a frame of a page, 2026-12-02), else the device's. Its place: said by the item (x, y), by its
+        // column and row, or its place in the rows given.
+        item.w ||= W; item.h ||= H;
+        if (!Number.isFinite(item.x) || !Number.isFinite(item.y)) { item.x = (item.col ?? c) * (W + GAP_X); item.y = (item.row ?? r) * (H + GAP_Y); }
+        el.style.left = item.x + "px"; el.style.top = item.y + "px";
+        if (item.w !== W || item.h !== H) { el.style.setProperty("--frame-w", item.w + "px"); el.style.setProperty("--frame-h", item.h + "px"); }
+        if (reused) { Object.assign(item, { el, bitmap: was.bitmap, hasBitmap: was.hasBitmap }); if (!item.bitmapUrl) this.dropBitmap(item); this.items.push(item); return; }
+        Object.assign(item, { el, bitmap: false, hasBitmap: false });
+        if (item.bitmapUrl) { // an edited screen has no bitmap: it stays live
+          const img = new Image();
+          img.alt = ""; img.decoding = "async";
+          img.addEventListener("load", () => { item.hasBitmap = !!item.bitmapUrl; if (!this.#moving) this.settle(); });
+          img.src = item.bitmapUrl;
+          el.append(img);
+        }
+        // Until the screen has drawn, its place shows a sheen; then the screen fades in (styles.css). Never left waiting.
+        item.frame.iframe.addEventListener("load", () => el.classList.add("ready"), { once: true });
+        this.world.append(el);
+        this.items.push(item);
+      });
+      cols = Math.max(cols, row.length, ...row.map((i) => (i.col ?? 0) + 1));
+    });
+    // A planned state takes the place it is given.
+    let lines = Math.max(rows.length, ...this.items.map((i) => (i.row ?? 0) + 1));
+    this.ghosts = ghosts.map((g) => { cols = Math.max(cols, g.col + 1); lines = Math.max(lines, g.row + 1); return { ...g, x: Number.isFinite(g.x) ? g.x : g.col * (W + GAP_X), y: Number.isFinite(g.y) ? g.y : g.row * (H + GAP_Y) }; });
+    this.headings = headings; // a page's sections: { x, y, text } at the top-left of each
+    // How far the canvas reaches: everything on it, from the origin.
+    const ends = [...this.items.map((i) => [i.x + i.w, i.y + i.h]), ...this.ghosts.map((g) => [g.x + W, g.y + H]), ...headings.map((t) => [t.x + 400, t.y + HEADING_H])];
+    this.bounds = { w: Math.max(0, ...ends.map((e) => e[0])), h: Math.max(0, ...ends.map((e) => e[1])) };
+    this.settle();
+    this.#attach();
+  }
+
+  /** The screens go into their places after the canvas has painted: those in view first, one a turn. A screen's frame
+   *  is read and run as it is put in (WebKit and Chrome alike), so putting them all in at once held a file's or a tab's
+   *  first paint until every screen had loaded (owner, 2026-12-03: "a small delay when open … a tab, a new screen"). */
+  #attachRun = 0;
+  #attach() {
+    const run = ++this.#attachRun, items = this.items;
+    const put = (it) => {
+      if (it.frame.iframe.isConnected || !it.el.isConnected) return;
+      it.el.append(it.frame.iframe);
+      setTimeout(() => it.el.classList.add("ready"), 5000);
+    };
+    requestAnimationFrame(() => setTimeout(() => {
+      if (run !== this.#attachRun) return;
+      const v = this.visible(), z = this.view.z, cx = v.cx, cy = v.cy;
+      const at = (it) => ({ l: it.x * z + this.view.x, t: it.y * z + this.view.y, r: (it.x + it.w) * z + this.view.x, b: (it.y + it.h) * z + this.view.y });
+      const seen = (it) => { const a = at(it); return a.r > v.x && a.l < v.x + v.w && a.b > v.y && a.t < v.y + v.h; };
+      const far = (it) => { const a = at(it); return Math.hypot((a.l + a.r) / 2 - cx, (a.t + a.b) / 2 - cy); };
+      const queue = items.filter((it) => !it.frame.iframe.isConnected).sort((a, b) => Number(seen(b)) - Number(seen(a)) || far(a) - far(b));
+      const next = () => {
+        if (run !== this.#attachRun) return;
+        const it = queue.shift();
+        if (!it) return;
+        put(it);
+        setTimeout(next, 0);
+      };
+      next();
+    }, 0));
+  }
+
+  /** The item's bitmap no longer matches its source. */
+  dropBitmap(item) {
+    item.bitmapUrl = null; item.hasBitmap = false;
+    item.el.querySelector("img")?.remove();
+  }
+
+  get size() { return { w: this.stage.clientWidth, h: this.stage.clientHeight }; }
+
+  apply() {
+    if (!this.#moving) { this.#moving = true; this.world.style.willChange = "transform"; }
+    clearTimeout(this.#idle);
+    this.#idle = setTimeout(() => { this.#moving = false; this.world.style.willChange = ""; this.settle(); }, IDLE_MS);
+    const { x, y, z } = this.view;
+    this.world.style.transform = `translate(${x}px, ${y}px) scale(${z})`;
+    this.draw();
+    this.onView?.();
+  }
+
+  settle() {
+    const { w: vw, h: vh } = this.size, { x, y, z } = this.view;
+    this.live = 0;
+    for (const it of this.items) {
+      const l = x + it.x * z, t = y + it.y * z;
+      const onScreen = !(l > vw || t > vh || l + it.w * z < 0 || t + it.h * z < 0);
+      const bitmap = this.swap && it.hasBitmap && !(onScreen && z >= LIVE_Z);
+      if (bitmap !== it.bitmap) { it.bitmap = bitmap; it.el.classList.toggle("bitmap", bitmap); }
+      if (!bitmap) this.live++;
+    }
+    this.onView?.();
+  }
+
+  zoomAt(cx, cy, nz) {
+    const v = this.view;
+    nz = Math.min(Z_MAX, Math.max(Z_MIN, nz));
+    v.x = cx - (cx - v.x) * (nz / v.z);
+    v.y = cy - (cy - v.y) * (nz / v.z);
+    v.z = nz;
+    this.apply();
+  }
+
+  /** The panels floating over the stage (the chat, the tools, a sidebar, the zoom bar), shown ones only, as boxes in the
+   *  stage's pixels ({ l, t, r, b }): the page says, through cover(). */
+  cover = () => [];
+  /** Whether a point of the stage (in its pixels) is under one of those panels: their boxes themselves, not the columns
+   *  and rows visible() cuts for placing things. A pin in the strip below the tools is not under them. */
+  covered(x, y) { return (this.cover() || []).some((b) => x >= b.l && x <= b.r && y >= b.t && y <= b.b); }
+  /** What of the stage those panels leave uncovered, 8 px clear of each (L4): the one area that fitting, zooming from the
+   *  middle and bringing a name into view all use. Each panel, the largest first, is cut off by the narrower strip that
+   *  clears it: a column at its side of what is left, or a row at its top or foot. So the chat and a sidebar take
+   *  columns, the tools beside the chat a column too (48 px wide against 110 tall), the zoom bar a row at the foot.
+   *  Read from the panels' real boxes, so it holds wherever they sit, hidden, resized or moved (owner's audit,
+   *  2026-12-06: "zoom to a frame or to fit can leave a frame's left 48 px under the tools bar"). */
+  visible() {
+    const { w, h } = this.size, room = 8;
+    let x0 = 0, y0 = 0, x1 = w, y1 = h;
+    const area = (b) => (b.r - b.l) * (b.b - b.t);
+    for (const b of (this.cover() || []).filter((b) => b.r > b.l && b.b > b.t).sort((p, q) => area(q) - area(p))) {
+      const l = b.l - room, r = b.r + room, t = b.t - room, f = b.b + room;
+      if (r <= x0 || l >= x1 || f <= y0 || t >= y1) continue; // already clear of what is left
+      const cuts = [[r - x0, () => (x0 = r)], [x1 - l, () => (x1 = l)], [f - y0, () => (y0 = f)], [y1 - t, () => (y1 = t)]];
+      cuts.reduce((a, c) => (c[0] < a[0] ? c : a))[1]();
+    }
+    x0 = Math.max(0, Math.min(w, x0)); x1 = Math.max(x0, Math.min(w, x1)); y0 = Math.max(0, Math.min(h, y0)); y1 = Math.max(y0, Math.min(h, y1));
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
+  }
+
+  /** Fit a world rect (default: everything) in what of the stage is visible. */
+  fit(rect = { x: 0, y: -LABEL_H, w: this.bounds.w, h: this.bounds.h + LABEL_H }, max = 1) {
+    const { x: vx, y: vy, w: vw, h: vh } = this.visible();
+    if (!rect.w || !rect.h || !vw || !vh) return;
+    const z = Math.min(max, Math.max(Z_MIN, Math.min(vw / rect.w, vh / rect.h) * 0.9));
+    this.view = { z, x: vx + (vw - rect.w * z) / 2 - rect.x * z, y: vy + (vh - rect.h * z) / 2 - rect.y * z };
+    this.apply();
+  }
+
+  focus(item) { this.fit({ x: item.x, y: item.y - LABEL_H, w: item.w, h: item.h + LABEL_H }); }
+
+  itemAt(cx, cy) {
+    const wx = (cx - this.view.x) / this.view.z, wy = (cy - this.view.y) / this.view.z;
+    return this.items.find((it) => wx >= it.x && wx <= it.x + it.w && wy >= it.y && wy <= it.y + it.h) || null;
+  }
+
+  /** The item whose name (the label above its frame) is under the point: the name stands for the screen as a whole. */
+  /** The icons at the right of a frame's name (owner, 2026-12-02, as in Claude's design canvas): Focus, then Download. */
+  static LABEL_ICONS = [["focus", new Path2D("M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9")], ["download", new Path2D("M8 2.5v7.5M4.75 6.75L8 10l3.25-3.25M2.5 11.5v1a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-1")]];
+  /** Where a name's icons are, in stage pixels; none when the name has too little room. */
+  labelIcons(it) {
+    const z = this.view.z, w = it.w * z, l = this.view.x + it.x * z, t = this.view.y + it.y * z;
+    if (w < 140) return [];
+    return Canvas.LABEL_ICONS.map(([action, path], i) => ({ action, path, x: l + w - 16 - (Canvas.LABEL_ICONS.length - 1 - i) * 24, y: t - 21 }));
+  }
+  /** A name's icon as busy.js takes it (PRINCIPLES F5): pressed again meanwhile it does nothing; after 180 ms a spinner, the
+   *  ring of Baker's buttons, turns in its place until the work is done. */
+  busyIcon(item, action) {
+    const on = () => this.iconBusy?.item === item && this.iconBusy.action === action;
+    const spin = () => { if (!on() || !this.iconBusy.shown) return; this.draw(); requestAnimationFrame(spin); };
+    return { busy: on, start: () => { this.iconBusy = { item, action, shown: false }; }, show: () => { if (on()) { this.iconBusy.shown = true; spin(); } }, end: () => { if (on()) { this.iconBusy = null; this.draw(); } } };
+  }
+  /** The start marker (proto-spec.md step 5, K): the play triangle, filled, 14 px, at the start of the start frame's name, its
+   *  box's foot on the name's line (t − 6). Drawn where the name is (40 px of frame and more); the page says which is the start
+   *  (isStart). */
+  static PLAY = new Path2D(iconPaths("play").d[0]);
+  startMarker(it) {
+    const z = this.view.z;
+    if (it.w * z < 40 || !this.isStart?.(it)) return null;
+    return { action: "play", x: this.view.x + it.x * z, y: this.view.y + it.y * z - 20 };
+  }
+  /** The icon under a point, as { item, action }, or null: 22 × 22 around each, the start marker's too. */
+  labelIconAt(cx, cy) {
+    const on = (ic) => cx >= ic.x - 4 && cx <= ic.x + 18 && cy >= ic.y - 4 && cy <= ic.y + 18;
+    for (const it of this.items) for (const ic of [this.startMarker(it), ...this.labelIcons(it)]) if (ic && on(ic)) return { item: it, action: ic.action };
+    return null;
+  }
+  labelAt(cx, cy) {
+    const z = this.view.z;
+    return this.items.find((it) => { const l = this.view.x + it.x * z, t = this.view.y + it.y * z; return cx >= l && cx <= l + it.w * z && cy >= t - LABEL_H - 4 && cy < t; }) || null;
+  }
+
+  /** A label in the room it has (V2; names spec §2): whole if it fits; else, when its tail (" · Default") takes at most half
+   *  the room, the head is cut and the tail kept ("Transfer d… · Default"); else cut at its end ("Transfer deta…"). Cut
+   *  between graphemes, so a Vietnamese mark stays with its letter. In the context's current font. */
+  #fits = new Map();
+  fitLabel(name, head, room) {
+    const { ctx } = this, key = `${ctx.font}|${name}|${head}|${Math.floor(room)}`;
+    if (this.#fits.has(key)) return this.#fits.get(key);
+    const width = (v) => ctx.measureText(v).width;
+    const graphemes = (v) => (Intl.Segmenter ? [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(v)].map((x) => x.segment) : [...v]);
+    const cutEnd = (v, max) => { const g = graphemes(v); let lo = 0, hi = g.length; while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (width(g.slice(0, mid).join("").trimEnd() + "…") <= max) lo = mid; else hi = mid - 1; } return g.slice(0, lo).join("").trimEnd() + "…"; };
+    let out = name;
+    if (width(name) > room) {
+      const tail = head && name.startsWith(head) ? name.slice(head.length) : "";
+      out = tail && width(tail) <= room / 2 ? cutEnd(head, room - width(tail)) + tail : cutEnd(name, room);
+    }
+    if (this.#fits.size > 2000) this.#fits.clear();
+    this.#fits.set(key, out);
+    return out;
+  }
+
+  /** "346 × 48" for the selected layer, or "" when a whole frame (or nothing) is selected. */
+  sizeLabel() {
+    const r = this.selection?.rect;
+    return r ? `${Math.round(r.width * 100) / 100} × ${Math.round(r.height * 100) / 100}` : "";
+  }
+
+  /** A small filled tag with text, its top-left at (x, y), kept inside the stage. */
+  #tag(text, x, y, color) {
+    const { ctx } = this, { w: vw, h: vh } = this.size;
+    ctx.font = "600 10px Inter, -apple-system, system-ui, sans-serif";
+    const tw = Math.ceil(ctx.measureText(text).width) + 8, th = 16;
+    x = Math.max(2, Math.min(vw - tw - 2, x)); y = Math.max(2, Math.min(vh - th - 2, y));
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.roundRect(x, y, tw, th, 3); ctx.fill();
+    ctx.fillStyle = "#ffffff"; ctx.textBaseline = "middle"; ctx.textAlign = "start";
+    ctx.fillText(text, x + 4, y + th / 2 + 0.5);
+    return { x, y, width: tw, height: th };
+  }
+
+  draw() {
+    const { overlay, ctx } = this, { w: vw, h: vh } = this.size, { x, y, z } = this.view;
+    const dpr = devicePixelRatio;
+    if (overlay.width !== Math.round(vw * dpr) || overlay.height !== Math.round(vh * dpr)) { overlay.width = Math.round(vw * dpr); overlay.height = Math.round(vh * dpr); }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, vw, vh);
+    const css = getComputedStyle(this.stage);
+    const label = css.getPropertyValue("--text-3"), accent = css.getPropertyValue("--accent"), strong = css.getPropertyValue("--text");
+    // A component frame, an instance and what is inside either are outlined in the component colour when pointed at or
+    // selected, so they read apart from plain frames and layers (owner, 2026-12-03). The editor says which they are.
+    const component = css.getPropertyValue("--component") || accent, tone = (item, el) => (this.isComponent?.(item, el) ? component : accent);
+    // While a link is dragged (step 4) the layer hover and its tag are not drawn, and the frame under the pointer is its target.
+    if (this.#link && !this.showLinks()) this.#link = null; // the Prototype tab closed meanwhile (a key, a mode): the drag ends, nothing written
+    const linking = this.#link?.moved ? this.#link : null, hov = linking ? null : this.hover;
+    if (linking) linking.drop = this.#dropAt(...linking.at, linking.from);
+    ctx.font = "12.5px Inter, -apple-system, system-ui, sans-serif";
+    ctx.textBaseline = "bottom";
+    const w = W * z, h = H * z, sel = this.selection;
+    // Planned states: a dashed place where each will be, with what is happening to it. The one being built stands out.
+    for (const g of this.ghosts) {
+      const l = x + g.x * z, t = y + g.y * z;
+      if (l > vw || t - LABEL_H > vh || l + w < 0 || t + h < 0) continue;
+      const busy = g.state === "building", failed = g.state === "failed";
+      ctx.save();
+      ctx.globalAlpha = busy ? 0.1 + 0.06 * Math.sin(Date.now() / 300) : 0.05;
+      ctx.fillStyle = busy ? accent : label; ctx.beginPath(); ctx.roundRect(l, t, w, h, Math.min(12, 24 * z)); ctx.fill();
+      ctx.globalAlpha = 1; ctx.setLineDash(busy ? [] : [6, 6]); ctx.lineWidth = busy ? 2 : 1; ctx.strokeStyle = busy ? accent : label; ctx.stroke();
+      ctx.setLineDash([]);
+      if (w >= 40) {
+        ctx.beginPath(); ctx.rect(l, t - LABEL_H, w, LABEL_H + h); ctx.clip();
+        ctx.fillStyle = busy ? accent : label; ctx.textAlign = "start"; ctx.textBaseline = "bottom";
+        ctx.fillText(busy ? this.fitLabel(`Generating: ${g.name}`, `Generating: ${g.head || ""}`, w) : this.fitLabel(g.name, g.head || "", w), l, t - 6); // as a built frame's: the state kept (names review B)
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        if (w >= 120) ctx.fillText(busy ? "Generating" + ".".repeat(1 + (Math.floor(Date.now() / 400) % 3)) : failed ? "Not built" : g.state === "waiting" ? "Waiting" : "Planned, not built", l + w / 2, t + h / 2);
+        if (failed && g.note && w >= 160) ctx.fillText(g.note.length > 60 ? g.note.slice(0, 59) + "…" : g.note, l + w / 2, t + h / 2 + 18);
+      }
+      ctx.restore();
+    }
+    // A page's sections: each heading large, above its frames, as a designer titles a part of a canvas.
+    for (const hd of this.headings || []) {
+      const fs = 40 * z, l = x + hd.x * z, t = y + hd.y * z;
+      if (fs < 6 || t > vh || t + fs < 0 || l > vw) continue;
+      ctx.save(); ctx.font = `700 ${fs}px Inter, -apple-system, system-ui, sans-serif`; ctx.textBaseline = "top"; ctx.fillStyle = strong; ctx.fillText(hd.text, l, t); ctx.restore();
+    }
+    ctx.textAlign = "start"; ctx.textBaseline = "bottom";
+    let hoverTag = null; // drawn last, over the selection's lines (ux review of step 4, D)
+    // For the checks: the hover's name tag and the selection's outline as last drawn, in the stage's pixels (from its top left).
+    this.hoverTag = null; this.selectionBox = null;
+    // Names and their icons, then the arrows between frames, then what is pointed at and what is selected (proto-spec.md step 3).
+    for (const it of this.items) {
+      const l = x + it.x * z, t = y + it.y * z, w = it.w * z, h = it.h * z; // its own size
+      if (l > vw || t - LABEL_H > vh || l + w < 0 || t + h < 0) continue;
+      const on = sel?.item === it || this.also.some((a) => a.item === it), over = hov?.item === it; // every selected screen's name is blue, not the last one's alone
+      if (w >= 40) {
+        ctx.save();
+        ctx.fillStyle = linking?.drop?.item === it && !linking.drop.own ? accent : on ? tone(it, null) : over ? strong : label; // a frame that is pointed at: its name stands out; a link's target: --accent
+        const icons = this.labelIcons(it), mark = this.startMarker(it), from = mark ? l + 18 : l; // the start's name begins after its marker
+        const shown = this.fitLabel(it.name, it.head || "", (icons.length ? icons[0].x - 8 : l + w) - from); // the name stops short of its icons
+        it.cut = shown !== it.name; // its whole name is the stage's tooltip while the pointer is over it
+        ctx.fillText(shown, from, t - 6);
+        if (mark) { // --accent, --accent-hover while pointed at (step 5, K)
+          ctx.translate(mark.x, mark.y); ctx.scale(14 / 16, 14 / 16);
+          ctx.fillStyle = ctx.strokeStyle = this.iconHover?.item === it && this.iconHover.action === "play" ? css.getPropertyValue("--accent-hover") || accent : accent;
+          ctx.lineWidth = 1.5; ctx.lineJoin = "round"; ctx.fill(Canvas.PLAY); ctx.stroke(Canvas.PLAY);
+        }
+        // Whether a screen keeps to its design system is said in its panel only, not on the canvas (owner, 2026-12-02).
+        ctx.restore();
+        for (const ic of icons) {
+          if (this.iconBusy?.shown && this.iconBusy.item === it && this.iconBusy.action === ic.action) { // busy: a 12 px ring, 1.5 px, its top darker, turning (not under reduce motion)
+            const cx = ic.x + 7, cy = ic.y + 7, still = matchMedia("(prefers-reduced-motion: reduce)").matches, a = still ? 0 : ((performance.now() % 900) / 900) * Math.PI * 2;
+            ctx.save(); ctx.lineWidth = 1.5;
+            ctx.strokeStyle = css.getPropertyValue("--line"); ctx.beginPath(); ctx.arc(cx, cy, 5.25, 0, Math.PI * 2); ctx.stroke();
+            ctx.strokeStyle = css.getPropertyValue("--text-2"); ctx.beginPath(); ctx.arc(cx, cy, 5.25, a - Math.PI * 0.75, a - Math.PI * 0.25); ctx.stroke();
+            ctx.restore(); continue;
+          }
+          ctx.save(); ctx.translate(ic.x, ic.y); ctx.scale(14 / 16, 14 / 16);
+          ctx.strokeStyle = this.iconHover?.item === it && this.iconHover.action === ic.action ? strong : label; ctx.lineWidth = 1.5; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.stroke(ic.path);
+          ctx.restore();
+        }
+      }
+    }
+    const arrows = this.#arrows(css);
+    for (const it of this.items) {
+      const l = x + it.x * z, t = y + it.y * z, w = it.w * z, h = it.h * z;
+      if (l > vw || t - LABEL_H > vh || l + w < 0 || t + h < 0) continue;
+      const on = sel?.item === it || this.also.some((a) => a.item === it), over = hov?.item === it;
+      // Hover: what a click would select. A frame that is not selected gets a thin outline; a layer
+      // gets a thin outline and its name. (The selection is drawn after it, and thicker.)
+      if (over && !on && !hov.rect) { ctx.strokeStyle = tone(it, null); ctx.lineWidth = 1; ctx.strokeRect(l - 0.5, t - 0.5, w + 1, h + 1); }
+      if (over && hov.rect) {
+        const r = hov.rect, hx = l + r.x * z, hy = t + r.y * z, c = tone(it, hov.el);
+        ctx.strokeStyle = c; ctx.lineWidth = 1;
+        ctx.strokeRect(Math.round(hx) + 0.5, Math.round(hy) + 0.5, Math.round(r.width * z), Math.round(r.height * z));
+        // Inside the layer's top-left corner when above it would cross the frame's top, onto the screen's name.
+        if (hov.name) hoverTag = { name: hov.name, x: hx, y: hy - 18 < Math.max(2, t) ? hy + 2 : hy - 18, c };
+      }
+      if (on) {
+        ctx.strokeStyle = tone(it, null); ctx.lineWidth = sel.rect ? 1 : 2;
+        ctx.strokeRect(l - 1, t - 1, w + 2, h + 2);
+        if (!sel.rect) this.selectionBox = { x: l - 1, y: t - 1, width: w + 2, height: h + 2 };
+        if (sel.rect) {
+          const r = sel.rect, typing = this.editing?.item === it;
+          // A text being edited is the box typed in, no longer one to move: 1 px, and no size (spec-text-edit.md §4).
+          ctx.strokeStyle = tone(it, sel.el); ctx.lineWidth = typing ? 1 : 2;
+          if (typing) ctx.strokeRect(Math.round(l + r.x * z) + 0.5, Math.round(t + r.y * z) + 0.5, Math.round(r.width * z), Math.round(r.height * z));
+          else ctx.strokeRect(l + r.x * z, t + r.y * z, r.width * z, r.height * z);
+          this.selectionBox = { x: l + r.x * z, y: t + r.y * z, width: r.width * z, height: r.height * z };
+          // Its size, centred under it. While another layer is pointed at, that layer's name has
+          // the room: the two tags would sit on each other when the layers touch.
+          if (!hov?.rect && !typing) {
+            const text = this.sizeLabel();
+            ctx.save(); ctx.font = "600 10px Inter, -apple-system, system-ui, sans-serif";
+            const tw = Math.ceil(ctx.measureText(text).width) + 8;
+            this.#tag(text, l + (r.x + r.width / 2) * z - tw / 2, t + (r.y + r.height) * z + 6, tone(it, sel.el));
+            ctx.restore(); ctx.font = "12.5px Inter, -apple-system, system-ui, sans-serif"; ctx.textBaseline = "bottom";
+          }
+        }
+      }
+    }
+    // The rest of a selection of several: each screen, or each layer, outlined like the one selection.
+    for (const a of this.also) {
+      const l = x + a.item.x * z, t = y + a.item.y * z;
+      ctx.strokeStyle = tone(a.item, a.rect ? a.el : null); ctx.lineWidth = 2;
+      if (a.rect) ctx.strokeRect(l + a.rect.x * z, t + a.rect.y * z, a.rect.width * z, a.rect.height * z);
+      else ctx.strokeRect(l - 1, t - 1, w + 2, h + 2);
+    }
+    this.#linkLayer(arrows, css); // the link handle, or the line being dragged and its target: above the selection (step 4)
+    if (hoverTag) { ctx.save(); this.hoverTag = { ...this.#tag(hoverTag.name, hoverTag.x, hoverTag.y, hoverTag.c), over: true }; ctx.restore(); ctx.font = "12.5px Inter, -apple-system, system-ui, sans-serif"; ctx.textBaseline = "bottom"; }
+    if (this.marquee) {
+      const m = this.marquee, mx = Math.min(m.x0, m.x1), my = Math.min(m.y0, m.y1), mw = Math.abs(m.x1 - m.x0), mh = Math.abs(m.y1 - m.y0);
+      ctx.save(); ctx.fillStyle = accent; ctx.globalAlpha = 0.08; ctx.fillRect(mx, my, mw, mh); ctx.globalAlpha = 1; ctx.strokeStyle = accent; ctx.lineWidth = 1; ctx.strokeRect(mx + 0.5, my + 0.5, mw, mh); ctx.restore();
+    }
+    // Review markers: a numbered dot at the top-right corner of each finding's element.
+    ctx.textBaseline = "middle"; ctx.textAlign = "center"; ctx.font = "600 10px Inter, -apple-system, system-ui, sans-serif";
+    for (const m of this.markers) {
+      const cx = x + (m.item.x + m.rect.x + m.rect.width) * z, cy = y + (m.item.y + m.rect.y) * z;
+      if (cx < -10 || cy < -10 || cx > vw + 10 || cy > vh + 10) continue;
+      ctx.beginPath(); ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+      ctx.fillStyle = m.color; ctx.fill();
+      ctx.fillStyle = "#ffffff"; ctx.fillText(String(m.n), cx, cy + 0.5);
+    }
+    // Comments: on every copy of the screen that is on the canvas (one per theme).
+    for (const p of this.pins) for (const item of this.items) {
+      if (item.frame.screen.file !== p.file) continue;
+      const cx = x + (item.x + p.x * item.w) * z, cy = y + (item.y + p.y * item.h) * z;
+      if (cx < -12 || cy < -12 || cx > vw + 12 || cy > vh + 12) continue;
+      if (p.draft) { // the one being written: a bubble whose corner is on the spot, beside the box it is written in
+        ctx.beginPath(); ctx.roundRect(cx, cy - 28, 28, 28, [14, 14, 14, 0]);
+        ctx.fillStyle = accent; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = "#ffffff"; ctx.stroke();
+        continue;
+      }
+      ctx.beginPath(); ctx.arc(cx, cy, 9, 0, Math.PI * 2);
+      ctx.fillStyle = p.gone ? "#8c8c8c" : "#f24822"; ctx.fill(); // grey: the layer it was on is no longer there
+      ctx.lineWidth = 2; ctx.strokeStyle = "#ffffff"; ctx.stroke();
+      if (p.lit) { ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2); ctx.strokeStyle = accent; ctx.stroke(); } // the comment that is open in the sidebar
+      ctx.fillStyle = "#ffffff"; ctx.fillText(String(p.n), cx, cy + 0.5);
+    }
+    ctx.textAlign = "start";
+    if (this.measuring) this.#measure();
+  }
+
+  // ── The arrows between frames (proto-spec.md step 3), drawn while the Prototype tab is open (showLinks, the page's). Each
+  //    link is { item, el, box, target, node, tag, head, title }: box, its layer's [x, y, w, h] in frame px, or null before its
+  //    frame has been measured; target, the item it goes to on this page, or null and a node ("back", "page", "missing") with
+  //    its tag (head, the part of the tag that is cut first: another page's screen).
+  //    All sizes are screen px, the same at every zoom. Nothing here moves: a change is drawn in the next frame.
+  links = [];
+  showLinks = () => false;
+  arrowHover = null; // the link whose arrow is under the pointer
+  #arrowGeo = []; // as last drawn, for arrowAt: { link, pts, head, node, tag } in the stage's pixels
+  static #glyphs = null;
+  static #glyph(name) {
+    const g = (Canvas.#glyphs ||= {})[name] ||= (({ box, d }) => ({ s: 12 / box, paths: d.map((p) => new Path2D(p)) }))(iconPaths(name));
+    return g;
+  }
+  static sameLink = (a, b) => !!a && !!b && a.item === b.item && a.el === b.el;
+  #arrows(css) {
+    this.#arrowGeo = [];
+    if (!this.showLinks()) return null;
+    const { ctx } = this, { x, y, z } = this.view, accent = css.getPropertyValue("--accent"), panel = css.getPropertyValue("--panel");
+    // Emphasised: the selection's links (a selected layer's own, every link of a selected frame), those of the layer or frame
+    // pointed at, and the arrow under the pointer. Dimmed: every other, while the selection has a link.
+    const of = (l, o) => !!o && o.item === l.item && (!o.el || o.el === l.el);
+    const chosen = [this.selection, ...this.also].filter(Boolean), selected = (l) => chosen.some((o) => of(l, o));
+    const dimming = this.links.some(selected);
+    const look = (l) => (Canvas.sameLink(l, this.arrowHover) || selected(l) || of(l, this.hover) ? 2 : dimming ? 0 : 1); // 2 emphasised, 1 at rest, 0 dimmed
+    const box = (it) => ({ l: x + it.x * z, t: y + it.y * z, r: x + (it.x + it.w) * z, b: y + (it.y + it.h) * z });
+    const at = (P, t) => { const u = 1 - t; return [0, 1].map((i) => u * u * u * P[0][i] + 3 * u * u * t * P[1][i] + 3 * u * t * t * P[2][i] + t * t * t * P[3][i]); };
+    const route = (link) => {
+      const it = link.item, f = box(it), hb = link.box && { l: f.l + link.box[0] * z, t: f.t + link.box[1] * z, w: link.box[2] * z, h: link.box[3] * z };
+      const tiny = !!hb && hb.w < 4 && hb.h < 4; // both sides under 4: no outline; the dot at its centre
+      const from = hb || { l: f.l, t: f.t, w: f.r - f.l, h: f.b - f.t }; // not measured yet: the frame's side centre
+      const mid = from.l + from.w / 2, sy = from.t + from.h / 2;
+      const g = { link, look: look(link), hb: tiny ? null : hb, measured: !!hb, P: null, head: null, node: null, tag: null, pts: null };
+      if (link.target) {
+        // One cubic Bézier from the start to the arrowhead's base (8 px before the tip, on its axis); the head goes on to the
+        // frame's edge. k from the start to the base: never past the other end from 12 px up, so the curve does not knot.
+        const T = box(link.target), dst = link.target;
+        const column = dst.x < it.x + it.w && dst.x + dst.w > it.x, right = column || dst.x >= it.x + it.w, dir = right ? 1 : -1;
+        const sx = tiny ? mid : right ? from.l + from.w : from.l, ex = column || !right ? T.r : T.l, hd = column ? -1 : dir, bx = ex - hd * 8;
+        // A link to its own frame comes back in 24 px below its start (above, near the bottom), so the loop is seen.
+        const ey = dst === it ? (sy + 24 > T.b - 12 ? sy - 24 : sy + 24) : T.b - T.t < 24 ? (T.t + T.b) / 2 : Math.min(T.b - 12, Math.max(T.t + 12, sy)), dx = Math.abs(bx - sx);
+        if (column) { const k = Math.max(24, Math.min(60, 120 * z)) + Math.max(0, sx - bx); g.P = [[sx, sy], [sx + k, sy], [bx + k, ey], [bx, ey]]; }
+        else { const k = Math.max(12, Math.min(dx, 40), dx / 2); g.P = [[sx, sy], [sx + dir * k, sy], [bx - dir * k, ey], [bx, ey]]; }
+        g.head = { x: ex, y: ey, d: hd };
+        g.pts = [...Array.from({ length: 25 }, (_, i) => at(g.P, i / 24)), [ex, ey]];
+      } else {
+        // The node's side, in frame px so it never changes on zoom: the hotspot's nearer side, unless a neighbour faces it and
+        // none faces the other. A neighbour spans the hotspot's y, its near edge within 160 frame px (two column gaps) of the side.
+        const hy = it.y + (link.box ? link.box[1] + link.box[3] / 2 : it.h / 2), hx = link.box ? link.box[0] + link.box[2] / 2 : it.w / 2;
+        const gapTo = (side) => {
+          let gap = Infinity;
+          for (const o of this.items) {
+            if (o === it || o.y > hy || o.y + o.h < hy) continue;
+            const g0 = side > 0 ? o.x - (it.x + it.w) : it.x - (o.x + o.w);
+            if (g0 >= 0 && g0 <= 160) gap = Math.min(gap, g0);
+          }
+          return gap;
+        };
+        let d = hx > it.w / 2 ? 1 : -1;
+        if (gapTo(d) < Infinity && gapTo(-d) === Infinity) d = -d;
+        const gap = gapTo(d), out = gap === Infinity ? 24 : Math.min(24, Math.max(12, (gap * z) / 2));
+        const sx = tiny ? mid : d > 0 ? from.l + from.w : from.l, nx = (d > 0 ? f.r : f.l) + d * out;
+        g.P = [[sx, sy], [nx - d * 8, sy]];
+        g.node = { x: nx, y: sy, d };
+        g.pts = [[sx, sy], [nx, sy]];
+      }
+      g.start = g.P[0];
+      return g;
+    };
+    // The link whose end is being dragged is drawn as the drag line instead (step 4, #linkLayer).
+    const held = this.#link?.moved && this.#link.link, drawn = this.links.filter((l) => !(held && l.item === held.item && l.source === held.source)).map(route);
+    // Dimmed below, emphasised on top. alpha: the drag line as it fades (step 4).
+    const order = [...drawn].sort((a, b) => a.look - b.look);
+    const paint = (g, alpha = 1) => {
+      const { link, look: lk } = g;
+      ctx.save();
+      ctx.globalAlpha = (lk === 0 ? 0.35 : 1) * alpha;
+      ctx.strokeStyle = accent; ctx.fillStyle = accent; ctx.lineCap = "round"; ctx.lineJoin = "round";
+      // The line: the Bézier to the head's base (its round cap goes under the head), or straight to the node's edge.
+      ctx.lineWidth = lk === 2 ? 2 : 1.5;
+      ctx.setLineDash(link.node === "missing" ? [4, 3] : []);
+      ctx.beginPath(); ctx.moveTo(...g.P[0]);
+      if (g.P.length === 4) ctx.bezierCurveTo(...g.P[1], ...g.P[2], ...g.P[3]); else ctx.lineTo(...g.P[1]);
+      ctx.stroke(); ctx.setLineDash([]);
+      // The hotspot: a stroke inside its box, on whole pixels.
+      if (g.hb) {
+        const L = Math.round(g.hb.l), T = Math.round(g.hb.t), W = Math.round(g.hb.l + g.hb.w) - L, H = Math.round(g.hb.t + g.hb.h) - T, i = lk === 2 ? 1 : 0.5;
+        ctx.lineWidth = i * 2; ctx.strokeRect(L + i, T + i, W - 2 * i, H - 2 * i);
+      }
+      // The start dot: 6 px of --accent in a 1.5 px white ring, on the screen in both themes (as the comment pins' ring); before
+      // the frame is measured, hollow: white inside a 1.5 px --accent ring, 6 px in all.
+      const [sx, sy] = g.start;
+      if (g.measured) { ctx.fillStyle = "#ffffff"; ctx.beginPath(); ctx.arc(sx, sy, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = accent; ctx.beginPath(); ctx.arc(sx, sy, 3, 0, Math.PI * 2); ctx.fill(); }
+      else { ctx.fillStyle = accent; ctx.beginPath(); ctx.arc(sx, sy, 3, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = "#ffffff"; ctx.beginPath(); ctx.arc(sx, sy, 1.5, 0, Math.PI * 2); ctx.fill(); }
+      // The arrowhead: 8 long, 8 wide at its base, its tip on the frame's edge (a drag line's: at the pointer, along the line).
+      if (g.head) {
+        const { x: hx, y: hy, d } = g.head, ux = g.head.ux ?? d, uy = g.head.uy ?? 0;
+        g.tri = [[hx, hy], [hx - ux * 8 + uy * 4, hy - uy * 8 - ux * 4], [hx - ux * 8 - uy * 4, hy - uy * 8 + ux * 4]];
+        ctx.fillStyle = accent; ctx.beginPath(); ctx.moveTo(...g.tri[0]); ctx.lineTo(...g.tri[1]); ctx.lineTo(...g.tri[2]); ctx.closePath(); ctx.fill();
+      }
+      // A node, 16 px in a 1.5 px ring of --accent: back is filled, with a white undo; another page a file; a missing screen "!".
+      if (g.node) {
+        const { x: nx, y: ny } = g.node, back = link.node === "back";
+        ctx.fillStyle = accent; ctx.beginPath(); ctx.arc(nx, ny, 8, 0, Math.PI * 2); ctx.fill();
+        if (!back) { ctx.fillStyle = panel; ctx.beginPath(); ctx.arc(nx, ny, 6.5, 0, Math.PI * 2); ctx.fill(); }
+        if (link.node === "missing") {
+          ctx.fillStyle = accent; ctx.font = "600 10px Inter, -apple-system, system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.fillText("!", nx, ny + 0.5);
+        } else {
+          const gl = Canvas.#glyph(back ? "undo" : "file");
+          ctx.save(); ctx.translate(nx - 6, ny - 6); ctx.scale(gl.s, gl.s);
+          ctx.strokeStyle = back ? "#ffffff" : accent; ctx.lineWidth = 1.5 / gl.s; ctx.lineCap = "round"; ctx.lineJoin = "round";
+          for (const p of gl.paths) ctx.stroke(p);
+          ctx.restore();
+        }
+      }
+      ctx.restore();
+    };
+    for (const g of order) paint(g);
+    // A node's tag, on an emphasised arrow only (at rest and dimmed the node alone says the kind; the tooltip says it whole):
+    // the canvas's own tag, 4 px past the node's edge, away from the frame, its text at most 160 px, cut as a name is (V2):
+    // the screen's label is the head, so " on <page>" stays whole while it takes at most half the room. Drawn last, over every
+    // line; a tag not drawn takes no hover (C1).
+    for (const g of order) {
+      if (g.look !== 2 || !g.node || !g.link.tag) continue;
+      const { x: nx, y: ny, d } = g.node;
+      ctx.save(); ctx.font = "600 10px Inter, -apple-system, system-ui, sans-serif";
+      const text = this.fitLabel(g.link.tag, g.link.head || "", 160), tw = Math.ceil(ctx.measureText(text).width) + 8;
+      const r = this.#tag(text, d > 0 ? nx + 12 : nx - 12 - tw, ny - 8, accent);
+      ctx.restore();
+      g.tag = { l: r.x, r: r.x + r.width, t: r.y, b: r.y + r.height };
+    }
+    this.#arrowGeo = drawn;
+    return { route, paint, box };
+  }
+  /** The link whose arrow is within 6 px of a point of the stage (its line, arrowhead, node, or its tag while drawn), the
+   *  nearest; or null. */
+  arrowAt(cx, cy) { return this.#arrowHit(cx, cy)?.link || null; }
+  /** What a hover and a press both take at a point (C1): the nearest arrow within 6 px, as arrowAt, and whether its own head is
+   *  within 6 px, so its end can be dragged (step 4; only an arrow to a frame has one). One rule for both, so a press never takes
+   *  another arrow's head than the arrow the hover names (qa, 2026-12-07). Inside the zone of a hovered layer that shows its
+   *  handle, none (#inZone). { link, end } or null. */
+  #arrowHit(cx, cy) {
+    if (!this.links.length || !this.showLinks() || this.#inZone(cx, cy)) return null;
+    const seg = (p, q) => { const dx = q[0] - p[0], dy = q[1] - p[1], L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, ((cx - p[0]) * dx + (cy - p[1]) * dy) / L)) : 0; return Math.hypot(cx - p[0] - t * dx, cy - p[1] - t * dy); };
+    const inside = ([a, b, c]) => { const s = (p, q) => (q[0] - p[0]) * (cy - p[1]) - (q[1] - p[1]) * (cx - p[0]), u = s(a, b), v = s(b, c), w = s(c, a); return (u >= 0 && v >= 0 && w >= 0) || (u <= 0 && v <= 0 && w <= 0); };
+    let best = null, near = Infinity;
+    for (const g of this.#arrowGeo) {
+      let d = Infinity;
+      for (let i = 1; i < g.pts.length; i++) d = Math.min(d, seg(g.pts[i - 1], g.pts[i]));
+      if (g.tri) d = Math.min(d, inside(g.tri) ? 0 : Math.min(seg(g.tri[0], g.tri[1]), seg(g.tri[1], g.tri[2]), seg(g.tri[2], g.tri[0])));
+      if (g.node) d = Math.min(d, Math.max(0, Math.hypot(cx - g.node.x, cy - g.node.y) - 8));
+      if (g.tag) d = Math.min(d, Math.hypot(Math.max(g.tag.l - cx, 0, cx - g.tag.r), Math.max(g.tag.t - cy, 0, cy - g.tag.b)));
+      if (d <= 6 && (d < near || (d === near && g.look >= best.look))) { near = d; best = g; } // a tie goes to the one drawn above
+    }
+    if (!best) return null;
+    const head = best.tri && best.link.target ? (inside(best.tri) ? 0 : Math.min(seg(best.tri[0], best.tri[1]), seg(best.tri[1], best.tri[2]), seg(best.tri[2], best.tri[0]))) : Infinity;
+    return { link: best.link, end: head <= 6 };
+  }
+
+  // ── Drag from a layer to a frame (proto-spec.md step 4). With the Prototype tab open, the layer a click would select (the
+  //    selection, else the layer pointed at: the page's targetAt rule) has a handle at its right side's middle (its left side
+  //    within 12 px of the visible stage's right edge), where On tap is offered (linkable, the page's). Dragged 3 px or more,
+  //    the handle gives way to the step-3 arrow in its emphasised look: straight to the pointer, or the step-3 route to the
+  //    frame under it (another frame of the page; never the layer's own screen). An arrow's end (its head, within 6 px) is
+  //    picked up the same way, its start kept. Nothing is selected or hovered meanwhile; wheel and pinch go on, and within
+  //    24 px of the visible stage's edge the canvas pans toward it. Esc ends it with nothing written. The drop is the page's
+  //    (onLink); here it only ends the line: at once, or, over no frame, faded out (140 ms, --ease-out; at once under
+  //    reduced motion). All sizes are screen px, the same at every zoom.
+  linkable = () => false; // (item, el): On tap is offered for that layer
+  handleHover = false;
+  #link = null; // the drag: { from: { item, el, box, rect (a handle's) }, link (an arrow's end) or null, press, at, moved, drop, shift }
+  #handleGeo = null; // the handle as last drawn: { x, y, zone } (zone: its hovered layer's box, stage px; #inZone)
+  #fade = null; // the line of a drop on no frame, fading: { g, t0 }
+  #edge = 0;
+  static RELINK = "Drag to another screen to relink, or off to remove";
+  /** The layer the handle is on: the selected one (one layer, where On tap is offered), else, with no layer selected, the one
+   *  pointed at. { item, el, rect } (rect in frame px) or null. */
+  #handleOn() {
+    if (!this.showLinks() || this.editing || this.marquee) return null;
+    const sel = this.selection;
+    if (sel?.el) return !this.also.length && sel.rect && this.linkable(sel.item, sel.el) ? sel : null;
+    const hov = this.hover;
+    return hov?.el && hov.rect && this.linkable(hov.item, hov.el) ? hov : null;
+  }
+  /** Where a handle on a layer goes, in the stage's pixels: its right side at mid-height, or its left side when the right one
+   *  is within 12 px of the visible stage's right edge (under a panel it could not be seen; departure, see the report). */
+  #handlePoint({ item, rect }) {
+    const { x, y, z } = this.view, l = x + (item.x + rect.x) * z, r = l + rect.width * z, cy = y + (item.y + rect.y + rect.height / 2) * z, v = this.visible();
+    return { x: r > v.x + v.w - 12 ? l : r, y: cy };
+  }
+  #handleAt(cx, cy) { const g = this.#handleGeo; return !!g && Math.hypot(cx - g.x, cy - g.y) <= 10; } // its hit: a 20 px circle
+  /** The hovered layer keeps its handle (proto-spec.md step 4, review of step 4): while its handle is drawn on the layer pointed
+   *  at (not on a selection), its zone is its box plus the handle's hit circle, and there arrows take no hover and no press, so
+   *  the way to the handle is never cut by an arrow crossing the layer. Entered from outside the layer, an arrow is taken as ever
+   *  (no layer is hovered then, so there is no zone). */
+  #inZone(cx, cy) {
+    const g = this.#handleGeo, b = g?.zone;
+    return !!b && ((cx >= b.l && cx <= b.r && cy >= b.t && cy <= b.b) || Math.hypot(cx - g.x, cy - g.y) <= 10);
+  }
+  /** What a drop at a point of the stage would link to: { item } (another frame of the page), { item, own: true } (a frame of
+   *  the layer's own screen), { panel: true } (a panel over the canvas: let go there, nothing is written, as Esc; the spec says
+   *  nothing of it, and removing a link there would be a surprise), or null (the empty canvas, a heading, a planned state). */
+  #dropAt(cx, cy, from) {
+    if (this.covered(cx, cy)) return { panel: true };
+    const it = this.itemAt(cx, cy);
+    return it ? (it.frame.screen === from.item.frame.screen ? { item: it, own: true } : { item: it }) : null;
+  }
+  /** The value of a CSS cubic-bezier() easing at t (0 to 1); anything else: linear. */
+  static #ease(css, t) {
+    const m = /cubic-bezier\(([^)]+)\)/.exec(css || ""), [x1, y1, x2, y2] = m ? m[1].split(",").map(Number) : [];
+    if (!m || [x1, y1, x2, y2].some((n) => !Number.isFinite(n))) return t;
+    const at = (a, b, s) => 3 * a * s * (1 - s) ** 2 + 3 * b * s * s * (1 - s) + s ** 3;
+    let lo = 0, hi = 1, s = t;
+    for (let i = 0; i < 30; i++) { s = (lo + hi) / 2; if (at(x1, x2, s) < t) lo = s; else hi = s; }
+    return at(y1, y2, s);
+  }
+  #linkLayer(arrows, css) {
+    this.#handleGeo = null;
+    if (!arrows) { this.#fade = null; return; }
+    const { ctx } = this, accent = css.getPropertyValue("--accent"), d = this.#link;
+    if (this.#fade) { // a drop on no frame: the line fades out, 140 ms, --ease-out (F8)
+      const t = (performance.now() - this.#fade.t0) / 140;
+      if (t >= 1) this.#fade = null;
+      else {
+        arrows.paint(this.#fade.g, 1 - Canvas.#ease(css.getPropertyValue("--ease-out"), t));
+        const f = this.#fade; f.raf ||= requestAnimationFrame(() => { f.raf = 0; if (this.#fade === f) this.draw(); });
+      }
+    }
+    if (d?.moved) {
+      const { x, y, z } = this.view, from = d.from, drop = (d.drop && !d.drop.own && d.drop.item) || null;
+      // The target: a 2 px --accent outline 1 px outside its edge, as a selected frame's.
+      if (drop) { const l = x + drop.x * z, t = y + drop.y * z; ctx.save(); ctx.strokeStyle = accent; ctx.lineWidth = 2; ctx.strokeRect(l - 1, t - 1, drop.w * z + 2, drop.h * z + 2); ctx.restore(); }
+      // The line: the step-3 route to the target, else straight from the handle (an arrow's end: its start) to the pointer.
+      const pseudo = { item: from.item, el: from.el, box: from.box, target: drop, node: null };
+      let g;
+      if (drop) g = arrows.route(pseudo);
+      else {
+        const [px, py] = d.at, s = d.link ? arrows.route(d.link).start : (() => { const p = this.#handlePoint(from); return [p.x, p.y]; })();
+        const len = Math.hypot(px - s[0], py - s[1]) || 1, ux = (px - s[0]) / len, uy = (py - s[1]) / len, f = arrows.box(from.item);
+        const hb = from.box && { l: f.l + from.box[0] * z, t: f.t + from.box[1] * z, w: from.box[2] * z, h: from.box[3] * z };
+        g = { link: pseudo, hb: hb && !(hb.w < 4 && hb.h < 4) ? hb : null, measured: !!from.box, P: [s, [px - ux * 8, py - uy * 8]], head: { x: px, y: py, ux, uy }, node: null, start: s };
+      }
+      g.look = 2;
+      arrows.paint(g);
+      d.g = g;
+      return;
+    }
+    if (d && !d.link) return; // pressed: the handle is hidden until the press ends or becomes a drag
+    // The handle: a 14 px --accent circle in a 1.5 px white ring (on the screen in both themes, as the start dot), a white "+"
+    // 8 px wide, 1.5 px round strokes. Hovered: 16 px, --accent-hover. No animation between states, as canvas hover.
+    const on = this.#handleOn();
+    if (!on) return;
+    const p = this.#handlePoint(on), r = this.handleHover ? 8 : 7, { x: vx, y: vy, z } = this.view;
+    const l = vx + (on.item.x + on.rect.x) * z, t = vy + (on.item.y + on.rect.y) * z;
+    this.#handleGeo = { ...p, zone: on === this.hover ? { l, t, r: l + on.rect.width * z, b: t + on.rect.height * z } : null };
+    ctx.save();
+    ctx.fillStyle = "#ffffff"; ctx.beginPath(); ctx.arc(p.x, p.y, r + 1.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = this.handleHover ? css.getPropertyValue("--accent-hover") || accent : accent; ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.5; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(p.x - 4, p.y); ctx.lineTo(p.x + 4, p.y); ctx.moveTo(p.x, p.y - 4); ctx.lineTo(p.x, p.y + 4); ctx.stroke();
+    ctx.restore();
+  }
+  /** The drag ends with nothing written (Esc, a pointer taken away): the line, or the arrow's end, is put back at once. */
+  #cancelLink() { if (!this.#link) return; this.#link = null; cancelAnimationFrame(this.#edge); this.#edge = 0; this.draw(); }
+  /** Within 24 px of the visible stage's edge the canvas pans toward it, 12 × (depth into the band / 24) px a frame. */
+  #edgePan = () => {
+    this.#edge = 0;
+    const d = this.#link;
+    if (!d?.moved) return;
+    const v = this.visible(), [cx, cy] = d.at, band = (dist) => (dist < 24 ? (12 * Math.min(24, 24 - dist)) / 24 : 0);
+    const dx = band(cx - v.x) - band(v.x + v.w - cx), dy = band(cy - v.y) - band(v.y + v.h - cy);
+    if (dx || dy) { this.view.x += dx; this.view.y += dy; this.apply(); }
+    this.#edge = requestAnimationFrame(this.#edgePan);
+  };
+
+  /** ⌥ held: the distances, in the design's pixels, between what is selected and what the pointer is over. One inside the
+   *  other: from each edge to the outer one's. Side by side: the gap between them. As in Figma and Claude's artifacts. */
+  #measure() {
+    const sel = this.selection, hov = this.hover;
+    if (!sel || !hov || (hov.item === sel.item && (hov.rect || null) === (sel.rect || null))) return;
+    const box = (o) => (o.rect ? { x: o.item.x + o.rect.x, y: o.item.y + o.rect.y, w: o.rect.width, h: o.rect.height } : { x: o.item.x, y: o.item.y, w: o.item.w, h: o.item.h });
+    const A = box(sel), B = box(hov), lines = [];
+    const inside = (P, Q) => P.x >= Q.x - 0.5 && P.y >= Q.y - 0.5 && P.x + P.w <= Q.x + Q.w + 0.5 && P.y + P.h <= Q.y + Q.h + 0.5;
+    if (inside(A, B) || inside(B, A)) {
+      const [I, O] = inside(A, B) ? [A, B] : [B, A], cx = I.x + I.w / 2, cy = I.y + I.h / 2;
+      lines.push([O.x, cy, I.x, cy], [I.x + I.w, cy, O.x + O.w, cy], [cx, O.y, cx, I.y], [cx, I.y + I.h, cx, O.y + O.h]);
+    } else {
+      const midY = Math.max(A.y, B.y) < Math.min(A.y + A.h, B.y + B.h) ? (Math.max(A.y, B.y) + Math.min(A.y + A.h, B.y + B.h)) / 2 : A.y + A.h / 2;
+      const midX = Math.max(A.x, B.x) < Math.min(A.x + A.w, B.x + B.w) ? (Math.max(A.x, B.x) + Math.min(A.x + A.w, B.x + B.w)) / 2 : A.x + A.w / 2;
+      if (B.x >= A.x + A.w) lines.push([A.x + A.w, midY, B.x, midY]); else if (B.x + B.w <= A.x) lines.push([B.x + B.w, midY, A.x, midY]);
+      if (B.y >= A.y + A.h) lines.push([midX, A.y + A.h, midX, B.y]); else if (B.y + B.h <= A.y) lines.push([midX, B.y + B.h, midX, A.y]);
+    }
+    const { ctx } = this, { x, y, z } = this.view, red = "#f24822";
+    ctx.save(); ctx.strokeStyle = red; ctx.lineWidth = 1;
+    for (const r of [A, B]) ctx.strokeRect(x + r.x * z + 0.5, y + r.y * z + 0.5, r.w * z - 1, r.h * z - 1);
+    for (const [x1, y1, x2, y2] of lines) {
+      const d = Math.round(Math.abs(x2 - x1) + Math.abs(y2 - y1));
+      if (!d) continue;
+      const sx1 = x + x1 * z, sy1 = y + y1 * z, sx2 = x + x2 * z, sy2 = y + y2 * z;
+      ctx.beginPath(); ctx.moveTo(sx1, sy1); ctx.lineTo(sx2, sy2); ctx.stroke();
+      ctx.font = "600 10px Inter, -apple-system, system-ui, sans-serif";
+      const tw = Math.ceil(ctx.measureText(String(d)).width) + 8;
+      this.#tag(String(d), (sx1 + sx2) / 2 - tw / 2, (sy1 + sy2) / 2 - 8, red);
+    }
+    ctx.restore();
+  }
+
+  #bind() {
+    const { stage } = this;
+    const at = (e) => { const r = stage.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    // What a press or the pointer takes is the page's (app.js targetAt: Figma's level rule, owner 2026-12-05); ⌘ held, the
+    // innermost layer under the pointer ("inner").
+    const pick = (e, deep) => {
+      const [cx, cy] = at(e), it = this.itemAt(cx, cy), named = it ? null : this.labelAt(cx, cy);
+      const icon = !it && this.labelIconAt(cx, cy);
+      if (icon) return this.onLabelAction?.(icon.item, icon.action);
+      if (named) return this.onPick?.(named, 0, 0, false, true, e.shiftKey); // its name: the screen itself, never a layer in it
+      this.onPick?.(it, it ? (cx - this.view.x) / this.view.z - it.x : 0, it ? (cy - this.view.y) / this.view.z - it.y : 0, deep, false, e.shiftKey, e.metaKey);
+    };
+    stage.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const [cx, cy] = at(e);
+      // A trackpad pinch sends many small steps; a mouse wheel sends one large one per notch (100 or more), which at the same
+      // rate tripled the zoom at a click. Each event is held to a step of about 12%, so a notch is a step and a pinch is as it was.
+      if (e.ctrlKey || e.metaKey) this.zoomAt(cx, cy, this.view.z * Math.exp(-Math.max(-12, Math.min(12, e.deltaY)) * 0.01));
+      else { this.view.x -= e.deltaX; this.view.y -= e.deltaY; this.apply(); }
+    }, { passive: false });
+    // A right-click on a frame, or on its name, opens the frame's menu.
+    stage.addEventListener("contextmenu", (e) => { const [cx, cy] = at(e), it = this.itemAt(cx, cy) || this.labelAt(cx, cy); if (!this.onMenu) return; e.preventDefault(); this.onMenu(it || null, e.clientX, e.clientY); }); // the empty canvas has a menu too
+    // A double-click on a screen: the page decides (one level in; a text selected before it, edited); on a name: Focus.
+    // On a screen every second press of a run is one (a click's count 2, 4, 6…), so a fast double-double-click goes two levels,
+    // as two slower ones do: the browser's dblclick comes at a count of 2 only (ux review, 2026-12-07). Chrome and WebKit both
+    // count on click; pointerdown's count is 0.
+    stage.addEventListener("click", (e) => {
+      if (e.button !== 0 || e.detail < 2 || e.detail % 2) return;
+      const [cx, cy] = at(e), it = this.itemAt(cx, cy);
+      if (this.arrowAt(cx, cy) || this.#handleAt(cx, cy)) return; // an arrow, or the link handle (step 4), wins over the frame under it
+      if (it) return void this.onDouble?.(it, (cx - this.view.x) / this.view.z - it.x, (cy - this.view.y) / this.view.z - it.y, e.metaKey, e.shiftKey);
+      if (e.detail !== 2 || this.labelIconAt(cx, cy)) return; // a name: one double-click, Focus once
+      const named = this.labelAt(cx, cy); if (named) this.onLabelAction?.(named, "focus");
+    });
+    // Over the text being edited, a press places the caret (two: a word, three: all of it) and a drag selects; the frame keeps
+    // the keyboard focus. Anywhere else it is a press as ever, and the page ends the editing.
+    const inText = (cx, cy) => {
+      const ed = this.editing, r = this.selection?.rect, it = ed && this.itemAt(cx, cy);
+      if (!ed || !r || it !== ed.item || it !== this.selection.item) return null;
+      const x = (cx - this.view.x) / this.view.z - it.x, y = (cy - this.view.y) / this.view.z - it.y;
+      return x >= r.x - 2 && x <= r.x + r.width + 2 && y >= r.y - 2 && y <= r.y + r.height + 2 ? { item: it, x, y } : null;
+    };
+    // The focus stays in the frame: on a press in the text, and on a pan while a text is edited (a middle press took it to the
+    // page, and the next letters were Baker's keys: qa, 2026-12-05).
+    stage.addEventListener("mousedown", (e) => { if (this.#textDrag || (this.editing && (e.button === 1 || this.#space))) e.preventDefault(); });
+    stage.addEventListener("pointerdown", (e) => {
+      if (this.#space || e.button === 1) {
+        this.#drag = { x: e.clientX - this.view.x, y: e.clientY - this.view.y };
+        stage.setPointerCapture(e.pointerId); stage.classList.add("panning");
+      } else if (e.button === 0) {
+        const [cx, cy] = at(e), hit = !e.shiftKey && inText(cx, cy);
+        if (hit) {
+          const p = this.#presses, again = e.timeStamp - p.t < 500 && Math.hypot(cx - p.x, cy - p.y) < 5;
+          this.#presses = { n: again ? (p.n % 3) + 1 : 1, t: e.timeStamp, x: cx, y: cy };
+          e.preventDefault();
+          this.#textDrag = hit.item; stage.setPointerCapture(e.pointerId);
+          this.onTextPress?.(hit.item, hit.x, hit.y, ["caret", "word", "all"][this.#presses.n - 1]);
+          return;
+        }
+        // A press on the link handle, or on an arrow's head, may become a drag that links (proto-spec.md step 4): what it is is
+        // known when it moves 3 px. Nothing is selected meanwhile; a press on a head that does not move is a press on its arrow.
+        // The handle is above the arrows; an arrow is what hover names (#arrowHit), and its end only when its own head is hit.
+        const on = this.#handleAt(cx, cy) && this.#handleOn(), near = !on && this.#arrowHit(cx, cy), end = near?.end ? near.link : null;
+        if (end || on) {
+          const from = end ? { item: end.item, el: end.el, box: end.box } : { item: on.item, el: on.el, rect: on.rect, box: [on.rect.x, on.rect.y, on.rect.width, on.rect.height] };
+          this.#link = { from, link: end, press: [cx, cy], at: [cx, cy], moved: false, drop: null, shift: e.shiftKey };
+          stage.setPointerCapture(e.pointerId); this.draw();
+          return;
+        }
+        // A press on an arrow selects its link's layer (⇧ adds it); the view stays where it is (proto-spec.md step 3).
+        if (near) return void this.onArrow?.(near.link, e.shiftKey);
+        // A press on the empty canvas may become a drag over several screens: what it is is known when it ends.
+        if (!this.itemAt(cx, cy) && !this.labelAt(cx, cy)) { this.#marq = { x0: cx, y0: cy, x1: cx, y1: cy, moved: false, add: e.shiftKey }; stage.setPointerCapture(e.pointerId); return; }
+        pick(e, true); // a click takes a layer, by the level rule (⌘: the innermost); a screen is selected by its name (owner, 2026-12-02)
+      }
+    });
+    // Hover: the newest pointer position is asked about once per animation frame.
+    let pointed = null, asking = 0;
+    const askHover = () => {
+      asking = 0;
+      if (this.#link) return; // a link being dragged: nothing is pointed at (step 4)
+      // Over the link handle (step 4): what is pointed at stays, so the handle stays on it, and the tooltip says what it does.
+      const handle = !!pointed && !this.#drag && !this.#space && this.#handleAt(pointed[0], pointed[1]);
+      if (handle !== this.handleHover) { this.handleHover = handle; this.draw(); }
+      if (handle) { if (this.arrowHover) { this.arrowHover = null; this.draw(); } const say = "Drag to a screen to link"; if (this.stage.title !== say) this.stage.title = say; return; }
+      const hit = pointed && !this.#drag && !this.#space ? this.#arrowHit(pointed[0], pointed[1]) : null, arrow = hit?.link || null;
+      if (!Canvas.sameLink(arrow, this.arrowHover) && (arrow || this.arrowHover)) { this.arrowHover = arrow; this.draw(); }
+      if (!pointed || this.#drag || this.#space) return this.onHover?.(null);
+      // Over an arrow: it wins over the frame under it, and the stage's tooltip says where it goes.
+      if (arrow) { if (this.iconHover) { this.iconHover = null; this.draw(); } const say = hit.end ? Canvas.RELINK : arrow.title; if (this.stage.title !== say) this.stage.title = say; return this.onHover?.(null); } // its head: the end can be dragged (step 4)
+      const [cx, cy, deep, measuring, inner] = pointed, it = this.itemAt(cx, cy), named = it ? null : this.labelAt(cx, cy);
+      const icon = !it && this.labelIconAt(cx, cy);
+      if ((icon?.item || null) !== (this.iconHover?.item || null) || icon?.action !== this.iconHover?.action) { this.iconHover = icon || null; this.stage.title = icon ? (icon.action === "focus" ? "Focus: this one alone, to use" : icon.action === "play" ? "Play from the start (⌥⌘↵)" : "Download a picture of it") : ""; this.draw(); }
+      if (!icon) { const whole = named?.cut ? named.name : ""; if (this.stage.title !== whole) this.stage.title = whole; } // a cut name, whole
+      if (this.measuring !== measuring) { this.measuring = measuring; this.draw(); }
+      if (named) return this.onHover?.(named, 0, 0, false, true);
+      this.onHover?.(it, it ? (cx - this.view.x) / this.view.z - it.x : 0, it ? (cy - this.view.y) / this.view.z - it.y : 0, deep, false, inner);
+    };
+    stage.addEventListener("pointermove", (e) => {
+      if (this.#textDrag) { const [cx, cy] = at(e), it = this.#textDrag; this.onTextPress?.(it, (cx - this.view.x) / this.view.z - it.x, (cy - this.view.y) / this.view.z - it.y, "extend"); return; }
+      if (this.editing) { const [cx, cy] = at(e); stage.classList.toggle("typing", !!inText(cx, cy)); }
+      if (this.#drag) { this.view.x = e.clientX - this.#drag.x; this.view.y = e.clientY - this.#drag.y; this.apply(); return; }
+      if (this.#link) { // a link being dragged (step 4): from 3 px, the line; the hover and its tag go, the selection stays
+        const d = this.#link; d.at = at(e);
+        if (!d.moved && Math.hypot(d.at[0] - d.press[0], d.at[1] - d.press[1]) >= 3) {
+          d.moved = true; this.handleHover = false; this.arrowHover = null; this.stage.title = ""; pointed = null; this.onHover?.(null);
+          this.#edge ||= requestAnimationFrame(this.#edgePan);
+        }
+        if (d.moved) this.draw();
+        return;
+      }
+      if (this.#marq) {
+        const m = this.#marq; [m.x1, m.y1] = at(e);
+        if (!m.moved && Math.hypot(m.x1 - m.x0, m.y1 - m.y0) > 4) m.moved = true;
+        this.marquee = m.moved ? m : null; this.draw();
+        return;
+      }
+      pointed = [...at(e), true, e.altKey, e.metaKey]; // ⌥ held, distances are measured, as in Figma (owner, 2026-12-03); ⌘ held, the innermost layer (2026-12-05)
+      asking ||= requestAnimationFrame(askHover);
+    });
+    // ⌥ pressed or let go without moving: the measuring follows at once; ⌘, the hover goes to the innermost layer and back.
+    const meta = (e) => {
+      if (!pointed || (e.key !== "Alt" && e.key !== "Meta")) return;
+      if (e.key === "Alt") { if (e.type === "keydown") e.preventDefault(); pointed[3] = e.type === "keydown"; } else pointed[4] = e.type === "keydown";
+      asking ||= requestAnimationFrame(askHover);
+    };
+    addEventListener("keydown", meta); addEventListener("keyup", meta);
+    addEventListener("blur", () => { if (pointed) pointed[4] = false; if (this.measuring) { this.measuring = false; this.draw(); } });
+    stage.addEventListener("pointerleave", () => { pointed = null; asking ||= requestAnimationFrame(askHover); });
+    stage.addEventListener("pointerup", (e) => {
+      if (this.#textDrag) { this.#textDrag = null; return; }
+      if (this.#link) {
+        const d = this.#link; this.#link = null; cancelAnimationFrame(this.#edge); this.#edge = 0;
+        if (!d.moved) { this.draw(); if (d.link) this.onArrow?.(d.link, d.shift); return; } // a press on a head: its arrow's; on the handle: nothing
+        d.at = at(e); d.drop = this.#dropAt(...d.at, d.from);
+        // Over no frame the line fades out (140 ms, --ease-out); at once under reduced motion, and at once when the page refused
+        // the drop (onLink returns false: it says why), so the line never fades over the arrow coming back (ux review of step 4,
+        // item 16). Elsewhere it goes at once: the page draws the arrow the drop wrote, or says why nothing was.
+        this.draw();
+        if (d.drop?.panel) return; // let go over a panel: as Esc
+        const wrote = this.onLink?.({ item: d.from.item, el: d.from.el, link: d.link }, d.drop ? (d.drop.own ? "own" : d.drop.item) : null);
+        if (!d.drop && wrote !== false && d.g && !matchMedia("(prefers-reduced-motion: reduce)").matches) { this.#fade = { g: d.g, t0: performance.now(), raf: 0 }; this.draw(); }
+        return;
+      }
+      const m = this.#marq;
+      if (m) {
+        this.#marq = null; this.marquee = null;
+        if (m.moved) {
+          // The screens the rectangle touches, in the canvas's own units.
+          const z = this.view.z, x0 = (Math.min(m.x0, m.x1) - this.view.x) / z, x1 = (Math.max(m.x0, m.x1) - this.view.x) / z, y0 = (Math.min(m.y0, m.y1) - this.view.y) / z, y1 = (Math.max(m.y0, m.y1) - this.view.y) / z;
+          this.onMarquee?.(this.items.filter((it) => it.x < x1 && it.x + it.w > x0 && it.y < y1 && it.y + it.h > y0), m.add);
+        } else this.onPick?.(null, 0, 0, false, false, m.add);
+        this.draw();
+      }
+      if (this.#drag && this.editing) this.editing.item.frame.iframe.focus(); // a pan ended: the typing goes on in the text
+      this.#drag = null; stage.classList.remove("panning");
+    });
+    // While a link is pressed or dragged, the keyboard is the drag's (C5; step 4: the selection does not change): Esc ends it with
+    // nothing written; every other key does nothing, before any listener of the page sees it (Tab, Enter, Delete, letters, ⌘Z…).
+    // The one guard for all of them, so no key needs a list of its own. Letting go of a key (keyup) is not taken.
+    addEventListener("keydown", (e) => { if (!this.#link) return; e.preventDefault(); e.stopImmediatePropagation(); if (e.key === "Escape") this.#cancelLink(); }, true);
+    stage.addEventListener("pointercancel", () => this.#cancelLink());
+    // The canvas's own keys (Space, ⇧1, ⇧2, ⌘0) are taken only where the editor's canvas would take them (C5; Shell's finding,
+    // 2026-12-13), by the test app.js's keys use: the editor shown, no dialog or focus mode open, no menu open, and the keyboard
+    // on no field, text, menu or control. A button, a link, a tab or a menu item keeps Space (and the rest) for itself (F1, F7).
+    // While a text is edited only ⌘0 is taken: the frame passes it on to the page (frames.js), as it does ⌘= and ⌘−.
+    // Letting go of Space (keyup) still ends a pan wherever the keyboard is.
+    addEventListener("keydown", (e) => {
+      if (!canvasKey(e) || (this.editing && e.code !== "Digit0")) return;
+      if (e.code === "Space" && !this.#space) { this.#space = true; stage.classList.add("pan"); e.preventDefault(); }
+      else if (e.shiftKey && e.code === "Digit1") this.fit();
+      else if (e.shiftKey && e.code === "Digit2" && this.selection) this.focus(this.selection.item);
+      else if ((e.metaKey || e.ctrlKey) && e.code === "Digit0") { e.preventDefault(); { const v = this.visible(); this.zoomAt(v.cx, v.cy, 1); } }
+    });
+    addEventListener("keyup", (e) => { if (e.code === "Space") { this.#space = false; stage.classList.remove("pan"); } });
+  }
+
+  /** Scripted pan / zoom for app/measure.mjs. Resolves with rAF frame-time stats in ms. */
+  bench(kind, ms = 3000) {
+    return new Promise((resolve) => {
+      const d = [], { w: vw, h: vh } = this.size;
+      if (kind === "pan") { this.view = { x: 0, y: 0, z: 0.5 }; this.apply(); } else this.fit();
+      const z0 = this.view.z, panX = this.bounds.w * 0.5 - vw, panY = this.bounds.h * 0.5 - vh;
+      setTimeout(() => requestAnimationFrame((t0) => {
+        let last = t0;
+        const liveAtStart = this.live;
+        const tick = (t) => {
+          d.push(t - last); last = t;
+          const p = Math.min(1, (t - t0) / ms);
+          if (kind === "pan") { this.view.x = -panX * p; this.view.y = -panY * p; this.apply(); }
+          else this.zoomAt(vw / 2, vh / 2, z0 * Math.pow(1.5 / z0, p));
+          if (p < 1) return requestAnimationFrame(tick);
+          const s = d.slice().sort((a, b) => a - b), avg = d.reduce((a, b) => a + b) / d.length, r = (n) => Math.round(n * 10) / 10;
+          resolve({ kind, swap: this.swap, liveAtStart, frames: d.length, fps: r(1000 / avg), avg: r(avg), p95: r(s[Math.floor(s.length * 0.95)]), max: r(s[s.length - 1]), over20ms: d.filter((v) => v > 20).length });
+        };
+        requestAnimationFrame(tick);
+      }), IDLE_MS + 300);
+    });
+  }
+}

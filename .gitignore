@@ -1,0 +1,9 @@
+# Written by the app beside itself: your sign-ins, settings, design systems and files. Never commit them.
+/.chatgpt-tokens.json
+/.chatgpt-tokens.json.*
+/chatgpt.json
+/chatgpt.json.*
+/models.json
+/files/
+/profiles/
+/artifacts/

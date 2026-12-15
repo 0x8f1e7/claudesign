@@ -1,0 +1,227 @@
+// Claudesign's first run (ux spec claudesign-ux-spec.md, B2–B4 and its "Build" section; accepted by the owner 2026-12-15):
+// three steps in a modal dialog over the dashboard, shown once per files folder, in the export only. The server decides
+// whether it is due (GET /api/place's firstRun is "due" only where BAKER_FIRST_RUN=1, which only the export's `npm start`
+// sets) and keeps it done (POST /api/first-run/done, in the files folder's own .baker/setup.json). The page decides the
+// rest: the folder has no file yet, and no other dialog is open (else it waits for that one to close).
+//
+// Nothing here calls a model (M1, M2). Step 3 shows the Claude Code account row of Settings ▸ Accounts itself, passed in as
+// deps.claudeRow (Shell's mountClaudeRow); without it, a plain line says where to connect later, so the flow never breaks (F7).
+// Every way out (Start designing, Skip setup, Esc, a press on the backdrop, a close by the browser) marks it done once.
+//
+// The dialog is a fixed size (L1): a step's content crossfades in place, opacity only (F8), and nothing moves.
+// The window closing while it is open is not marked: a reload and a close cannot be told apart from the page, and the spec
+// wants a reload to show it again.
+
+import { whileBusy } from "./busy.js";
+import { modelState, onModelState, checkNow } from "./model-state.js";
+
+// The words (spec "Build" §4). "Claudesign" directly: this flow exists only in the export.
+const SAY = {
+  label: (n) => `Set up Claudesign, step ${n} of 3`,
+  skip: "Skip setup",
+  welcome: "Welcome to Claudesign",
+  welcomeText: "Design with real HTML from a design system’s own components, by hand on a canvas. Connect your Claude to have it build, review and sync for you.",
+  getStarted: "Get started",
+  startWith: "What do you want to start with?",
+  example: ["The example", "A small design system with a few components, to try things out."],
+  exampleGone: "The example was removed from this folder.",
+  folder: ["A design system’s folder", "Bring your own: a folder with its stylesheet, tokens and components."],
+  notAdmin: "Only an administrator can add a design system", // Baker’s own words (dashboard.js, Add design system)
+  back: "Back",
+  next: "Continue",
+  connect: "Connect your Claude",
+  connectText: "Claudesign works through Claude Code on this Mac, signed in to your own Claude account. Everything else works without it.",
+  later: "You can connect later in Settings ▸ Accounts.",
+  laterPlain: "Connect Claude later in Settings ▸ Accounts.", // in the row's place while Settings does not lend its row, not ready
+  connected: "Claude is connected.", // the same place, ready (ux review 7: the line never says what is not true)
+  start: "Start designing",
+  notSaved: "Claudesign couldn’t note that setup is done, so it may show again next time.",
+};
+const EXAMPLE = "example"; // the seeded neutral system (app/fixtures/example)
+
+const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** Claude Code is ready, as the shared model state says (the row draws the rest). */
+const claudeReady = (s) => s?.programs?.["claude-code"]?.artifacts?.status === "ready" && s.network?.status !== "offline";
+
+/** deps: { h, place (GET /api/place's answer), post(url, body) → Response, notify(text), projects(), systems(), rootFolder() →
+ *  id | null, startEmpty({ name, project, profile, unique }) → true when made and opened, addSystem(then) (then(data) once a
+ *  system is added; data.created is its id), me()?, claudeRow?(container) → { stop() } }.
+ *  Gives the dialog when it opens, else null. */
+export function initFirstRun(deps) {
+  const { h } = deps;
+  if (deps.place?.firstRun !== "due" || document.getElementById("first-run")) return null;
+  if ((deps.projects?.() || []).some((p) => (p.cards || []).length)) return null; // a file is there already: not a first run
+  const other = document.querySelector("dialog[open]");
+  if (other) { other.addEventListener("close", () => initFirstRun(deps), { once: true }); return null; } // never over another dialog
+
+  const has = (id) => (deps.systems?.() || []).some((s) => s.id === id);
+  const admin = deps.me ? !!deps.me()?.admin : true;
+  const offExample = has(EXAMPLE) ? "" : SAY.exampleGone;
+  const offFolder = typeof deps.addSystem !== "function" || !admin ? SAY.notAdmin : "";
+  let choice = !offExample ? "example" : !offFolder ? "folder" : null; // the card chosen on step 2
+  let system = null; // the design system Start designing makes the file with: remembered at step 2, nothing made yet
+  let step = 0, current = null, primary = null, stopStep = () => {};
+  let finished = false, busy = false, sent = null;
+
+  const stage = h("div", { class: "fr-stage" });
+  const dialog = h("dialog", { id: "first-run", "aria-label": SAY.label(1) }, stage);
+  // One ring, for the keyboard only (F2): none at the first focus (the page has just loaded) or after a press; a key brings it.
+  dialog.dataset.ring = "off";
+  dialog.addEventListener("pointerdown", () => { dialog.dataset.ring = "off"; });
+  dialog.addEventListener("keydown", (e) => {
+    dialog.dataset.ring = "key";
+    if (e.key === "Tab") return wrap(e);
+    // Enter is the step's primary, unless another control has the keyboard (a card, Back, Skip, the row's button).
+    if (e.key === "Enter" && !e.isComposing && !e.target.closest?.("button, a, input, select, textarea")) { e.preventDefault(); primary?.click(); }
+  });
+  // Esc: Skip setup, never while Start designing is at work. A press on the backdrop does nothing (ux review 4): app.js sends
+  // it as a cancel of its own (not trusted), and the first run cannot be opened again yet, so one stray press would lose it.
+  dialog.addEventListener("cancel", (e) => { e.preventDefault(); if (!e.isTrusted) return; if (!busy) skip(); });
+  // Closed some other way (a browser closes a dialog whose cancel was refused twice without a press): as Skip setup.
+  dialog.addEventListener("close", () => { if (!finished) { finished = true; stopStep(); markDone(); newFile(); } dialog.remove(); });
+
+  /** Tab and ⇧Tab stay inside the dialog, in the step shown. */
+  function wrap(e) {
+    const all = [...current.querySelectorAll('button:not(:disabled):not([tabindex="-1"]), a[href], [tabindex="0"]')].filter((el) => el.offsetParent);
+    if (!all.length) return;
+    const first = all[0], last = all[all.length - 1], at = document.activeElement;
+    if (!current.contains(at)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+    else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && at === first) { e.preventDefault(); last.focus(); }
+  }
+
+  /** Done is kept once, whichever way out; resolves whether the server kept it. */
+  const markDone = () => (sent ||= deps.post("/api/first-run/done", {}).then((res) => !!res?.ok, () => false));
+  const sayIfNotKept = (kept) => { if (!kept) deps.notify(SAY.notSaved); };
+  /** The dashboard's New file has the keyboard after the dialog, when the dashboard is what shows. */
+  const newFile = () => { if (document.body.dataset.view === "dashboard") document.getElementById("new-file")?.focus(); };
+
+  const dots = () => h("div", { class: "fr-dots", "aria-hidden": "true" }, ...[1, 2, 3].map((n) => h("i", { class: n === step ? "on" : "" })));
+  const button = (text, onclick, props = {}) => h("button", { type: "button", onclick, ...props }, text);
+  const skipButton = () => button(SAY.skip, () => skip(), { class: "fr-skip", id: "first-run-skip" });
+
+  function welcome() {
+    primary = button(SAY.getStarted, () => go(2), { class: "primary", id: "first-run-next" });
+    return [h("h2", {}, SAY.welcome), h("p", { class: "fr-text" }, SAY.welcomeText), h("div", { class: "buttons" }, skipButton(), primary)];
+  }
+
+  function startWith() {
+    const card = (id, [title, line], off) => h("button", { type: "button", role: "radio", class: "fr-card", "data-choice": id, "aria-checked": String(choice === id),
+      tabindex: choice === id ? "0" : "-1", disabled: !!off, title: off || false, onclick: () => pick(id) }, h("strong", {}, title), h("span", {}, line));
+    const cards = h("div", { class: "fr-cards", role: "radiogroup", "aria-label": SAY.startWith, onkeydown: cardKeys },
+      card("example", SAY.example, offExample), card("folder", SAY.folder, offFolder));
+    // Nothing chosen and nothing to choose (no example, no right to add one): Continue says why it does nothing (F7).
+    primary = button(SAY.next, () => onward(), { class: "primary", id: "first-run-next", disabled: !choice, title: choice ? false : offFolder || offExample });
+    function pick(id) {
+      choice = id;
+      for (const c of cards.children) { const on = c.dataset.choice === id; c.setAttribute("aria-checked", String(on)); c.tabIndex = on ? 0 : -1; }
+      primary.disabled = false; primary.removeAttribute("title");
+    }
+    // ↑↓ move between the cards (a disabled one is passed over); Space or Enter chooses, as a press does (F3's list keys).
+    function cardKeys(e) {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      const open = [...cards.children].filter((c) => !c.disabled), at = open.indexOf(document.activeElement);
+      const to = open[Math.max(0, Math.min(open.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))];
+      if (!to) return;
+      for (const c of cards.children) c.tabIndex = c === to ? 0 : -1;
+      to.focus();
+    }
+    function onward() {
+      if (choice === "example") { system = EXAMPLE; return go(3); }
+      if (choice !== "folder") return;
+      // Baker's own New design system opens over this one; an added system goes on to step 3 with it. A cancel leaves this
+      // step as it was, and the add's failures are said in its own dialog (F6).
+      deps.addSystem((data) => { if (finished || step !== 2 || !data?.created) return; system = data.created; go(3); });
+    }
+    return [h("h2", {}, SAY.startWith), cards, h("div", { class: "buttons" }, skipButton(), button(SAY.back, () => go(1), { id: "first-run-back" }), primary)];
+  }
+
+  function connect() {
+    const slot = h("div", { class: "fr-row" }), status = h("p", { class: "fr-status", role: "status" });
+    let row = null, off = null;
+    if (typeof deps.claudeRow === "function") {
+      try { row = deps.claudeRow(slot); } catch { row = null; }
+    }
+    // With the row, the status line only says it can wait (the row says what is missing); without it, one line in the row's
+    // place, following the state.
+    const line = row ? status : h("p", { class: "fr-text", role: "status" });
+    if (!row) slot.replaceChildren(line);
+    const words = row ? (ready) => (ready ? "" : SAY.later) : (ready) => (ready ? SAY.connected : SAY.laterPlain);
+    const paint = (s) => { const text = words(claudeReady(s)); if (line.textContent !== text) line.textContent = text; };
+    paint(modelState());
+    off = onModelState(paint);
+    checkNow({ network: true }).catch(() => {}); // one check as the step opens: the program and the connection, no model
+    stopStep = () => { off?.(); off = null; try { row?.stop?.(); } catch {} row = null; stopStep = () => {}; };
+    primary = button(SAY.start, (e) => begin(e.currentTarget), { class: "primary", id: "first-run-start" });
+    return [h("h2", {}, SAY.connect), h("p", { class: "fr-text" }, SAY.connectText), slot, status,
+      h("div", { class: "buttons" }, button(SAY.back, () => go(2), { id: "first-run-back" }), primary)];
+  }
+
+  /** Show step n: the new content fades in over the old, which fades out; at once under reduced motion. */
+  function go(n) {
+    stopStep();
+    const old = current;
+    step = n;
+    current = h("div", { class: "fr-step", "data-step": String(n) }, dots(), ...[welcome, startWith, connect][n - 1]());
+    dialog.setAttribute("aria-label", SAY.label(n));
+    stage.append(current);
+    if (old) {
+      old.inert = true; old.setAttribute("aria-hidden", "true");
+      if (still()) old.remove();
+      else {
+        current.classList.add("in"); old.classList.add("out");
+        const gone = () => old.remove();
+        old.addEventListener("animationend", gone, { once: true }); setTimeout(gone, 400);
+      }
+    }
+    primary.focus();
+  }
+
+  function skip() {
+    if (finished) return;
+    markDone().then(sayIfNotKept);
+    leave();
+  }
+
+  /** Start designing: done is kept, then a new Untitled file with the chosen system opens in the editor (none chosen, as
+   *  after Skip setup: the dashboard as it is). startEmpty says its own failures; the dialog closes either way. */
+  async function begin(el) {
+    if (finished) return;
+    busy = true;
+    const r = await whileBusy(el, async () => {
+      const kept = await markDone();
+      if (!system) return { kept, said: false };
+      try {
+        const project = await deps.rootFolder();
+        if (!project) return { kept, said: true }; // rootFolder said why
+        return { kept, said: !(await deps.startEmpty({ name: "Untitled", project, profile: system, unique: true })) };
+      } catch (e) {
+        deps.notify(`The file could not be made: ${e?.message || "Claudesign did not answer"}`);
+        return { kept, said: true };
+      }
+    });
+    busy = false;
+    if (!r) return; // a second press while busy
+    leave();
+    if (!r.said) sayIfNotKept(r.kept); // a file's own failure is the toast that matters
+  }
+
+  /** Leave with the entry in reverse (180 ms, opacity and scale), at once under reduced motion. */
+  function leave() {
+    if (finished) return;
+    finished = true;
+    stopStep();
+    let ended = false;
+    const end = () => { if (ended) return; ended = true; if (dialog.open) dialog.close(); dialog.remove(); newFile(); };
+    if (still()) return end();
+    dialog.classList.add("leaving");
+    dialog.addEventListener("animationend", (e) => { if (e.target === dialog) end(); });
+    setTimeout(end, 400);
+  }
+
+  document.body.append(dialog);
+  dialog.showModal();
+  go(1);
+  return dialog;
+}

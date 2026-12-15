@@ -1,0 +1,25 @@
+{
+  "v": 3,
+  "layout": "files",
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-11-29T12:00:00Z"
+  },
+  "title": "Example design system",
+  "namespace": "Example",
+  "libraries": [],
+  "sections": {},
+  "groups": [],
+  "assetGroups": {},
+  "blobs": {},
+  "docs": {
+    "sections": []
+  },
+  "lastChange": {
+    "by": "Claudesign",
+    "at": "2026-11-29T12:00:00Z",
+    "via": "Claudesign",
+    "note": "0.1.0: the worked example, rewritten in the artifact layout",
+    "release": "0.1.0"
+  }
+}

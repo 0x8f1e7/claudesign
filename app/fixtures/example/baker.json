@@ -1,0 +1,19 @@
+{
+  "devices": [
+    {
+      "id": "phone",
+      "name": "Phone",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "id": "desktop",
+      "name": "Desktop",
+      "width": 1280,
+      "height": 800
+    }
+  ],
+  "layerPrefix": "ex-",
+  "standIn": "data-standin",
+  "rules": "rules.md"
+}

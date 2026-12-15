@@ -1,0 +1,19 @@
+/* Example design system: components. Class names start with "ex-". */
+.ex-app { box-sizing: border-box; min-height: 100vh; padding: var(--ex-space-6); background: var(--ex-color-bg); color: var(--ex-color-text); font: 16px/24px var(--font-sans); display: flex; flex-direction: column; gap: var(--ex-space-4); }
+.ex-app *, .ex-app *::before, .ex-app *::after { box-sizing: border-box; }
+.ex-title { margin: 0; font-size: 24px; line-height: 32px; font-weight: 600; }
+.ex-text { margin: 0; color: var(--ex-color-text-subtle); }
+
+.ex-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 var(--ex-space-6); border: 1px solid transparent; border-radius: var(--ex-radius-m); background: var(--ex-color-accent); color: var(--ex-color-on-accent); font: 600 16px/24px var(--font-sans); }
+.ex-btn--quiet { background: transparent; border-color: var(--ex-color-border); color: var(--ex-color-text); }
+.ex-btn--wide { width: 100%; }
+
+.ex-field { display: flex; flex-direction: column; gap: var(--ex-space-1); }
+.ex-field__label { font-size: 14px; line-height: 20px; font-weight: 600; }
+.ex-field__input { min-height: 48px; padding: 0 var(--ex-space-3); border: 1px solid var(--ex-color-border); border-radius: var(--ex-radius-s); background: var(--ex-color-bg); color: inherit; font: inherit; }
+.ex-field__hint { font-size: 14px; line-height: 20px; color: var(--ex-color-text-subtle); }
+.ex-field--error .ex-field__input { border-color: var(--ex-color-danger); }
+.ex-field--error .ex-field__hint { color: var(--ex-color-danger); }
+
+.ex-card { padding: var(--ex-space-4); border: 1px solid var(--ex-color-border); border-radius: var(--ex-radius-m); background: var(--ex-color-surface); display: flex; flex-direction: column; gap: var(--ex-space-2); }
+.ex-card__title { margin: 0; font-size: 18px; line-height: 24px; font-weight: 600; }

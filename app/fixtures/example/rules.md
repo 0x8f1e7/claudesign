@@ -1,0 +1,6 @@
+- The screen's root element is <div class="ex-app">. Everything goes inside it.
+- Use the tokens (var(--ex-color-…), var(--ex-space-…), var(--ex-radius-…)), never raw colours or pixel spacing.
+- One primary Button per screen; other actions use the quiet variant (ex-btn--quiet).
+- Every Field has a visible label. An error is shown with ex-field--error and its message in the hint.
+- Headings use ex-title; supporting text uses ex-text.
+- Mark anything the design system does not have with data-standin="<what is missing>".

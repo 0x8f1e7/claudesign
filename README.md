@@ -1,2 +1,56 @@
-# claudesign
-A better design tool for Claude
+<!-- LOGO PLACEHOLDER: owner delivers; see logo list -->
+
+# Claudesign
+
+Design screens as real HTML, from your design system’s own CSS and components, and keep them in step with Claude.
+
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](#licence)
+
+[Install](#install) · [Features](#features) · [How it works with Claude](#how-it-works-with-claude) · [Build from source](#build-from-source)
+
+<!-- demo video: pending -->
+
+## Install
+
+You need Node 22 or newer.
+
+```sh
+npm start
+```
+
+This starts Claudesign’s local server on your computer, with real models turned on. Open the address it prints. The first time, Claudesign walks you through connecting your own Claude.
+
+Everything runs on your own computer. There is no hosted server.
+
+## Features
+
+- **Real HTML screens.** A screen is built from a design system’s own stylesheet and components and shown in every state, so what you see is what the system renders.
+- **A canvas you edit by hand.** Select, edit and arrange layers directly, with no model needed.
+- **Works offline.** Open, edit, save, preview and export files and design systems with no model and no network. Only what needs a model or the network is off, and each says why.
+- **Build and review by prompt.** Ask for screens in a chat, review a screen, and fix what a review finds. It runs on your own Claude.
+- **Design system sync with Claude.** Keep a design system in step with its Claude design system artifact, in both directions.
+- **Publish a file to a Claude artifact.** Send a file to a Claude artifact and update it later.
+- **Pull an artifact’s comments.** Bring the comments left on a published file back onto its screens.
+- **Other models.** Add ChatGPT or another model and pay with your own credits.
+
+## How it works with Claude
+
+Claudesign does not hold your Claude account. You connect your own Claude on your computer, and Claudesign asks it to build and review screens.
+
+Syncing and publishing go through Claude Code, which Claudesign opens for you in a Terminal window on a Mac. Claude Code reads or writes the artifact, then tells Claudesign what it did. Before anything changes in your file, you see what would change and choose whether to apply it.
+
+Other models are optional. ChatGPT can be signed in, and other models are added with your own key.
+
+## Build from source
+
+```sh
+git clone https://github.com/0x8f1e7/claudesign
+cd claudesign
+npm start
+```
+
+Open the address it prints. Node 22 or newer is needed.
+
+## Licence
+
+MIT. Third-party notices are in `THIRD_PARTY_NOTICES.md`.

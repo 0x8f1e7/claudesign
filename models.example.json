@@ -1,0 +1,23 @@
+[
+  {
+    "id": "claude",
+    "name": "Claude (Claude Code)",
+    "type": "claude-cli",
+    "model": "sonnet"
+  },
+  {
+    "id": "openai",
+    "name": "OpenAI",
+    "type": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "model": "PUT-A-MODEL-ID-HERE",
+    "keyEnv": "OPENAI_API_KEY"
+  },
+  {
+    "id": "local",
+    "name": "Local model",
+    "type": "openai",
+    "baseUrl": "http://127.0.0.1:11434/v1",
+    "model": "PUT-A-MODEL-ID-HERE"
+  }
+]

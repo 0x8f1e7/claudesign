@@ -1,0 +1,156 @@
+/* Interaction states (UX-1). One answer, everywhere, to: can I press this, am I pressing it, is it
+   chosen, where is the keyboard, can't I use it. Loaded after styles.css, which keeps layout.
+
+   The states, in order of strength:
+     hover     one step up from where the control rests
+     pressed   two steps up
+     selected  the control's own selected look (unchanged here), which hover never imitates
+     focus     one ring, the accent colour, on every control that takes the keyboard
+     disabled  dimmed text, no hover, no press
+   Colour changes take 100ms; none under "reduce motion". The pointer stays an arrow: the hover
+   state is the affordance, as in desktop design tools. */
+
+:root {
+  /* A control that rests on a field-coloured fill. */
+  --field-hover: #ebebeb; --field-pressed: #e0e0e0;
+  /* A control that rests on nothing (a tab, a row, a link): a tint that works on panel and canvas. */
+  --tint-hover: #0000000d; --tint-pressed: #0000001a;
+  /* A control that can be selected (a tab, a segment): its hover is quieter than its selected look,
+     and its text stays dim until it is chosen, so "pointed at" never reads as "chosen". */
+  --tint-quiet: #00000008;
+  --accent-hover: #0a84dd; --accent-pressed: #086fbd;
+  --ring: var(--accent);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --field-hover: #444444; --field-pressed: #505050;
+    --tint-hover: #ffffff12; --tint-pressed: #ffffff24; --tint-quiet: #ffffff09;
+  }
+}
+
+/* ── Motion ── */
+button, select, input, textarea, summary, #tabs .tab, #prompt .bar, .finding-row {
+  transition: background-color 100ms ease-out, border-color 100ms ease-out, color 100ms ease-out, box-shadow 100ms ease-out, opacity 100ms ease-out !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  button, select, input, textarea, summary, #tabs .tab, #prompt .bar, .finding-row { transition: none !important; }
+}
+
+/* ── Focus: one ring. Many controls are reset with `all: unset`, which also removed their ring. ── */
+button:focus-visible, select:focus-visible, summary:focus-visible, input[type="checkbox"]:focus-visible, input[type="color"]:focus-visible {
+  outline: 2px solid var(--ring) !important; outline-offset: 1px !important;
+}
+/* Controls that fill their row keep the ring inside it. */
+.item:focus-visible, .menu button:focus-visible, .dash-side .nav:focus-visible, #mode button:focus-visible, .segmented button:focus-visible { outline-offset: -2px !important; }
+/* A dropdown inside a field (the side panel's .fld, the colour picker's model): the field's 1px accent border is its one
+   ring, also while its menu is open; the select inside draws none (owner, 2026-12-05: two rings on Stroke's "Solid"). */
+#right .fig .fld select:focus-visible, .color-picker .fld select:focus-visible { outline: none !important; }
+#right .fig .fld:has(select[aria-expanded="true"]), .color-picker .fld:has(select[aria-expanded="true"]), #right .fig .fld.off:has(select:focus) { border-color: var(--accent); }
+/* A tab is its name and its close button: the ring goes round the tab. */
+#tabs .tab button.open:focus-visible { outline: none !important; }
+#tabs .tab:has(button.open:focus-visible) { outline: 2px solid var(--ring); outline-offset: -2px; }
+
+/* ── Tinted controls: tabs, mode, segments, rows, navigation ── */
+#tabs .tab:not([aria-selected="true"]):hover { background: var(--tint-quiet); }
+#tabs .tab:not([aria-selected="true"]):active { background: var(--tint-pressed); }
+#tabs .add:hover, .tool:hover:not(:disabled) { background: var(--tint-hover); color: var(--text); }
+#tabs .add:active, .tool:active:not(:disabled) { background: var(--tint-pressed); }
+#tabs .tab button.close:active { background: var(--tint-pressed); }
+
+#mode button:not([aria-selected="true"]):hover { background: var(--tint-quiet); }
+#mode button:not([aria-selected="true"]):active { background: var(--tint-pressed); }
+
+.segmented button:not([aria-checked="true"]):hover { background: var(--tint-hover); }
+.segmented button:not([aria-checked="true"]):active { background: var(--tint-pressed); }
+
+.item:hover, .menu button:hover:not(:disabled) { background: var(--tint-hover); }
+.dash-side .nav:not([aria-current="page"]):hover { background: var(--tint-quiet); }
+.item:active, .menu button:active:not(:disabled), .dash-side .nav:not([aria-current="page"]):active { background: var(--tint-pressed); }
+.item[aria-selected="true"]:hover, .item[aria-selected="true"]:active { background: var(--accent-bg); }
+/* A layer pointed at on the canvas: its row looks pointed at too. */
+.item.hovered:not(:active):not([aria-selected="true"]) { background: var(--tint-hover); }
+.menu button:disabled:hover { background: none; }
+
+.pair button:active, .classes code button:active { background: var(--tint-pressed); }
+.dash-main h1 button:active { opacity: 0.7; }
+button.quiet:active:not(:disabled) { opacity: 0.7; }
+dialog details summary:hover { color: var(--text); }
+
+/* ── Filled controls: buttons and selects that rest on the field colour ── */
+.dash-main header > button:not(.primary):hover:not(:disabled), dialog .buttons button:not(.primary):hover:not(:disabled), .actions button:hover:not(:disabled),
+.revision button:hover, .asset > button:hover, .file-row.trash button:hover, .asset-grid button:hover,
+#toolbar select:hover:not(:disabled), .row select:hover:not(:disabled), #design select:hover:not(:disabled), dialog select:hover:not(:disabled) { background-color: var(--field-hover); border-color: transparent; }
+.dash-main header > button:not(.primary):active:not(:disabled), dialog .buttons button:not(.primary):active:not(:disabled), .actions button:active:not(:disabled),
+.revision button:active, .asset > button:active, .file-row.trash button:active, .asset-grid button:active { background-color: var(--field-pressed); border-color: transparent; }
+.dash-main header > button:not(.primary):hover:not(:disabled), .dash-main header > button:not(.primary):active:not(:disabled) { border-color: var(--line); }
+
+/* ── Primary actions ── */
+dialog .buttons button.primary:hover:not(:disabled), #prompt-send:hover:not(:disabled) { background: var(--accent-hover); }
+dialog .buttons button.primary:active:not(:disabled), #prompt-send:active:not(:disabled) { background: var(--accent-pressed); }
+.dash-main header > button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 86%, var(--panel)); }
+.dash-main header > button.primary:active:not(:disabled) { background: color-mix(in srgb, var(--text) 72%, var(--panel)); }
+
+/* ── Disabled: the same everywhere ── */
+button:disabled:not([aria-busy="true"]), select:disabled:not([aria-busy="true"]) { color: var(--text-3) !important; }
+dialog .buttons button.primary:disabled, .dash-main header > button.primary:disabled { background: var(--field); }
+
+/* ── Fields: a border on hover says "you can type here" before the focus border says "you are" ── */
+.row input[type="text"]:hover:not(:focus), #design input[type="text"]:hover:not(:focus), .pair input:hover:not(:focus),
+dialog textarea:hover:not(:focus), dialog input[type="text"]:hover:not(:focus), .dash-side input:hover:not(:focus), #prompt .bar:hover:not(:focus-within) { border-color: var(--line); }
+#design input[type="color"]:hover { border-color: var(--text-3); }
+
+/* ── Cards ── */
+.file-card:hover, .file-row:hover { border-color: var(--text-3); box-shadow: 0 2px 10px #0000001f; }
+.file-card:active, .file-row:not(.trash):active { background: color-mix(in srgb, var(--panel) 92%, var(--text)); box-shadow: none; }
+.file-row.trash:hover { border-color: var(--line); box-shadow: none; }
+
+/* ── The sweep of 2026-12-06 (ux spec item 12; PRINCIPLES F1): every control that answered hover only, or nothing ── */
+/* Quiet controls (an icon or a word on nothing): hover a tint, press a stronger one. */
+#right .fig .ico:hover:not(:disabled), #check .ico:hover:not(:disabled), .color-picker .ico:hover:not(:disabled), #focus .focus-act:hover { background: var(--tint-hover); color: var(--text); }
+#right .fig .ico:active:not(:disabled), #check .ico:active:not(:disabled), .color-picker .ico:active:not(:disabled), #focus .focus-act:active, button.quiet:active:not(:disabled) { background: var(--tint-pressed); opacity: 1; }
+#right .fig .ico[aria-pressed="true"]:active { background: var(--field-pressed); }
+.file-card .more:active, .file-row .more:active { background: var(--field-pressed); }
+#prompt-unscope:active { background: linear-gradient(var(--tint-pressed), var(--tint-pressed)) var(--accent-bg); }
+/* Selectable controls (segments, tabs): hover is quieter than chosen, the word stays dim; press as every tint. */
+#right .fig .seg button:not([aria-pressed="true"]):hover:not(:disabled), #inspector-tabs button:not([aria-selected="true"]):hover { background: var(--tint-quiet); color: var(--text-2); }
+#right .fig .seg button:not([aria-pressed="true"]):active:not(:disabled), #inspector-tabs button:not([aria-selected="true"]):active { background: var(--tint-pressed); }
+/* Cells (the alignment grid, a colour's swatch, the constraint ticks): a tint round the cell while pressed. */
+#right .fig .grid9 button:active, #right .fig .fld.color .swatch:active, #right .fig .diagram .tick:active { background: var(--tint-pressed); border-radius: 4px; }
+/* Dropdowns that rest on nothing (the model and its effort, both chats; the screen size): pressed, a tint, until the menu is open. */
+#prompt #model:active, .sys-prompt #model:active, #prompt #model-more select:active, .sys-prompt #model-more select:active, #view-box #device:active { background-color: var(--tint-pressed); }
+/* The Properties of a component (hierarchy, type, size, state): `#right select` set their fill with an id, over the rule above. */
+#right .row select:hover:not(:disabled) { background-color: var(--field-hover); }
+#right .row select:active:not(:disabled) { background-color: var(--field-pressed); }
+/* Filled controls on the system page. */
+.add-row:active:not(:disabled) { background: var(--field-pressed); }
+.sys .add-row.primary:hover:not(:disabled) { background: var(--accent-hover); }
+.add-row.primary:active:not(:disabled), .sys .add-row.primary:active:not(:disabled) { background: var(--accent-pressed); }
+.sys-top .sys-delete:active:not(:disabled):not(.sure) { background: var(--field-pressed); }
+/* Hover only before (ux review of step 5, E): attach in both chats, Copy under a message, New page, Add section, a page's or a
+   section's ⋯, and the system page's component and colour cards. */
+#prompt .tool:hover:not(:disabled), .sys-prompt .tool:hover:not(:disabled), .msg .foot .act:hover, .msg .copy-row .act:hover,
+#edit-pane .new-page:hover, #edit-pane .new-section:hover, #edit-pane .page-row .more:hover, #edit-pane .section-row .more:hover { background: var(--tint-hover); }
+#prompt .tool:active:not(:disabled), .sys-prompt .tool:active:not(:disabled), .msg .foot .act:active, .msg .copy-row .act:active,
+#edit-pane .new-page:active, #edit-pane .new-section:active, #edit-pane .page-row .more:active, #edit-pane .section-row .more:active { background: var(--tint-pressed); }
+.comp-card:active, .swatch-card:active { background: color-mix(in srgb, var(--panel) 92%, var(--text)); box-shadow: none; }
+
+/* ── Busy (busy.js; PRINCIPLES F5): the button pressed, disabled, its width held, after 180 ms a 12 px spinner, which once
+   shown stays at least 300 ms; the result shows when it ends. busy.js and the bar under the top bar (#busy) read both. ── */
+:root { --busy-after: 180ms; --busy-min: 300ms; }
+.spin { display: inline-block; flex: none; width: 12px; height: 12px; vertical-align: middle; animation: run-spin 0.9s linear infinite; }
+.spin circle { fill: none; stroke-width: 1.5; stroke: var(--line); } .spin .head { stroke: var(--text-2); }
+.primary .spin circle, #prompt-send .spin circle, #share .spin circle, #start-send .spin circle, #comment-post .spin circle { stroke: #ffffff59; }
+.primary .spin .head, #prompt-send .spin .head, #share .spin .head, #start-send .spin .head, #comment-post .spin .head { stroke: #ffffff; }
+.spin.beside { position: absolute; z-index: 1; }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+.busy-text { display: inline-flex !important; align-items: center; justify-content: center; gap: 6px; overflow: hidden; white-space: nowrap; }
+.busy-text .busy-label { overflow: hidden; text-overflow: clip; }
+/* Busy is not "not available": it keeps its look (no dimmed word, no grey primary), and takes no hover or press. */
+button[aria-busy="true"]:disabled, select[aria-busy="true"]:disabled { transform: none !important; }
+button.primary[aria-busy="true"]:disabled, dialog .buttons button.primary[aria-busy="true"]:disabled, .dash-main header > button.primary[aria-busy="true"]:disabled { color: #ffffff !important; background: var(--accent); }
+.dash-main header > button.primary[aria-busy="true"]:disabled { color: var(--panel) !important; background: var(--text); }
+#start-send[aria-busy="true"]:disabled { background: linear-gradient(135deg, var(--brand-2), var(--brand)); box-shadow: 0 2px 10px #ff37a547; color: #ffffff; }
+#comment-post[aria-busy="true"]:disabled { background: var(--accent); color: #ffffff; } /* as #start-send: Post keeps its fill while it posts */
+.file-card .more[aria-busy="true"], .file-row .more[aria-busy="true"] { opacity: 1; }
+.dash-main header > button.primary .spin circle { stroke: color-mix(in srgb, var(--panel) 35%, transparent); }
+.dash-main header > button.primary .spin .head { stroke: var(--panel); }

@@ -1,0 +1,10 @@
+{
+  "name": "claudesign",
+  "private": true,
+  "license": "MIT",
+  "description": "A design tool that runs on your own computer. Needs only Node.js; no dependencies.",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "BAKER_REAL_MODELS=1 BAKER_FIRST_RUN=1 BAKER_SEED=app/fixtures node app/dev-server.mjs ${BAKER_PORT:-4470}"
+  }
+}

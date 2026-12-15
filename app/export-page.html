@@ -1,0 +1,406 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Nothing here loads from the network: screens, styles, images and the typeface are in this file. Screens run in sandboxed frames. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:">
+<meta name="generator" content="Claudesign">
+<title></title>
+<style>
+  :root { --bg: #f5f5f5; --panel: #ffffff; --line: #e6e6e6; --text: #1e1e1e; --text-2: #00000099; --text-3: #00000066; --accent: #0d99ff; --field: #ebebeb; --dot: #00000017; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1e1e1e; --panel: #2c2c2c; --line: #444444; --text: #ffffff; --text-2: #ffffffb3; --text-3: #ffffff66; --field: #383838; --dot: #ffffff17; } }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; overflow: hidden; background: var(--bg); color: var(--text); font: 12px/18px Inter, -apple-system, system-ui, sans-serif; }
+  header { position: fixed; z-index: 3; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 12px; height: 48px; padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  h1 { margin: 0; font-size: 13px; line-height: 20px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
+  header p { margin: 0; color: var(--text-2); flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  select { height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; }
+  .seg { display: flex; padding: 2px; background: var(--field); border-radius: 8px; }
+  .seg button { all: unset; padding: 2px 12px; border-radius: 6px; color: var(--text-2); cursor: default; }
+  .seg button[aria-checked="true"] { background: var(--panel); color: var(--text); }
+  .seg button:focus-visible, header .act:focus-visible, .zoom button:focus-visible { outline: 2px solid var(--accent); }
+  header .act { all: unset; padding: 4px 12px; border-radius: 8px; background: var(--field); color: var(--text); cursor: default; white-space: nowrap; }
+  header .act:hover { filter: brightness(0.96); } header .act:disabled { opacity: 0.5; }
+  /* The canvas, as Baker draws it: a dotted ground, pages of sections, their headings, screens and frames with their names. */
+  #stage { position: fixed; top: 48px; left: 0; right: 0; bottom: 0; overflow: hidden; touch-action: none; cursor: default;
+    background-color: var(--bg); background-image: radial-gradient(var(--dot) 1px, transparent 1px); background-size: 20px 20px; }
+  #stage.panning { cursor: grabbing; }
+  #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  .heading { position: absolute; margin: 0; font-size: 40px; line-height: 52px; font-weight: 700; white-space: nowrap; }
+  .item { position: absolute; }
+  .label { position: absolute; left: 0; right: 0; bottom: 100%; display: flex; align-items: center; gap: 4px; height: 22px; color: var(--text-3); font-size: 12.5px; }
+  .label .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .label button { all: unset; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; color: var(--text-3); cursor: default; }
+  .label button:hover { background: var(--field); color: var(--text); }
+  .frame { position: relative; width: var(--frame-w); height: var(--frame-h); background: var(--panel); outline: 2px solid transparent; outline-offset: 2px; }
+  .frame.target { outline-color: var(--accent); }
+  .frame iframe { display: block; width: var(--frame-w); height: var(--frame-h); border: 0; pointer-events: none; }
+  .zoom { position: fixed; z-index: 3; right: 8px; bottom: 8px; display: flex; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+  .zoom button { all: unset; display: grid; place-items: center; min-width: 28px; height: 28px; padding: 0 4px; border-radius: 8px; color: var(--text-2); font-variant-numeric: tabular-nums; cursor: default; }
+  .zoom button:hover { background: var(--field); color: var(--text); }
+  /* Focus: one screen alone, live and usable; links between screens are followed here. */
+  #focus { position: fixed; z-index: 5; inset: 48px 0 0 0; display: flex; flex-direction: column; background: var(--bg); }
+  #focus[hidden] { display: none; }
+  #focus .bar { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 8px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  #focus .bar .spacer { flex: 1; }
+  #focus .bar button.back { all: unset; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 8px; cursor: default; }
+  #focus .bar button.back:hover { background: var(--field); }
+  #focus .view { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: auto; }
+  #focus .view.filled { align-items: flex-start; padding: 32px 0; }
+  #focus .box { position: relative; flex: none; overflow: hidden; background: #ffffff; box-shadow: 0 8px 32px #00000029; }
+  #focus .box iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; }
+  #offstage { position: fixed; left: -100000px; top: 0; }
+  #printing { display: none; }
+  /* Printed (or saved as PDF): one screen to a page, the page the size of the screen, nothing of this page's own chrome but the screen's name. */
+  @media print {
+    header, #stage, .zoom, #focus, #notes, #note, .catch, .pin { display: none !important; }
+    html, body { height: auto; overflow: visible; background: #ffffff; }
+    #printing { display: block; }
+    #printing figure { margin: 0; break-after: page; break-inside: avoid; }
+    #printing figcaption { color: #000000; margin-bottom: 6px; }
+    .frame { outline: 0; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="name"></h1>
+  <select id="pages" aria-label="Page" hidden></select>
+  <p id="meta"></p>
+  <span id="work" role="status"></span>
+  <button type="button" class="act" id="shots" title="A PNG of every screen, in one zip file">Save pictures</button>
+  <button type="button" class="act" id="print" title="Print, or save as a PDF: one screen to a page">Print</button>
+  <div class="seg" role="radiogroup" aria-label="Theme" hidden></div>
+</header>
+<main id="stage"><div id="world"></div></main>
+<div class="zoom"><button type="button" id="zoom-out" aria-label="Zoom out" title="Zoom out">−</button><button type="button" id="zoom-fit" title="Fit the page">100%</button><button type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in">+</button></div>
+<div id="focus" hidden role="dialog" aria-label="Focus"><div class="bar"><button type="button" class="back" id="focus-back" title="Back to the canvas (Esc)">‹ <span id="focus-name"></span></button><span class="spacer"></span><div class="seg" id="focus-size" role="radiogroup" aria-label="Size"><button type="button" role="radio" aria-checked="true" data-fill="0">Fit</button><button type="button" role="radio" aria-checked="false" data-fill="1">Fill</button></div></div><div class="view"><div class="box"></div></div></div>
+<div id="offstage" aria-hidden="true"></div>
+<div id="printing"></div>
+<script id="data" type="application/json">__BAKER_DATA__</script>
+<script>
+const data = JSON.parse(document.getElementById("data").textContent);
+// A self-contained copy of one Baker file, shown as Baker's canvas shows it (owner, 2026-12-02): its pages, each page's sections
+// with their headings, its screens in columns with their states under them, its frames at their own sizes, each with its name.
+// Every screen, the design system's styles and behaviour, and the images they use are inside this file; each screen renders in
+// its own sandboxed frame, started as it comes into view.
+const frames = new Map(); // file → { screen, box, iframe, item }
+let theme = data.themes ? data.themes.values[0] : null;
+const attr = (v) => String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+document.documentElement.style.setProperty("--frame-w", data.device.width + "px");
+document.documentElement.style.setProperty("--frame-h", data.device.height + "px");
+const W = data.device.width, H = data.device.height, GX = 80, GY = 140, HEADING = 96, SECTION_GAP = 200, LABEL = 22;
+const sizeOf = (screen) => [screen.width || W, screen.height || H];
+
+// Runs inside each frame: a tap on a link to another screen of the flow asks this page to show
+// that screen (a frame cannot navigate to a file that isn't there).
+const NAV = `addEventListener("click", function (e) {
+  var a = e.target.closest && e.target.closest("a[href]");
+  if (!a) return;
+  var href = a.getAttribute("href");
+  if (href.charAt(0) === "#") return;
+  e.preventDefault();
+  parent.postMessage({ bakerGoto: href }, "*");
+}, true);`;
+
+// Runs inside each frame: asked for a picture, the screen draws itself as it stands (after its own
+// scripts ran) into a PNG and hands it back. A frame is sandboxed, so only the screen can do this.
+const SHOT = `addEventListener("message", async function (e) {
+  if (e.source !== parent || !e.data || typeof e.data.bakerShot !== "number") return;
+  var n = e.data.bakerShot;
+  try {
+    var W = innerWidth, H = innerHeight, live = document.querySelectorAll("input, textarea, select, option"), copy = document.documentElement.cloneNode(true);
+    // What was typed or chosen lives in properties, which a copy of the markup does not carry.
+    copy.querySelectorAll("input, textarea, select, option").forEach(function (el, i) {
+      var from = live[i];
+      if (el.tagName === "TEXTAREA") el.textContent = from.value;
+      else if (el.tagName === "OPTION") { if (from.selected) el.setAttribute("selected", ""); else el.removeAttribute("selected"); }
+      else if (el.type === "checkbox" || el.type === "radio") { if (from.checked) el.setAttribute("checked", ""); else el.removeAttribute("checked"); }
+      else if (el.tagName === "INPUT") el.setAttribute("value", from.value);
+    });
+    copy.querySelectorAll("script").forEach(function (s) { s.remove(); });
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '"><foreignObject width="100%" height="100%">' + new XMLSerializer().serializeToString(copy) + '</foreignObject></svg>';
+    var img = new Image();
+    await new Promise(function (ok, no) { img.onload = ok; img.onerror = function () { no(new Error("not drawn")); }; img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg); });
+    var c = document.createElement("canvas"); c.width = W * 2; c.height = H * 2;
+    var g = c.getContext("2d"); g.scale(2, 2); g.drawImage(img, 0, 0);
+    var blob = await new Promise(function (ok) { c.toBlob(ok, "image/png"); });
+    var bytes = await blob.arrayBuffer();
+    parent.postMessage({ bakerShotDone: n, png: bytes }, "*", [bytes]);
+  } catch (err) { parent.postMessage({ bakerShotDone: n, png: null }, "*"); }
+});`;
+
+function documentFor(screen) {
+  const css = (data.fonts + data.css).replace(/<\/style/gi, "<\\/style"), js = data.js.replace(/<\/script/gi, "<\\/script");
+  const style = Object.entries(data.device.rootStyle || {}).map(([k, v]) => `${k}:${v}`).join(";");
+  return `<!doctype html><html${theme ? ` ${data.themes.attr}="${attr(theme)}"` : ""}${style ? ` style="${attr(style)}"` : ""}><head><meta charset="utf-8">`
+    + `<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>${css}</style></head><body>${screen.body}`
+    + `<script>${NAV}<\/script><script>${SHOT}<\/script><script>${js}<\/script></body></html>`;
+}
+
+/** The frame's screen drawn (again), in its box; a box not on the canvas shown (a picture of another page) is drawn out of sight. */
+function fill(entry) {
+  if (!entry.box.isConnected) document.getElementById("offstage").append(entry.box);
+  if (!entry.iframe) {
+    entry.iframe = document.createElement("iframe");
+    entry.iframe.setAttribute("sandbox", "allow-scripts");
+    entry.iframe.title = entry.screen.name || entry.screen.title || entry.screen.file;
+    entry.box.append(entry.iframe);
+  }
+  entry.loaded = new Promise((done) => entry.iframe.addEventListener("load", () => setTimeout(done, 150), { once: true })); // a moment for the screen's own scripts and fonts
+  entry.iframe.srcdoc = documentFor(entry.screen);
+}
+
+// ── The canvas: a page at a time ─────────────────────────────────────────────
+const stage = document.getElementById("stage"), world = document.getElementById("world");
+let view = { x: 40, y: 40, z: 1 }, pageNow = 0, bounds = { w: 0, h: 0 };
+const icon = (d) => `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+const FOCUS_ICON = "M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9", DOWNLOAD_ICON = "M8 2.5v7.5M4.75 6.75L8 10l3.25-3.25M2.5 11.5v1a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-1";
+const byFile = new Map(data.screens.map((s) => [s.file, s]));
+for (const screen of data.screens) {
+  const box = document.createElement("div");
+  box.className = "frame"; box.dataset.file = screen.file;
+  if (screen.width && screen.height) { box.style.setProperty("--frame-w", screen.width + "px"); box.style.setProperty("--frame-h", screen.height + "px"); } // a frame of its own size
+  frames.set(screen.file, { screen, box, iframe: null });
+}
+const near = new IntersectionObserver((entries) => {
+  for (const e of entries) { if (!e.isIntersecting) continue; near.unobserve(e.target); const entry = frames.get(e.target.dataset.file); if (entry && !entry.iframe) fill(entry); }
+}, { root: stage, rootMargin: "600px" });
+
+function showPage(i) {
+  pageNow = Math.max(0, Math.min(i, data.pages.length - 1));
+  const page = data.pages[pageNow];
+  for (const entry of frames.values()) { near.unobserve(entry.box); entry.box.remove(); entry.item = null; }
+  world.replaceChildren();
+  let top = 0, right = 0;
+  const put = (entry, x, y, w, name) => {
+    const item = document.createElement("div"), label = document.createElement("div");
+    item.className = "item"; item.style.left = x + "px"; item.style.top = y + "px"; item.style.width = w + "px";
+    label.className = "label";
+    label.innerHTML = `<span class="name"></span><button type="button" class="go-focus" title="Focus: this one alone, to use" aria-label="Focus">${icon(FOCUS_ICON)}</button><button type="button" class="go-picture" title="Download a picture of it" aria-label="Download a picture">${icon(DOWNLOAD_ICON)}</button>`;
+    label.querySelector(".name").textContent = name;
+    label.querySelector(".go-focus").addEventListener("click", () => openFocus(entry, name));
+    label.querySelector(".go-picture").addEventListener("click", () => savePicture(entry, name));
+    item.append(label, entry.box); world.append(item);
+    entry.item = item; near.observe(entry.box);
+  };
+  page.sections.forEach((section) => {
+    if (!section.title && !section.frames.some((f) => byFile.has(f.file))) return; // an empty section with no heading takes no room
+    if (section.title) { const h = document.createElement("h2"); h.className = "heading"; h.style.left = "0px"; h.style.top = top + "px"; h.textContent = section.title; world.append(h); top += HEADING; }
+    const screens = section.frames.filter((f) => f.kind !== "frame" && byFile.has(f.file)), others = section.frames.filter((f) => f.kind === "frame" && byFile.has(f.file));
+    const slugs = [...new Set(screens.map((f) => f.file.split("--")[0]))].sort(), next = new Map();
+    let tall = 0;
+    for (const f of screens) {
+      const slug = f.file.split("--")[0], c = slugs.indexOf(slug), r = next.get(slug) || 0; next.set(slug, r + 1);
+      put(frames.get(f.file), c * (W + GX), top + LABEL + r * (H + GY), W, byFile.get(f.file).name || f.file.replace(/\.html$/, "")); // the screen's name, as Baker shows it
+      tall = Math.max(tall, LABEL + (r + 1) * (H + GY));
+    }
+    let x = slugs.length * (W + GX);
+    for (const f of others) {
+      const [w, h] = sizeOf(byFile.get(f.file));
+      put(frames.get(f.file), x, top + LABEL, w, f.name || f.file.replace(/\.html$/, ""));
+      tall = Math.max(tall, LABEL + h + GY); x += w + GX;
+    }
+    right = Math.max(right, x - GX);
+    top += (tall || 120) + SECTION_GAP;
+  });
+  bounds = { w: Math.max(right, 400), h: Math.max(0, top - SECTION_GAP) };
+  fit();
+}
+const apply = () => { world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.z})`; document.getElementById("zoom-fit").textContent = Math.round(view.z * 100) + "%"; };
+function fit() {
+  const r = stage.getBoundingClientRect(), pad = 48, z = Math.min(1, (r.width - pad * 2) / bounds.w, (r.height - pad * 2) / Math.max(bounds.h, 1));
+  view = { z: Math.max(0.05, z), x: pad, y: pad };
+  if (bounds.w * view.z < r.width - pad * 2) view.x = (r.width - bounds.w * view.z) / 2;
+  apply();
+}
+const zoomAt = (cx, cy, z) => { z = Math.max(0.05, Math.min(4, z)); view.x = cx - (cx - view.x) * (z / view.z); view.y = cy - (cy - view.y) * (z / view.z); view.z = z; apply(); };
+stage.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const r = stage.getBoundingClientRect();
+  if (e.ctrlKey || e.metaKey) zoomAt(e.clientX - r.left, e.clientY - r.top, view.z * Math.exp(-e.deltaY * (Math.abs(e.deltaY) >= 100 ? 0.002 : 0.01)));
+  else { view.x -= e.deltaX; view.y -= e.deltaY; apply(); }
+}, { passive: false });
+let drag = null;
+stage.addEventListener("pointerdown", (e) => { if (e.target.closest("button")) return; drag = { x: e.clientX - view.x, y: e.clientY - view.y }; stage.setPointerCapture(e.pointerId); stage.classList.add("panning"); });
+stage.addEventListener("pointermove", (e) => { if (!drag) return; view.x = e.clientX - drag.x; view.y = e.clientY - drag.y; apply(); });
+stage.addEventListener("pointerup", () => { drag = null; stage.classList.remove("panning"); });
+document.getElementById("zoom-in").addEventListener("click", () => { const r = stage.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, view.z * 1.25); });
+document.getElementById("zoom-out").addEventListener("click", () => { const r = stage.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, view.z / 1.25); });
+document.getElementById("zoom-fit").addEventListener("click", fit);
+addEventListener("resize", () => { if (!focus.hidden) sizeFocus(); });
+
+// ── Focus: one screen alone, live; a link to another screen is followed here ──
+const focus = document.getElementById("focus"), focusBox = focus.querySelector(".box"), focusView = focus.querySelector(".view");
+let focused = null, filled = false;
+function openFocus(entry, name) {
+  focused = { entry, frame: document.createElement("iframe") };
+  focused.frame.setAttribute("sandbox", "allow-scripts"); focused.frame.title = name;
+  const [w, h] = sizeOf(entry.screen);
+  Object.assign(focused.frame.style, { width: w + "px", height: h + "px" });
+  focused.frame.srcdoc = documentFor(entry.screen);
+  focusBox.replaceChildren(focused.frame);
+  document.getElementById("focus-name").textContent = name;
+  focus.hidden = false; sizeFocus(); document.getElementById("focus-back").focus();
+}
+function sizeFocus() {
+  if (!focused) return;
+  const [w, h] = sizeOf(focused.entry.screen), r = focusView.getBoundingClientRect(), pad = 32, s = filled ? (r.width - pad * 2) / w : Math.min((r.width - pad * 2) / w, (r.height - pad * 2) / h);
+  focusBox.style.width = w * s + "px"; focusBox.style.height = h * s + "px"; focused.frame.style.transform = `scale(${s})`;
+  focusView.classList.toggle("filled", filled);
+}
+const closeFocus = () => { focus.hidden = true; focusBox.replaceChildren(); focused = null; };
+document.getElementById("focus-back").addEventListener("click", closeFocus);
+for (const b of document.querySelectorAll("#focus-size button")) b.addEventListener("click", () => { filled = b.dataset.fill === "1"; for (const o of b.parentElement.children) o.setAttribute("aria-checked", String(o === b)); sizeFocus(); });
+addEventListener("keydown", (e) => { if (e.key === "Escape" && !focus.hidden) closeFocus(); });
+
+// ── Pictures and print ──────────────────────────────────────────────────────
+const work = document.getElementById("work");
+/** Every screen drawn, on every page, not only those near the viewport. */
+async function fillAll() {
+  for (const entry of frames.values()) { near.unobserve(entry.box); if (!entry.iframe) fill(entry); }
+  await Promise.all([...frames.values()].map((entry) => entry.loaded));
+}
+let shotNo = 0;
+/** One screen's picture, as the bytes of a PNG; null if it could not be drawn. */
+function shoot(entry) {
+  const n = ++shotNo;
+  return new Promise((resolve) => {
+    const done = (png) => { removeEventListener("message", hear); clearTimeout(timer); resolve(png); };
+    const hear = (e) => { if (e.source === entry.iframe.contentWindow && e.data && e.data.bakerShotDone === n) done(e.data.png instanceof ArrayBuffer ? new Uint8Array(e.data.png) : null); };
+    const timer = setTimeout(() => done(null), 20000);
+    addEventListener("message", hear);
+    entry.iframe.contentWindow.postMessage({ bakerShot: n }, "*");
+  });
+}
+/** A zip file of the given files, stored as they are (a PNG is already compressed). */
+function zip(files) {
+  const table = new Uint32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (bytes) => { let c = 0xffffffff; for (const b of bytes) c = table[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const le = (n, size) => { const out = new Uint8Array(size); for (let i = 0; i < size; i++) out[i] = (n >>> (8 * i)) & 0xff; return out; };
+  const parts = [], central = [];
+  let at = 0;
+  for (const { name, bytes } of files) {
+    const label = new TextEncoder().encode(name), sum = crc(bytes);
+    const common = [le(20, 2), le(0x0800, 2), le(0, 2), le(0, 2), le(0x21, 2), le(sum, 4), le(bytes.length, 4), le(bytes.length, 4), le(label.length, 2), le(0, 2)]; // 0x0800: names are UTF-8
+    parts.push(le(0x04034b50, 4), ...common, label, bytes);
+    central.push(le(0x02014b50, 4), le(20, 2), ...common, le(0, 2), le(0, 2), le(0, 2), le(0, 4), le(at, 4), label);
+    at += 30 + label.length + bytes.length;
+  }
+  const size = central.reduce((n, p) => n + p.length, 0);
+  return new Blob([...parts, ...central, le(0x06054b50, 4), le(0, 2), le(0, 2), le(files.length, 2), le(files.length, 2), le(size, 4), le(at, 4), le(0, 2)], { type: "application/zip" });
+}
+// A picture is named after what the designer reads, diacritics kept ("Chọn kỳ hạn gửi · Default.png"), as Figma names an
+// export after its frame: only what no file name may hold becomes "-" (the canvas's own rule, app.js fileNameOf).
+const fileNameOf = (name, fallback) => String(name ?? "").replace(/^❖ /, "").replace(/[\/\\:*?"<>|\u0000-\u001f\u007f]/g, "-").replace(/\s+/g, " ").trim() || fallback;
+const stemOf = (entry) => entry.screen.file.replace(/\.html$/, "");
+const frameNames = new Map(data.pages.flatMap((p) => p.sections.flatMap((x) => x.frames.filter((f) => f.kind === "frame" && f.name).map((f) => [f.file, f.name]))));
+const pictureName = (entry, name) => fileNameOf(name ?? frameNames.get(entry.screen.file) ?? entry.screen.name, stemOf(entry));
+const inTheme = (name) => `${name}${theme ? ` · ${theme}` : ""}`; // the theme it was drawn in, written as the canvas's label writes it
+const saveBlob = (blob, name) => { const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); };
+async function savePicture(entry, name) {
+  if (!entry.iframe) fill(entry);
+  await entry.loaded;
+  const png = await shoot(entry);
+  if (png) saveBlob(new Blob([png], { type: "image/png" }), `${inTheme(pictureName(entry, name))}.png`); else work.textContent = `${name}: the picture could not be drawn.`;
+}
+async function savePictures() {
+  const button = document.getElementById("shots");
+  button.disabled = true;
+  work.textContent = "Drawing the screens…";
+  await fillAll();
+  const files = [], failed = [], taken = new Set();
+  for (const entry of frames.values()) {
+    const png = await shoot(entry), base = pictureName(entry);
+    let n = 1, name = base; while (taken.has(name.toLowerCase())) name = `${base} (${++n})`; // two that read the same
+    taken.add(name.toLowerCase());
+    if (png) files.push({ name: `${inTheme(name)}.png`, bytes: png }); else failed.push(base);
+    work.textContent = `Drawing the screens… ${files.length + failed.length} of ${frames.size}`;
+  }
+  if (files.length) saveBlob(zip(files), `${fileNameOf(data.name, "Pictures")}.zip`);
+  work.textContent = failed.length ? `${files.length} saved. Not drawn: ${failed.join(", ")}` : `${files.length} ${files.length === 1 ? "picture" : "pictures"} saved${theme ? ", in the " + theme + " theme" : ""}.`;
+  work.dataset.done = String(files.length);
+  button.disabled = false;
+}
+/** Printed: every screen of every page, one to a sheet, with its name. */
+async function printAll() {
+  work.textContent = "Drawing the screens…";
+  const printing = document.getElementById("printing"), back = [];
+  printing.replaceChildren();
+  for (const page of data.pages) for (const section of page.sections) for (const f of section.frames) {
+    const entry = frames.get(f.file); if (!entry) continue;
+    const figure = document.createElement("figure"), caption = document.createElement("figcaption");
+    caption.textContent = [data.pages.length > 1 ? page.name : "", section.title, f.name || entry.screen.name || f.file.replace(/\.html$/, "")].filter(Boolean).join(" · ");
+    back.push([entry, entry.box.parentNode]); figure.append(caption, entry.box); printing.append(figure);
+    if (!entry.iframe) fill(entry);
+  }
+  await Promise.all([...frames.values()].map((entry) => entry.loaded));
+  work.textContent = "";
+  print();
+  for (const [entry, parent] of back) (parent && parent.isConnected ? parent : document.getElementById("offstage")).append(entry.box);
+  showPage(pageNow);
+}
+document.getElementById("shots").addEventListener("click", savePictures);
+document.getElementById("print").addEventListener("click", printAll);
+// A printed page is the size of the largest screen plus its name.
+const largest = data.screens.reduce((m, s) => { const [w, h] = sizeOf(s); return [Math.max(m[0], w), Math.max(m[1], h)]; }, [0, 0]);
+document.head.append(Object.assign(document.createElement("style"), { textContent: `@page { size: ${largest[0] + 48}px ${largest[1] + 80}px; margin: 24px; }` }));
+
+// The page's own text uses the same bundled typeface as the screens.
+document.head.append(Object.assign(document.createElement("style"), { textContent: data.fonts }));
+document.title = data.name;
+document.getElementById("name").textContent = data.name;
+document.getElementById("meta").textContent = [`${data.screens.length} ${data.screens.length === 1 ? "screen" : "screens"}`, [data.profile, data.release].filter(Boolean).join(" "), `exported ${String(data.exportedAt).slice(0, 10)}`,
+  data.missing.length ? `${data.missing.length} ${data.missing.length === 1 ? "image is" : "images are"} missing from the design system snapshot` : ""].filter(Boolean).join(" · ");
+
+// The pages, to choose from (one page: nothing to choose).
+const pagesSelect = document.getElementById("pages");
+data.pages.forEach((p, i) => pagesSelect.append(Object.assign(document.createElement("option"), { value: String(i), textContent: p.name })));
+pagesSelect.hidden = data.pages.length < 2;
+pagesSelect.addEventListener("change", () => showPage(Number(pagesSelect.value)));
+
+const seg = document.querySelector("header .seg");
+for (const value of data.themes ? data.themes.values : []) {
+  const b = document.createElement("button");
+  b.setAttribute("role", "radio"); b.dataset.theme = value;
+  b.setAttribute("aria-checked", String(value === theme));
+  b.textContent = value.charAt(0).toUpperCase() + value.slice(1);
+  b.addEventListener("click", () => {
+    theme = value;
+    for (const o of seg.children) o.setAttribute("aria-checked", String(o === b));
+    for (const entry of frames.values()) if (entry.iframe) fill(entry);
+    if (focused) focused.frame.srcdoc = documentFor(focused.entry.screen);
+  });
+  seg.append(b);
+  seg.hidden = false;
+}
+showPage(0);
+
+// Asked by Baker's editor for one screen's picture (its Focus view, a frame's Download): drawn here, where the screen
+// carries its whole kit. Only the page that holds this one may ask.
+addEventListener("message", async (e) => {
+  if (e.source !== parent || parent === window || !e.data || typeof e.data.bakerPicture !== "string") return;
+  const file = e.data.bakerPicture, entry = frames.get(file);
+  if (!entry) return parent.postMessage({ bakerPictureDone: file, png: null }, "*");
+  if (e.data.theme && data.themes && data.themes.values.includes(e.data.theme)) theme = e.data.theme;
+  near.unobserve(entry.box); fill(entry); await entry.loaded;
+  const png = await shoot(entry);
+  parent.postMessage({ bakerPictureDone: file, png: png ? png.buffer : null }, "*", png ? [png.buffer] : []);
+});
+if (location.hash === "#pictures") savePictures(); else if (location.hash === "#print") printAll();
+
+addEventListener("message", (e) => {
+  // Only from a frame of ours (Focus, or the canvas), and only the name of a screen that is in this file: Focus shows it.
+  const fromFocus = focused && focused.frame.contentWindow === e.source;
+  const from = fromFocus || [...frames.values()].some((entry) => entry.iframe && entry.iframe.contentWindow === e.source);
+  const file = e.data && typeof e.data.bakerGoto === "string" ? e.data.bakerGoto : "";
+  const target = from && frames.get(file);
+  if (!target) return;
+  if (fromFocus) return openFocus(target, target.screen.name || file.replace(/\.html$/, ""));
+  for (const entry of frames.values()) entry.box.classList.toggle("target", entry === target);
+});
+</script>
+</body>
+</html>

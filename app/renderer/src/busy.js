@@ -1,0 +1,115 @@
+// The one busy state of Baker's controls (owner, 2026-12-05: "no loading state to tell user that the process is under
+// processing"; PRINCIPLES F5; ux spec item 12). Every action that waits on the server or a model goes through whileBusy:
+// - at the press, the control is disabled (aria-busy, so a second press does nothing) and its width is held;
+// - after 180 ms, the delay of the bar under the top bar (styles.css #busy), so a fast answer shows nothing, a 12 px spinner:
+//   before the "…ing" label on a text button, in place of the icon on an icon button, over the right end of a field;
+// - a spinner once shown stays at least 300 ms (owner, 2026-12-07, an addition to F5), so a borderline answer never flashes;
+//   the control stays disabled meanwhile, and whileBusy resolves when it ends, so the result shows as the spinner stops;
+// - at the end, the control is as it was. What happened (the result, or why not) is said by the action itself, where it was.
+// A text button keeps its width: when the spinner and the "…ing" label do not fit in it, the spinner shows alone and the
+// label stays its name for a screen reader. What is not an element (an icon drawn on the canvas) passes its own
+// { busy(), start(), show(), end(), gone()? }.
+// The two times are states.css's --busy-after and --busy-min, read once; the numbers here are only for a page without it.
+
+const cssMs = (name, fallback) => { const v = typeof document === "undefined" ? "" : getComputedStyle(document.documentElement).getPropertyValue(name).trim(); const n = parseFloat(v); return Number.isFinite(n) ? (/ms$/.test(v) ? n : /s$/.test(v) ? n * 1000 : n) : fallback; };
+export const SHOW_AFTER = cssMs("--busy-after", 180);
+export const SHOWN_AT_LEAST = cssMs("--busy-min", 300);
+
+// The bar under the top bar (#busy) is the busy state of what has no button (opening a file, ⌘E). The page sets
+// body[data-busy] while it waits; the bar shows (body[data-busy-shown]) after the same delay, for at least the same time.
+if (typeof document !== "undefined" && document.body) {
+  let shownAt = 0, timer = null;
+  const body = document.body;
+  new MutationObserver(() => {
+    clearTimeout(timer); timer = null;
+    if (body.hasAttribute("data-busy")) {
+      if (!body.hasAttribute("data-busy-shown")) timer = setTimeout(() => { shownAt = performance.now(); body.setAttribute("data-busy-shown", ""); }, SHOW_AFTER);
+    } else if (body.hasAttribute("data-busy-shown")) {
+      timer = setTimeout(() => { if (!body.hasAttribute("data-busy")) body.removeAttribute("data-busy-shown"); }, Math.max(0, shownAt + SHOWN_AT_LEAST - performance.now()));
+    }
+  }).observe(body, { attributes: true, attributeFilter: ["data-busy"] });
+}
+
+// An SVG, not a bordered box: Chrome snaps a 1.5 px border to 1 px; a stroke stays 1.5, as the canvas ring and the icons (ux review
+// of step 5, D). The head is a quarter of the ring (2π × 5.25 = 32.99).
+const SVG = "http://www.w3.org/2000/svg";
+const spinner = () => {
+  const s = document.createElementNS(SVG, "svg"), ring = (cls) => { const c = document.createElementNS(SVG, "circle"); c.setAttribute("class", cls); c.setAttribute("cx", "6"); c.setAttribute("cy", "6"); c.setAttribute("r", "5.25"); return c; };
+  s.setAttribute("class", "spin"); s.setAttribute("viewBox", "0 0 12 12"); s.setAttribute("width", "12"); s.setAttribute("height", "12"); s.setAttribute("aria-hidden", "true");
+  const head = ring("head"); head.setAttribute("stroke-dasharray", "8.25 24.74");
+  s.append(ring("track"), head);
+  return s;
+};
+const isField = (el) => el.localName === "input" || el.localName === "textarea";
+const beside = (el) => isField(el) || el.localName === "select"; // the spinner goes after it, not in it
+
+/** What busy does to an element, and how it is undone. */
+function elementTarget(el, label) {
+  let kept = null;
+  return {
+    busy: () => el.getAttribute("aria-busy") === "true",
+    gone: () => !el.isConnected, // drawn again or removed: nothing left to hold
+    start() {
+      const cs = getComputedStyle(el);
+      kept = { width: el.style.width, disabled: el.disabled, readOnly: el.readOnly, ariaDisabled: el.getAttribute("aria-disabled"), ariaLabel: el.getAttribute("aria-label"), kids: null, spin: null };
+      el.style.width = cs.width; // held: the row around it does not move
+      el.setAttribute("aria-busy", "true");
+      if (isField(el)) el.readOnly = true; // a field keeps the keyboard and what was typed
+      else if ("disabled" in el) el.disabled = true;
+      else el.setAttribute("aria-disabled", "true");
+    },
+    show() {
+      if (!el.isConnected) return;
+      const spin = (kept.spin = spinner());
+      // A field's spinner sits over its right end, out of the flow: the field keeps its width, and nothing beside it moves.
+      if (beside(el)) { spin.classList.add("beside"); el.after(spin); Object.assign(spin.style, { left: `${el.offsetLeft + el.offsetWidth - 20}px`, top: `${el.offsetTop + (el.offsetHeight - 12) / 2}px` }); return; }
+      const svg = el.querySelector(":scope > svg.icon, :scope > .icon");
+      const text = [...el.childNodes].some((n) => n.nodeType === 3 ? n.data.trim() : n.nodeType === 1 && !n.matches("svg, .icon, .sr, kbd") && n.textContent.trim());
+      // An icon button: the spinner in the icon's place, and the "…ing" word, when given, is its name meanwhile (Post says "Posting…").
+      if (!text && svg) { svg.replaceWith(spin); kept.svg = svg; if (label) el.setAttribute("aria-label", label); return; }
+      kept.kids = [...el.childNodes];
+      const word = document.createElement("span"); word.className = "busy-label"; word.textContent = label || el.textContent.trim();
+      if (!kept.ariaLabel) el.setAttribute("aria-label", word.textContent);
+      el.classList.add("busy-text");
+      el.replaceChildren(spin, word);
+      if (el.scrollWidth > el.clientWidth + 0.5 || word.scrollWidth > word.clientWidth + 0.5) { word.remove(); el.classList.add("busy-only"); } // too narrow for the word: the spinner alone
+    },
+    end() {
+      const k = kept; kept = null;
+      if (!k) return;
+      if (k.spin?.isConnected && k.svg) k.spin.replaceWith(k.svg);
+      else if (k.spin && beside(el)) k.spin.remove();
+      else if (k.kids && el.firstChild === k.spin) el.replaceChildren(...k.kids); // unless it was drawn again meanwhile
+      el.classList.remove("busy-text", "busy-only");
+      if (k.ariaLabel == null) el.removeAttribute("aria-label"); else el.setAttribute("aria-label", k.ariaLabel);
+      el.style.width = k.width;
+      el.removeAttribute("aria-busy");
+      if (isField(el)) el.readOnly = k.readOnly;
+      else if ("disabled" in el) el.disabled = k.disabled;
+      if (k.ariaDisabled == null) el.removeAttribute("aria-disabled"); else el.setAttribute("aria-disabled", k.ariaDisabled);
+    },
+  };
+}
+
+/** Several elements busy as one (several cards sent to the Trash at once). */
+export const together = (els, label = "") => { const all = els.filter(Boolean).map((el) => elementTarget(el, label)); return { busy: () => all.some((t) => t.busy()), start: () => all.forEach((t) => t.start()), show: () => all.forEach((t) => t.show()), end: () => all.forEach((t) => t.end()), gone: () => all.every((t) => t.gone()) }; };
+
+/** Run work() with target busy. target: an element (a button, a field), or { busy(), start(), show(), end(), gone()? };
+ *  label: the "…ing" word a text button shows ("Creating…"). A press while it is busy does nothing (resolves undefined).
+ *  Resolves with what work() resolves, once the spinner (if it showed) has been up SHOWN_AT_LEAST; a failure of work() is
+ *  passed on, after the control is back. */
+export async function whileBusy(target, work, label = "") {
+  if (!target) return work();
+  const t = typeof Element !== "undefined" && target instanceof Element ? elementTarget(target, label) : target;
+  if (t.busy()) return undefined;
+  t.start();
+  let shownAt = 0;
+  const timer = setTimeout(() => { t.show(); shownAt = performance.now(); }, SHOW_AFTER);
+  try { return await work(); }
+  finally {
+    clearTimeout(timer);
+    // Held, still disabled, until it has been up long enough; at once if the control is no longer there.
+    for (let left; shownAt && (left = shownAt + SHOWN_AT_LEAST - performance.now()) > 0 && !t.gone?.();) await new Promise((r) => setTimeout(r, Math.min(left, 50)));
+    t.end();
+  }
+}

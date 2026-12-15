@@ -1,6 +1,4 @@
-<!-- LOGO PLACEHOLDER: owner delivers; see logo list -->
-
-# Claudesign
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/brand/claudesign-lockup-dark.png"><img src="docs/brand/claudesign-lockup-light.png" width="200" height="48" alt="Claudesign"></picture></p>
 
 Design screens as real HTML, from your design system’s own CSS and components, and keep them in step with Claude.
 

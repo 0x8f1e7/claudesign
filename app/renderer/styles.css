@@ -1065,10 +1065,10 @@ body[data-view="dashboard"] #zoom, body[data-view="system"] #zoom { display: non
 @media (prefers-color-scheme: light) { :root { --sheen: #ffffffb3; } }
 
 /* Baker starting: its mark settles in, a line moves under it, and the whole leaves when the page is ready. */
-#splash { --splash-accent: #0f9ba0; } /* Baker teal for the splash only (owner, 2026-12-08); the shared --brand tokens follow in S4. */
+#splash { --splash-accent: #E14B09; } /* the logo's orange (owner's splash.css), for the splash only; the shared --brand tokens follow in S4. */
 #splash { position: fixed; inset: 0; z-index: 100; display: grid; place-content: center; justify-items: center; gap: 28px; background: var(--canvas); transition: opacity 260ms var(--ease-out); }
 #splash.gone { opacity: 0; pointer-events: none; }
-#splash .mark { width: 72px; height: 72px; border-radius: 18px; box-shadow: 0 12px 40px #0c838940; animation: splash-mark 520ms var(--ease-out) backwards; } #splash .mark svg { display: block; }
+#splash .mark { width: 72px; height: 72px; animation: splash-mark 520ms var(--ease-out) backwards; } #splash .mark img { display: block; }
 #splash.gone .mark { transform: scale(1.04); transition: transform 260ms var(--ease-out); }
 #splash .track, #busy { overflow: hidden; background: var(--line); } #splash .track { width: 120px; height: 3px; border-radius: 2px; animation: splash-fade 300ms 200ms ease-out backwards; }
 #splash .track i, #busy i { display: block; width: 40%; height: 100%; border-radius: inherit; background: var(--splash-accent, var(--brand-2)); animation: moving-bar 1.1s var(--ease-in-out) infinite; }

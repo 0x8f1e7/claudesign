@@ -20,7 +20,10 @@
 // does (a border on all four sides, or a shadow round it: FromTo's main box has the screen's own fill and a 0.5 ring; a
 // one-sided line is a divider). The screen's root
 // and the boxes that only wrap it (C3), <body>, and the outermost element of each placed layer (a sheet's or a dialog's own root)
-// are not judged. Each carries `detail`: numbers, or the words "left", "right", "both", "x", "y", nothing else.
+// are not judged. Each carries `detail`: finite numbers, or the words "left", "right", "both", "x", "y", "top", "bottom",
+// "screen", "list", nothing else. Every kind's detail, the contract a reader holds it to (Canvas's cleanDetail, check-words):
+// touches-side { side: left|right|both, radius, margin? }; overflow-x { side: left|right, in: screen|list };
+// pinned { edge: top|bottom }; no-gap { gap, axis: x|y }; keypad-foot { above }; the other kinds carry none.
 //   touches-side a filled box with rounded corners (4 or more on both corners of that side) against the screen's left or right
 //                side, with no margin: detail { side, radius, margin? }. margin is the system's, when its stylesheets have one:
 //                the smallest positive side margin of a rule whose last compound holds a class of the box, or of a box that

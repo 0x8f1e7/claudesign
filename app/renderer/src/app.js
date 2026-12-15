@@ -12,7 +12,7 @@ import { initDashboard } from "./dashboard.js";
 import { initSystemEditor } from "./system-editor.js";
 import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
 import { icon, ICONS } from "./icons.js";
-import { viewRect } from "./view-rect.js";
+import { viewRect, zoomOf } from "./view-rect.js";
 import { INSTANCE, OF, OVERRIDES, COMPONENT_NAME, overridesOf, fillInstance, detach, instancesIn, keyedMarkup, onlyText } from "./instances.js";
 import { classesOf, partsOf, fitOf } from "./fit.js";
 import { checkLine } from "./check-words.mjs";
@@ -200,13 +200,17 @@ function fitPicker(resized = false) {
   }
 }
 /** The room for the picker in its row, in the row's own px (those of the ruler and of style.width under the interface's zoom):
- *  the row's width less its other items, its gaps and the spacer's least. null while the row is not on screen. */
+ *  the row's width less its other items, its gaps and the spacer's least. null while the row is not on screen.
+ *  Widths are read from the boxes, to the fraction, not from clientWidth/offsetWidth: those are whole px, rounded in Chrome
+ *  and floored in WebKit (340.748 reads 341 and 340), so each step came 1 px earlier in WebKit (Canvas's QA, 2026-12-13).
+ *  viewRect gives the window's px in either engine; the zoom the row is drawn at is divided out. */
 function roomOf(row) {
-  if (!row.clientWidth) return null;
+  const z = zoomOf(row) || 1, own = (el) => viewRect(el).width / z, width = own(row);
+  if (!width) return null;
   const rs = getComputedStyle(row), gap = parseFloat(rs.columnGap) || 0, mine = new Set([modelEl, modelMore, modelEl.parentElement]);
   const flow = [...row.children].filter((c) => { const s = getComputedStyle(c); return s.display !== "none" && s.position !== "absolute" && s.position !== "fixed"; });
-  let room = row.clientWidth - parseFloat(rs.paddingLeft) - parseFloat(rs.paddingRight) - gap * (flow.length - 1) - 1; // 1: clientWidth is rounded
-  for (const c of flow) room -= mine.has(c) ? 0 : c.matches(".spacer") ? parseFloat(getComputedStyle(c).flexBasis) || 0 : c.offsetWidth;
+  let room = width - parseFloat(rs.borderLeftWidth) - parseFloat(rs.borderRightWidth) - parseFloat(rs.paddingLeft) - parseFloat(rs.paddingRight) - gap * (flow.length - 1);
+  for (const c of flow) room -= mine.has(c) ? 0 : c.matches(".spacer") ? parseFloat(getComputedStyle(c).flexBasis) || 0 : own(c);
   const cs = getComputedStyle(modelEl);
   (pickerRuler ||= document.createElement("canvas").getContext("2d")).font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
   return room;
@@ -238,8 +242,10 @@ function readRatesNow() {
     .then((table) => { rates = table; ratesReading = null; if (ratesAgain) { ratesAgain = false; readRatesNow(); } drawEstimates(); });
 }
 /** What a request about this would cost, as the line says it: with the model, Claude model and effort it would be sent with.
- *  A review goes with the kind post() sends /api/critique with (a screen), whatever is selected: a layer's model is not it. */
-const costOf = (ask, kind) => { const [, variant = "", effort = ""] = modelChoice(ask?.what === "review" ? kindOf("/api/critique", {}) : kind).split("|"); return estimate({ table: rates, provider: (state.models || []).find((m) => m.id === state.model), variant, effort, ask, efforts: EFFORT }); };
+ *  A review goes with the kind post() sends /api/critique with (a screen), whatever is selected: a layer's model is not it.
+ *  A fix round ("fix-round") goes with two, whatever is selected and whatever kind is given: a layer's fixes with the layer's
+ *  choice, a screen's fixes and the review after them with the screen's. estimate() takes both as choices (Model, MS-1b). */
+const costOf = (ask, kind) => { const pick = (k) => { const [, variant = "", effort = ""] = modelChoice(k).split("|"); return { variant, effort }; }; return estimate({ table: rates, provider: (state.models || []).find((m) => m.id === state.model), ...pick(ask?.what === "review" ? kindOf("/api/critique", {}) : kind), ask, efforts: EFFORT, ...(ask?.what === "fix-round" ? { choices: { layer: pick("layer"), screen: pick("screen") } } : {}) }); };
 /** A line for the new-file page and the brief dialog: it draws what ask() says now, and again whenever drawEstimates runs. */
 const costLine = (ask, { kind = "file", anchor = "right" } = {}) => { const el = h("span", {}); el.redraw = () => paintCost(h, el, costOf(ask(), kind), { anchor }); el.redraw(); return el; };
 /** Every estimate on the page, drawn again: the rates came, or the model, Claude model or effort changed. */
@@ -401,7 +407,8 @@ async function start() {
   const wanted = new URLSearchParams(location.search);
   if (["light", "dark", "both"].includes(wanted.get("theme"))) state.mode = wanted.get("theme");
   newFlow = initNewFlow($("newflow"), {
-    h, post, refusal, vet, starterOf, loadProfile, notify, costLine,
+    h, post, refusal, vet, starterOf, loadProfile, notify, costLine, log: logToBaker,
+    away: (ref) => state.flow !== ref, // another file opened while a build of this one works (§4.5, 6b)
     device: () => (state.view === "editor" ? state.device?.id : null),
     backToNew: (text, error) => { showDashboard(); dashboard.startAt(undefined, { text, error }); },
     profiles: () => state.profiles,
@@ -426,11 +433,12 @@ async function start() {
       // The designer's names in what the chat says; the notes keep the file (the model reads them; noteOf names them when drawn).
       const off = state.flow === ref ? null : screenNames([], { plan: p.rows });
       const named = (f) => f.replace(/\.html$/, ""), shown = (f) => (off ? off.get(f)?.label : nameOf(f).label) || named(f), built = p.rows.filter((x) => x.status === "built"), now = p.rows.find((x) => x.status === "building"), not = p.rows.filter((x) => x.status === "failed" || x.status === "skipped");
-      msg.steps = p.rows.map((x) => ({ label: `Build ${shown(x.file)}`, status: x.status === "built" ? "done" : x.status === "building" ? "active" : x.status === "failed" ? "failed" : "waiting" }));
+      msg.steps = p.rows.map((x) => ({ label: `Build ${shown(x.file)}`, status: x.status === "built" ? "done" : x.status === "building" ? "active" : x.status === "failed" ? "failed" : "waiting",
+        ...(x.status === "failed" && rowReason(x) ? { reason: rowReason(x) } : x.status === "skipped" ? { reason: x.note || "it was stopped before this" } : {}) })); // a step not built says why (§4.5: G for a screen left out for its code)
       if (!p.done) Object.assign(msg, { text: now ? `Building ${built.length + 1} of ${p.rows.length}: ${shown(now.file)}${p.stopping ? ". Stopping after this one" : ""}` : `Building ${p.name}…`, stop: p.stopping ? null : p.stop });
       else Object.assign(msg, { pending: false, stop: null, error: !built.length, text: `${built.length ? `Built ${built.length} of ${p.rows.length} ${p.rows.length === 1 ? "state" : "states"} of ${p.name}.` : `Nothing of ${p.name} was built.`}${not.length ? " The rest keep their place on the canvas: ask again for them, or build them by prompt." : ""}`,
-        notes: [...not.map((x) => `${named(x.file)}: ${x.status === "skipped" ? "not built: the build was stopped before this screen" : `not built: ${x.note}`}`), ...built.filter((x) => x.note).map((x) => `${named(x.file)}: ${x.note}`)], meta: `$${(p.spent || 0).toFixed(2)}`, cost: p.spent || 0,
-        ...(built.length && { kind: "build", built: built.map((x) => x.file) }) }); // a build answer: its screens are checked in it (C2 step 6, §1)
+        notes: [...not.map((x) => `${named(x.file)}: ${notBuilt(x)}`), ...built.filter((x) => x.note).map((x) => `${named(x.file)}: ${x.note}`)], meta: `$${(p.spent || 0).toFixed(2)}`, cost: p.spent || 0,
+        ...(built.length && { kind: "build", built: built.map((x) => x.file), ...(takenFiles(built).length && { taken: takenFiles(built) }) }) }); // a build answer: its screens are checked in it (C2 step 6, §1); taken: those built with code taken out (§4.5)
       if (state.view === "editor" && state.flow === ref) { renderChat(); showGhosts(); }
       else if (p.done) queueChatSave(ref);
     },
@@ -1620,7 +1628,7 @@ function showGhosts() {
   const b = builds.get(state.flow);
   // A blank that has just begun to be built has no place on the canvas yet: draw the canvas again, and it gets one.
   if (b && !b.done && state.screens.some((s) => hiddenBlank(s) && b.rows.some((x) => x.file === s.file && x.status !== "built") && !canvas.ghosts.some((g) => g.file === s.file))) return build();
-  for (const g of canvas.ghosts) { const row = b?.rows.find((x) => x.file === g.file); if (row) Object.assign(g, { state: row.status === "building" ? "building" : row.status === "failed" ? "failed" : !b.done && row.status === "waiting" ? "waiting" : "planned", note: row.status === "failed" ? row.note : "" }); }
+  for (const g of canvas.ghosts) { const row = b?.rows.find((x) => x.file === g.file); if (row) Object.assign(g, { state: row.status === "building" ? "building" : row.status === "failed" ? "failed" : !b.done && row.status === "waiting" ? "waiting" : "planned", note: row.status === "failed" ? rowReason(row) : "" }); }
   canvas.draw();
 }
 // The state being built breathes: the canvas is drawn again while a build of the open file is going on.
@@ -1935,7 +1943,7 @@ function conversation(count, edits = false) {
     if (m.pending || !m.text || !["you", "model", "edit"].includes(m.role) || (m.role === "edit" && !edits)) continue;
     const on = m.role === "model" && m.scope ? m.scope : about; // an answer that says what it was on itself (a review's fix round)
     out.push({ role: m.role, text: cut(m.text, 20000), ...(m.role === "edit" && m.detail && { detail: cut(m.detail, 20000) }), ...(m.role !== "edit" && on && { about: cut(on, 200) }),
-      ...(m.role === "model" && m.notes?.length && { notes: m.notes.slice(0, 60).map((n) => cut(n, 4000)) }),
+      ...(m.role === "model" && notesOf(m).length && { notes: notesOf(m).slice(0, 60).map((n) => cut(n, 4000)) }),
       ...(m.role === "model" && m.steps?.length && { steps: m.steps.slice(0, 60).map((s) => ({ label: cut(s.label, 300), status: s.status, ...(s.reason && { reason: cut(s.reason, 1000) }) })) }) });
   }
   return out.slice(-count);
@@ -1966,14 +1974,15 @@ const say = (message) => {
 const chatSaved = new Map(); // flow → the text last written
 const chatTimers = new Map(); // flow → its pending save: each file waits only on itself, so a save queued for one never cancels another's
 const chatData = (flow) => (chats.get(flow) || []).filter((m) => !m.pending).map((m) => ({ role: m.role, text: m.text, ...(m.role === "edit" && m.detail && { detail: m.detail }), ...(Number.isFinite(m.cost) && { cost: m.cost }), ...(m.scope && { scope: m.scope }), ...(m.meta && { meta: m.meta }), ...(m.role === "model" && m.of && { of: m.of }), ...(m.at && { at: m.at }), ...(m.error && { error: true }),
-  ...(m.notes?.length && { notes: m.notes }), ...(m.steps?.length && { steps: m.steps.map(({ label, status, reason }) => ({ label, status, ...(reason && { reason }) })) }), ...(m.reads?.length && { reads: m.reads }),
+  ...(notesOf(m).length && { notes: notesOf(m) }), ...(m.steps?.length && { steps: m.steps.map(({ label, status, reason, kind }) => ({ label, status, ...(reason && { reason }), ...(typeof kind === "string" && kind && { kind }) })) }), ...(m.reads?.length && { reads: m.reads }),
+  ...(m.role === "model" && Number.isFinite(m.worked) && m.worked >= 0 && { worked: m.worked }), // the progress block's (canvas-progress-block-ux.md §2.6): a step's kind, the request's own time
   // A review's findings keep their screen and their layer's own name (not this session's ids), so they still open after a restart.
   ...(m.findings?.length && { findings: m.findings.map((f) => ({ n: f.n, severity: f.severity, fix: f.fix, file: m.screen?.file ?? f.file, layer: (m.screen ? layerIdOf(findingEl(m.screen, f)) : f.layer) || "", ...(f.rule && { rule: f.rule }), ...(f.evidence && { evidence: f.evidence }) })) }),
   // A review answer whole (C2 step 2, §4): that it is one, its screen, the reviewers' design system gaps (their dsGaps) and praise.
   ...(m.role === "model" && m.kind === "review" && { kind: "review", file: m.screen?.file ?? m.file, ...(m.gaps?.length && { gaps: m.gaps }), ...(m.praise?.length && { praise: m.praise }) }),
   // A build answer (C2 step 6, §1): that it is one and the screens it built, in its order; a repair's ids it sent (contract §1).
   // Kept for /api/chat only: a request's conversation is conversation()'s, which takes none of them (the server refuses them there).
-  ...(m.role === "model" && (m.kind === "build" || m.kind === "repair") && { kind: m.kind, ...(m.kind === "build" && m.built?.length && { built: m.built.slice(0, 40) }) }),
+  ...(m.role === "model" && (m.kind === "build" || m.kind === "repair") && { kind: m.kind, ...(m.kind === "build" && m.built?.length && { built: m.built.slice(0, 40) }), ...(m.kind === "build" && m.taken?.length && { taken: m.taken.slice(0, 40) }) }), // taken: F after a reload (§4.5)
   ...(m.role === "model" && m.kind === "repair" && sentOf(m).length && { sent: sentOf(m) }) })); // as it stands now: an undo of a screen's step un-sends it (§4.4)
 function queueChatSave(of, wait = 400) {
   const flow = of || state.flow; // a build may end while another file, or the dashboard, is open: its file's chat is still kept
@@ -2157,6 +2166,8 @@ function chatMessage(m, top) {
   // didn't build keep today's rows, first, as their notes come; then the bar, from the first paint.
   const build = isBuild(m), built = build ? new Set(m.built) : null, noteFor = (file) => per.find((x) => x[0] && `${x[0]}.html` === file)?.[3] || "";
   const others = build ? per.filter((x) => !(x[0] && built.has(`${x[0]}.html`))) : per;
+  // What a request's answer lost to code (#39), from its data: a screen's lines in its row, the rest under the answer.
+  const lost = m.dropped || [], lostIn = (file) => lost.filter((d) => file && d.file === `${file}.html`), lostHere = lost.filter((d) => !others.some(([file]) => file && d.file === `${file}.html`));
   // A repair answer of this session (§4.4): its screens from the run, each with its note and the rows of what it sent; what of
   // the answer wasn't kept, in the page's words (§13.1). After a reload (no run kept) its saved notes are drawn as any answer's.
   const repair = isRepair(m);
@@ -2176,9 +2187,11 @@ function chatMessage(m, top) {
       return h("details", { class: failed ? "screen-note failed" : "screen-note" },
         h("summary", {}, h("span", { class: "dot", "aria-hidden": "true" }), h("span", { class: "name" }, name), tag && h("span", { class: "tag" }, tag), icon("chevron-right")),
         text && h("p", { class: "meta" }, text), // findings from an earlier session, and a build's notes: text only
+        ...droppedNodes(lostIn(file), "screen", "note"),
         file && h("button", { type: "button", class: "quiet goto", onclick: () => show(file) }, "Show on the canvas"));
     }), ...(build ? m.built.map((file) => builtNote(m, file, noteFor(file))) : [])),
     build && fixBar(m),
+    ...(repair ? [] : droppedNodes(lostHere, m.part || "screen", "meta note")), // before any other note (Canvas's review, 6)
     ...(repair ? m.repair.left : loose).map((n) => h("p", { class: "meta note" }, n)),
     // Only when it has something (ux review of step 2, fault 2): an error answer with nothing spent has no empty 22 px under it.
     !m.pending && (m.meta || (m.step && m.step === top) || answered || repair) && h("div", { class: "foot" },
@@ -2277,6 +2290,7 @@ function paintBuiltNote(det, st) {
   const show = () => { const it = st.item && canvas.items.includes(st.item) ? st.item : st.screen && primaryOf(st.screen); if (it) { select(it); canvas.focus(it); } else notify("That screen is not on the canvas."); };
   det.replaceChildren(...[summary,
     note && !st.gone ? h("p", { class: "meta" }, note) : null,
+    !repair && !st.gone && m.taken?.includes(file) ? h("p", { class: "note" }, builtWords("code-taken")) : null, // F: built with code taken out, after its note (§4.5)
     ...(repair?.extra || []).map((t) => h("p", { class: "note" }, t)), // what of its answer wasn't kept (§13.1)
     st.gone ? h("p", { class: "meta" }, "This screen isn’t in this file any more.") : null,
     shown?.length ? h("ul", { class: "findings", "aria-label": `Findings on ${nameOf(file).label}` }, ...shown.map(rowOf)) : null,
@@ -2901,15 +2915,18 @@ async function sendPrompt() {
     }
     ask.thread = [];
     if (!scope.screen.doc.contains(scope.el)) return fail("The selection changed while the model was working; nothing was applied.");
+    // What the server took out of the answer, or didn't keep, for its code (#39): drawn under the summary from this data (chatMessage).
+    const lost = { dropped: droppedIn(out).map((d) => ({ ...d, file: scope.screen.file })), part: scope.kind };
     if (out.changes?.length && scope.kind === "screen") {
       const did = applyChanges(scope.screen, out.changes, `Prompt: ${typed.slice(0, 40)}`);
-      if (!did.n) return done({ text: did.left.length ? `The model's answer was not applied: ${did.left[0]}.` : `The model made no change. ${out.summary}`, meta, error: did.left.length > 0 });
-      return done({ text: out.summary, meta, notes: did.left.length ? [`${did.left.length} of its changes left out: ${did.left[0]}`] : undefined, step: state.history[state.done - 1] });
+      if (!did.n) return done({ text: did.left.length ? `The model's answer was not applied: ${did.left[0]}.` : `The model made no change. ${out.summary}`, meta, error: did.left.length > 0, ...lost });
+      return done({ text: out.summary, meta, notes: did.left.length ? [`${did.left.length} of its changes left out: ${did.left[0]}`] : undefined, step: state.history[state.done - 1], ...lost });
     }
+    if (!out.html?.trim() && allCode(lost.dropped)) return done({ text: nothingKept(lost.dropped, scope.kind), meta, error: true }); // the summary would claim a change (§1)
     let next;
     try { next = vet(scope.screen, out.html); } catch (e) { return fail(`The model's answer was not applied: ${e.message}.`); }
-    if (!replace(scope.screen, scope.el, next, `Prompt: ${typed.slice(0, 40)}`, next, undefined, "model")) return done({ text: `The model made no change. ${out.summary}`, meta });
-    done({ text: out.summary, meta, step: state.history[state.done - 1] });
+    if (!replace(scope.screen, scope.el, next, `Prompt: ${typed.slice(0, 40)}`, next, undefined, "model")) return done({ text: `The model made no change. ${out.summary}`, meta, ...lost });
+    done({ text: out.summary, meta, step: state.history[state.done - 1], ...lost });
   } catch (e) {
     fail(e.name === "AbortError" ? "Stopped. Nothing was changed." : `The model could not be asked: ${e.message}`);
   } finally {
@@ -2921,32 +2938,101 @@ async function sendPrompt() {
 /** A screen's change as the model returned it: only the layers it changed, each named. Every one passes the same gate as
  *  a whole answer; one that names a layer that is not there, or does not pass, is left out and said. One step to undo. */
 function applyChanges(screen, changes, label) {
-  const group = Date.now() + Math.random(), left = [];
+  const group = Date.now() + Math.random(), left = [], dropped = [];
   let n = 0;
   for (const c of changes) {
     const el = screen.doc.querySelector(`[${LAYER}="${c.layer}"]`);
     if (!el) { left.push("it named a layer that is not on the screen"); continue; }
     let next;
-    try { next = vet(screen, c.html); } catch (e) { left.push(e.message); continue; }
+    try { next = vet(screen, c.html); } catch (e) { left.push(e.message); dropped.push({ layer: c.layer, why: "vet" }); continue; } // vet's own words stay in left
     if (replace(screen, el, next, label, null, group, "model")) n++;
   }
-  return { n, left };
+  return { n, left, dropped };
+}
+
+// ── What a model's answer lost to the code it held (#39; spec-code-taken-out.md §3, Canvas's review of 2026-12-15) ──
+// The server takes out what would run in a screen and says so as data, `dropped: [{ file, layer, why }]`; its `left` lines are
+// the log's and never shown. The page words each entry itself, in Fix all's sentences (§13.1), when the chat is drawn. They say
+// what was taken out and what was kept, never that the rest is clean or safe.
+const CODE_RUNS = "It would have run code in the screen.";
+/** The server's entries, as plain data; a missing array reads as none. file: only that screen's (a request on one screen takes all). */
+const droppedIn = (out, file = null) => (Array.isArray(out?.dropped) ? out.dropped : []).filter((d) => d && typeof d.why === "string" && (file === null || d.file === file)).slice(0, 40)
+  .map((d) => ({ file: typeof d.file === "string" ? d.file : "", layer: typeof d.layer === "string" ? d.layer : "", why: d.why }));
+/** The lines of a list of entries: { file, layer (its id, when the line is led by it), rest }, the same layer-less lines once, with
+ *  “ ({k})”. part: what the answer was for, "layer" (the selected layer) or "screen". vet's refusals keep their own words (none here). */
+function droppedLines(dropped, part) {
+  const out = [], whole = part === "layer" ? "change" : "new screen";
+  for (const d of dropped) {
+    const rest = d.why === "code-taken" ? (d.layer ? `part of the model’s change was taken out. ${CODE_RUNS} The rest was kept.` : `Part of the model’s ${whole} was taken out. ${CODE_RUNS} The rest was kept.`)
+      : d.why === "code-left" ? (d.layer ? `the model’s change wasn’t kept. ${CODE_RUNS}` : `The model’s ${whole} wasn’t kept. ${CODE_RUNS}`)
+      : d.why === "empty" ? "An empty change from the model wasn’t kept." : d.why === "no-layer" ? "A change from the model wasn’t kept. The layer it named isn’t on this screen."
+      : d.why === "twice" ? "The model answered for this screen twice. Only its first answer was kept." : d.why === "not-sent" ? "An answer for a screen that wasn’t sent wasn’t kept. Claudesign sent the model only these screens." : "";
+    if (!rest) continue;
+    const layer = ["code-taken", "code-left"].includes(d.why) ? d.layer : "", same = !layer && out.find((o) => !o.layer && o.base === rest);
+    if (same) same.k++; else out.push({ file: d.file, layer, base: rest, k: 1 });
+  }
+  return out.map(({ base, k, ...o }) => ({ ...o, rest: k > 1 ? `${base} (${k})` : base }));
+}
+const GONE_LAYER = "A layer no longer on this screen";
+/** A line's layer as the layers list names it now, or the gone lead; "" for a line with no layer. */
+const droppedLead = (o) => { if (!o.layer) return ""; const screen = state.screens.find((s) => s.file === o.file), el = screen && layerById(screen, o.layer); return el ? layerNameOf(screen, el) : GONE_LAYER; };
+const droppedText = (o) => { const lead = droppedLead(o); return lead ? `${lead}: ${o.rest}` : capital(o.rest); };
+/** A line drawn: with a layer, step 1's row (hover outlines it, a press selects it; gone, its gone state), as §13.1 has it; else a note. */
+function droppedNodes(dropped, part, noteClass) {
+  const out = [];
+  for (const [i, o] of droppedLines(dropped, part).entries()) {
+    if (!o.layer) { out.push(h("p", { class: noteClass }, capital(o.rest))); continue; }
+    const lead = droppedLead(o), li = findingRow({ key: `dropped-${i}`, words: [lead === GONE_LAYER ? "" : lead, o.rest], goneLead: GONE_LAYER, src: { f: { file: o.file, layer: o.layer, named: true } } });
+    li.classList.add("dropped");
+    if (out.at(-1)?.localName === "ul") out.at(-1).append(li); else out.push(h("ul", { class: "findings dropped" }, li));
+  }
+  return out;
+}
+/** Nothing of a request's answer kept, all of it for its code: the answer's own text (§3 E; Canvas's review: the new screen, the plural). */
+const nothingKept = (dropped, part) => (part === "screen" && dropped.every((d) => !d.layer) ? `The model’s new screen wasn’t kept. ${CODE_RUNS}`
+  : dropped.length > 1 ? "The model’s changes weren’t kept. They would have run code in the screen." : `The model’s change wasn’t kept. ${CODE_RUNS}`);
+const allCode = (dropped) => dropped.length > 0 && dropped.every((d) => d.why === "code-left");
+/** A build row's lines (§4.5), from its why: F (a built screen with code taken out) and G (a screen left out for its code), C's and
+ *  the new screen's lines. Every reader of a failed row's reason reads G when the row says code-left; its own note is "" then. */
+const builtWords = (why) => droppedLines([{ file: "", layer: "", why }], "screen")[0]?.rest || "";
+const rowReason = (row) => (row.why === "code-left" ? builtWords("code-left") : row.note || "");
+/** A row that wasn't built, as its note says it: stopped before it, another file opened before it was built again, or why it failed. */
+const notBuilt = (row) => (row.status === "skipped" ? `not built: ${row.note || "the build was stopped before this screen"}` : `not built${rowReason(row) ? `: ${rowReason(row)}` : ""}`);
+const takenFiles = (rows) => rows.filter((x) => x.status === "built" && x.why === "code-taken").map((x) => x.file).slice(0, 40);
+/** A message's notes with what its answer lost to code, in words, for what keeps the chat as text (the save, the model's talk):
+ *  a screen's lines in its row's note, the rest first, before any other note. */
+function notesOf(m) {
+  if (!m.dropped?.length) return m.notes || [];
+  const rest = [...m.dropped], words = (list, part) => droppedLines(list, part).map(droppedText);
+  const notes = (m.notes || []).map((n) => {
+    const file = noteOf(n)?.[0], mine = file ? rest.filter((d) => d.file === `${file}.html`) : [];
+    if (!mine.length) return n;
+    for (const d of mine) rest.splice(rest.indexOf(d), 1);
+    return /:\s*$/.test(n) ? `${n.trimEnd()} ${words(mine, "screen").join("\n")}` : `${stopped(n)}\n${words(mine, "screen").join("\n")}`;
+  });
+  return [...words(rest, m.part || "screen"), ...notes];
 }
 /** What a request used, in a few words: the model, the time, the price, and how much was read (how much of it reused) and written. */
 /** A model's answer for one screen or layer, applied as one step to undo: the layers it changed, or the whole element.
  *  Says what became of it; a note whenever nothing was applied (owner, 2026-12-03: a step never fails without a reason).
- *  left: what the server already left out of this answer. */
+ *  dropped: what the server took out of this answer or didn't keep ({ file, layer, why }); part: "layer" or "screen". Returns
+ *  dropped with vet's refusals added, own: the note without the dropped lines, and note: with them, in words (for a caller that
+ *  keeps the result as text). */
 const NO_CHANGE = "the model made no change to it";
-function applied(screen, el, out, label, left0 = []) {
+function applied(screen, el, out, label, { dropped = droppedIn(out), part = "screen" } = {}) {
+  const said = (r, more = []) => { const all = [...dropped, ...more.map((d) => ({ file: screen.file, ...d }))];
+    const lines = droppedLines(all, part).map(droppedText);
+    return { ...r, own: r.note, dropped: all, note: [r.note && lines.length ? stopped(r.note) : r.note, ...lines].filter(Boolean).join("\n") }; };
   if (out.changes?.length) {
-    const did = applyChanges(screen, out.changes, label), left = [...left0, ...did.left];
-    if (did.n) return { changed: true, note: left.length ? `${left.length} of its changes left out: ${left[0]}` : "" };
-    const why = did.left[0] || left0[0];
-    return { changed: false, note: !why ? NO_CHANGE : did.left[0] && !/^it named a layer/.test(why) ? `the answer was not applied: ${why}` : why };
+    const did = applyChanges(screen, out.changes, label);
+    if (did.n) return said({ changed: true, note: did.left.length ? `${did.left.length} of its changes left out: ${did.left[0]}` : "" }, did.dropped);
+    const why = did.left[0];
+    return said({ changed: false, note: !why ? NO_CHANGE : !/^it named a layer/.test(why) ? `the answer was not applied: ${why}` : why }, did.dropped);
   }
+  if (!out.html?.trim() && allCode(dropped)) return { changed: false, own: "the model’s change would have run code in the screen", note: "the model’s change would have run code in the screen", dropped }; // §4.3: the reason says it all
   let next;
-  try { next = vet(screen, out.html); } catch (e) { return { changed: false, note: `the answer was not applied: ${e.message}` }; }
-  return replace(screen, el, next, label, next, undefined, "model") ? { changed: true, note: "" } : { changed: false, note: NO_CHANGE };
+  try { next = vet(screen, out.html); } catch (e) { return said({ changed: false, note: `the answer was not applied: ${e.message}` }); }
+  return said(replace(screen, el, next, label, next, undefined, "model") ? { changed: true, note: "" } : { changed: false, note: NO_CHANGE });
 }
 /** One layer changed by a prompt, as one of several. Says what became of it; never throws for a refusal. */
 async function changeLayer(screen, el, instruction, files, run) {
@@ -2957,7 +3043,7 @@ async function changeLayer(screen, el, instruction, files, run) {
   const out = await res.json(), cost = out.costUsd || 0;
   if (out.action === "ask") return { changed: false, cost, note: "", asked: out.summary };
   if (!screen.doc.contains(el)) return { changed: false, cost, note: "it was changed meanwhile, so it was left as it is" };
-  return { ...applied(screen, el, out, `Prompt: ${instruction.slice(0, 40)}`), cost };
+  return { ...applied(screen, el, out, `Prompt: ${instruction.slice(0, 40)}`, { part: "layer" }), cost };
 }
 /** A prompt on several selected screens or layers, where it can be seen, and it can be stopped. Screens go together, in one
  *  call (changeGroup; up to 8 a call); layers, as before, one call each. */
@@ -2977,14 +3063,17 @@ async function sendToMany(typed, scope) {
   let cost = 0, done = 0, asked = "";
   const notes = [];
   const finish = (fields) => { settleSteps(reply.steps, run.stop ? "it was stopped before this" : asked ? "the model asked a question first" : ""); Object.assign(reply, { pending: false, stop: null }, fields); ask.busy = false; renderChat(); renderPrompt(); };
-  // What became of one: its step, and a note under the answer (a "not changed" one always says why).
+  // What became of one: its step, and a note under the answer (a "not changed" one always says why). What its answer lost to
+  // code is kept as data, on its step and, for a screen, on the answer, which words it in the screen's row when drawn (#39).
   const result = (i, r) => {
-    const step = reply.steps[i], what = whatOf(list[i]);
+    const step = reply.steps[i], what = whatOf(list[i]), lost = !list[i].el && r.dropped?.length && r.note !== r.own ? r.dropped : null, note = lost ? r.own : r.note; // its lines, when it has any
     step.status = r.changed ? "done" : r.asked ? "waiting" : "failed";
-    if (!r.changed && !r.asked) step.reason = r.note || NO_CHANGE;
+    if (r.dropped?.length) step.dropped = r.dropped;
+    if (lost) (reply.dropped ||= []).push(...lost);
+    if (!r.changed && !r.asked) step.reason = note || NO_CHANGE;
     if (r.changed) done++;
-    if (r.changed && r.note) notes.push(`${what}: ${r.note}`);
-    if (!r.changed && !r.asked) notes.push(`${what}: not changed: ${r.note || NO_CHANGE}`);
+    if (r.changed && (note || lost)) notes.push(`${what}: ${note}`); // with only lost lines, the row is drawn and they are its body
+    if (!r.changed && !r.asked) notes.push(`${what}: not changed: ${note || NO_CHANGE}`);
     if (r.asked) notes.push(`${what}: the model asked: ${r.asked}`);
   };
   try {
@@ -3016,6 +3105,7 @@ async function sendToMany(typed, scope) {
         renderChat();
       }
     }
+    if (reply.dropped) reply.dropped = reply.dropped.slice(0, 40);
     finish({ text: asked || `${run.stop ? "Stopped. " : ""}Changed ${done} of ${list.length}.`, notes: notes.slice(0, 40), meta: `$${cost.toFixed(2)}`, cost });
   } catch (e) {
     finish(e.name === "AbortError" ? { text: "Stopped. Nothing more was changed." } : { text: `It could not be finished: ${e.message}`, error: true });
@@ -3081,17 +3171,20 @@ async function changeGroup(group, { kind, request, reply = "", files, run }) {
     ...(kind === "file" && reply ? { reply: reply.slice(0, 4000) } : {}), ...(run.talk?.length ? { conversation: run.talk.slice(-8) } : {}),
     ...componentsFor(group.map((it) => it.screen)), ...(files.length ? { attachments: files } : {}) }, run.ctl.signal, run.progress);
   if (!res.ok) { const why = await refusal(res); return { cost: 0, rows: group.map(() => ({ changed: false, note: why })), left: [] }; }
-  const out = await res.json(), cost = out.costUsd || 0, left = [...(out.left || [])];
+  const out = await res.json(), cost = out.costUsd || 0;
   if (out.action === "ask") return { cost, asked: out.summary || "", rows: [], left: [] };
+  if (out.left?.length) logToBaker("prompt left", out.left.join("\n").slice(0, 4000)); // the log's, never shown (#39, §1)
   const rows = group.map((it) => {
-    const name = it.screen.file.replace(/\.html$/, ""), mine = []; // what the server left out of this screen's answer
-    for (let i = left.length - 1; i >= 0; i--) if (left[i].startsWith(`${name}: `)) mine.unshift(left.splice(i, 1)[0].slice(name.length + 2));
+    const mine = droppedIn(out, it.screen.file); // what the server took out of this screen's answer, or didn't keep
     const a = (out.screens || []).find((x) => x.file === it.screen.file);
     if (!state.screens.includes(it.screen) || !it.screen.doc.contains(it.el)) return { changed: false, note: "it was changed meanwhile, so it was left as it is" };
+    // A screen's `why` is the page's words, whatever its note says (§4.4, Fix all's §13.2 cases 4 and 5), its lines under case 5.
+    if (a?.why === "none-kept") { const own = "baker couldn’t keep any of the model’s changes to it"; return { changed: false, own, dropped: mine, note: [`${own}.`, ...droppedLines(mine, "screen").map(droppedText)].join("\n") }; }
+    if (a?.why === "too-large") return { changed: false, note: "the model’s answer for it was larger than Claudesign takes for one screen" };
     if (!a || a.status !== "changed") return { changed: false, note: lowered(a?.note) || NO_CHANGE };
-    return applied(it.screen, it.el, a, `Prompt: ${(it.instruction || request).slice(0, 40)}`, mine);
+    return applied(it.screen, it.el, a, `Prompt: ${(it.instruction || request).slice(0, 40)}`, { dropped: mine });
   });
-  return { cost, rows, left };
+  return { cost, rows, left: droppedLines(droppedIn(out, ""), "screen").map(droppedText) }; // about no screen sent: once, at the answer's level
 }
 /** What a screen is, in a few lines, for a model that is deciding what to do to the file: its state, its components, its words. */
 function outlineOf(screen) {
@@ -3201,6 +3294,7 @@ async function sendToFile(typed) {
   renderPrompt();
   let cost = 0, question = null; // the model's question, and the screen it is about when there is one
   const made = []; // the screens the plan added or filled and the build made: a build answer's (C2 step 6, §1)
+  let builtRows = []; // the build's rows, for the screens it made with code taken out (§4.5)
   // The screens it changes: its chat waits for them to be written (ab777cf). openFlow(flow, true) starts a new history, so
   // they are gathered segment by segment: each reading again adds up the steps before it, then counts from the new history.
   // With them, a screen it added that reading it again changed (an instance filled), which no server wrote.
@@ -3261,7 +3355,7 @@ async function sendToFile(typed) {
           // adds' and fills' steps, the line says where it is, and the canvas shows it as the new-file build's does.
           const report = (ref, p) => {
             builds.set(ref, { ...p, msg: null });
-            for (const a of [...fills, ...adds]) { const row = p.rows.find((x) => x.file === a.file), s = stepOf.get(a); if (!row || !s) continue; s.status = row.status === "built" ? "done" : row.status === "building" ? "active" : row.status === "failed" ? "failed" : "waiting"; if (row.status === "failed" && row.note) s.reason = row.note; else delete s.reason; }
+            for (const a of [...fills, ...adds]) { const row = p.rows.find((x) => x.file === a.file), s = stepOf.get(a); if (!row || !s) continue; s.status = row.status === "built" ? "done" : row.status === "building" ? "active" : row.status === "failed" ? "failed" : "waiting"; const why = row.status === "failed" ? rowReason(row) : row.status === "skipped" ? row.note : ""; if (why) s.reason = why; else delete s.reason; } // G from why (§4.5); the switch's words on a step not built again
             const now = p.rows.find((x) => x.status === "building"), n = p.rows.filter((x) => x.status === "built").length;
             if (!p.done) saying(now ? `Building ${n + 1} of ${p.rows.length}: ${named(now.file)}${p.stopping ? ". Stopping after this one" : ""}` : `Building ${p.rows.length} ${p.rows.length === 1 ? "screen" : "screens"}: watch the canvas.`);
             if (state.view === "editor" && state.flow === ref) { renderChat(); showGhosts(); }
@@ -3269,8 +3363,9 @@ async function sendToFile(typed) {
           const built = await newFlow.build(flow, together, files, run.build, together.length === 1 ? nameOf(together[0].file).label : "", gate, report);
           cost += built.spent || 0;
           gather(); // the build reads the file again as each screen is written (onBuilt): count from its history
-          for (const row of built.rows) { if (row.status === "built") { done++; made.push(row.file); } else notes.push(`${named(row.file)}: not built${row.note ? `: ${row.note}` : ""}`); }
-          for (const a of [...fills, ...adds]) { const row = built.rows.find((x) => x.file === a.file); mark(a, row?.status === "built" ? "done" : row?.status === "skipped" || !row ? "waiting" : "failed", row && !["built", "skipped"].includes(row.status) ? `not built${row.note ? `: ${row.note}` : ""}` : ""); }
+          builtRows = built.rows;
+          for (const row of built.rows) { if (row.status === "built") { done++; made.push(row.file); } else notes.push(`${named(row.file)}: ${notBuilt(row)}`); }
+          for (const a of [...fills, ...adds]) { const row = built.rows.find((x) => x.file === a.file); mark(a, row?.status === "built" ? "done" : row?.status === "skipped" || !row ? "waiting" : "failed", !row || row.status === "built" ? "" : row.status === "skipped" ? row.note : rowReason(row)); } // a step stopped before keeps settleSteps' words
           if (state.flow === flow && !unsaved().length) await reopen();
         }
       }
@@ -3349,7 +3444,7 @@ async function sendToFile(typed) {
     }
     ask.file = !!question;
     // The reply is the model's, in the designer's language; what Baker says about the run (how far it got) is in the note under it.
-    finish({ text: `${out.reply}${question ? `\n\n${question.text}` : ""}`, notes: notes.slice(0, 40), cost, ...(made.length && { kind: "build", built: made }),
+    finish({ text: `${out.reply}${question ? `\n\n${question.text}` : ""}`, notes: notes.slice(0, 40), cost, ...(made.length && { kind: "build", built: made, ...(takenFiles(builtRows).length && { taken: takenFiles(builtRows) }) }),
       meta: [run.stop && "Stopped", `Done: ${done} of ${steps.length} ${steps.length === 1 ? "step" : "steps"}`, question && `asks before going on${question.file ? ` with ${question.file}` : ""}`, out.model, money()].filter(Boolean).join(" · ") });
   } catch (e) {
     finish(e.name === "AbortError" ? { text: "Stopped. Nothing more was changed." } : { text: `It could not be finished: ${e.message}`, error: true });
@@ -3632,8 +3727,9 @@ function paintRow(li, print) {
   const d = rowData.get(li), go = li.firstElementChild, t = findingTarget(d.src);
   const gone = t.gone || "", fixed = !gone && (!!d.fixed || fixApplied(d)), stale = !gone && !fixed && !!d.review && (!d.review.of || print(t.screen) !== d.review.of);
   const current = !gone && !d.own && isSelection(t);
-  // Led by the layer's name (W1); a whole-screen finding, or one whose layer is gone, has no lead and starts with a capital.
-  const layer = gone ? "" : d.review ? layerNameOf(t.screen, t.el) : d.words[0], rest = d.review ? d.review.fix : d.words[1];
+  // Led by the layer's name (W1); a whole-screen finding, or one whose layer is gone, has no lead and starts with a capital, unless
+  // the row has a lead for that (goneLead: a line of what a model's answer lost to code, §13.1).
+  const layer = gone ? d.goneLead || "" : d.review ? layerNameOf(t.screen, t.el) : d.words[0], rest = d.review ? d.review.fix : d.words[1];
   const what = layer ? `: ${rest}` : capital(rest), words = layer + what;
   go.replaceChildren(fixed ? h("span", { class: "mark", "aria-hidden": "true" }, icon("check", { size: 12 }))
     : d.review ? h("span", { class: `mark disc sev-${d.review.severity}`, "aria-hidden": "true" }, String(d.review.n))

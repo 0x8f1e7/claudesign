@@ -31,7 +31,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
-import { account as chatgptAccount, hosts as chatgptHosts, runChatGPT, strict } from "./chatgpt.mjs";
+import { account as chatgptAccount, hosts as chatgptHosts, runChatGPT, strict, usedBefore as chatgptUsedBefore } from "./chatgpt.mjs";
 import { KIND_LABEL, sayFor, wordsFor } from "./renderer/src/model-words.mjs"; // the words, shared with the page (MS-3 §4)
 
 const KINDS = ["claude-cli", "codex-cli", "chatgpt", "anthropic", "openai"];
@@ -72,6 +72,7 @@ export function realProgram(bin, name) {
   if (typeof bin !== "string" || !path.isAbsolute(bin)) return true; // the plain name is always the real one
   let real;
   try { real = fsSync.realpathSync(bin); } catch { return false; }
+  if (insideOf(codexHomes())(real)) return true; // in Codex's own folder: never opened here, and judged real (never started while models are off)
   try {
     const fd = fsSync.openSync(real, "r"), head = Buffer.alloc(2);
     try { fsSync.readSync(fd, head, 0, 2, 0); } finally { fsSync.closeSync(fd); }
@@ -274,6 +275,8 @@ const S = {
   version: Date.now(), sig: "", checkedAt: null,
   claude: null,   // { at, bin, installed, signedIn (null: the check failed), authMethod, apiProvider, email, organization, plan, canPublish, why }
   codex: null,    // { at, bin, installed, signedIn, method: "chatgpt" | "key" | null, plugin, failed }
+  found: null,    // { at, bin, found, ran, failed, off, usedBefore }: Codex as "Connect your AI" finds it (findCodex), never by its sign-in
+  asking: { claude: null, codex: null }, // the programs' own check in flight (checkPrograms), one per program
   chatgpt: null,  // { at, signedIn, email, why }: Baker's own ChatGPT sign-in, read where it keeps it
   keys: new Map(), // provider id → { at, has }: a key looked up the slow way (the keychain, Anthropic's command line)
   network: { status: "unknown", reason: null, checkedAt: null, from: null },
@@ -309,20 +312,29 @@ function ask(name, bin, args, ms) {
 }
 const claudeAuthBin = () => process.env.BAKER_CLAUDE_AUTH || process.env.BAKER_CLAUDE || "claude";
 /** Claude Code: who is signed in, by its own `auth status` (spec §2). The whole answer stays here, in memory: whose
- *  account it is goes only to /api/claude, never to the state. 20 s at most; past that the check failed (not "signed out"). */
-async function checkClaude() {
+ *  account it is goes only to /api/claude, never to the state. `ms` at most (20 s for the state's own check; "Connect your
+ *  AI" gives less, CONNECT_CLAUDE_MS); past that the check failed (not "signed out"). `offline`: what it said on failing reads
+ *  as no network; `expiresAt`: when its sign-in ends (ms), if it said. */
+async function checkClaude(ms = 20000) {
   const bin = claudeAuthBin();
   if (programOff(bin, "claude")) return { at: Date.now(), bin, off: true, installed: null, signedIn: null }; // MS-7: not asked, and never read as not installed
-  const r = await ask("claude", bin, ["auth", "status", "--json"], 20000), at = Date.now();
+  const r = await ask("claude", bin, ["auth", "status", "--json"], ms), at = Date.now();
   if (r.off) return { at, bin, off: true, installed: null, signedIn: null };
   if (r.missing) return { at, bin, installed: false, signedIn: false };
   if (r.timedOut || r.failed) return { at, bin, installed: true, signedIn: null, why: "Claude Code took too long to say who is signed in." };
   let a = null;
   try { a = JSON.parse(r.out); } catch {}
-  if (!a || typeof a !== "object") return { at, bin, installed: true, signedIn: null, why: word(r.err.split("\n")[0], 200) || "Claude Code did not say who is signed in" };
+  if (!a || typeof a !== "object") return { at, bin, installed: true, signedIn: null, offline: CLAUDE_OFFLINE.test(`${r.out}\n${r.err}`), why: word(r.err.split("\n")[0], 200) || "Claude Code did not say who is signed in" };
   const signedIn = a.loggedIn === true;
   return { at, bin, installed: true, signedIn, authMethod: word(a.authMethod, 40), apiProvider: word(a.apiProvider, 40), email: word(a.email, 200), organization: word(a.orgName, 120), plan: word(a.subscriptionType, 40),
+    expiresAt: whenOf(a.loginExpiresAt),
     canPublish: signedIn && a.authMethod === "claude.ai" }; // only an account signed in to claude.ai can publish an artifact; a key cannot
+}
+/** A time as a program states it, in ms: an ISO date, or a number of ms (seconds when it is too small to be ms). null otherwise. */
+function whenOf(v) {
+  if (typeof v === "number" && Number.isFinite(v) && v > 0) return v < 1e12 ? v * 1000 : v;
+  if (typeof v === "string" && v.trim()) { const t = /^\d+$/.test(v.trim()) ? whenOf(Number(v.trim())) : Date.parse(v); return Number.isFinite(t) && t > 0 ? t : null; }
+  return null;
 }
 /** Codex: `codex login status`, by its exit code and its words (signed in with ChatGPT or with a key); and whether OpenAI's
  *  Sites plugin is in its plugin folder (its manifest only). Never its sign-in file. */
@@ -342,6 +354,102 @@ async function hasSitesPlugin() {
     try { const m = JSON.parse(await fs.readFile(path.join(cache, market, "sites", version, ".codex-plugin", "plugin.json"), "utf8")); if (m?.name === "sites" && m.author?.name === "OpenAI") return true; } catch {}
   }
   return false;
+}
+// ── "Connect your AI": the programs on this computer, and nothing else (shell-connect-agent-spec.md §7; Model, 2026-12-15) ──
+// Asked by GET /api/model/state?programs=…: Claude Code by its own `auth status --json` (no token read), Codex by where it is
+// (on PATH, or an app bundle) and its `--version`. Never a key, the keychain, `ant`, `codex login status`, the Sites plugin, a
+// connection check, the state's whole check (checkAll) or a model call, and nothing in Codex's own folder (~/.codex,
+// CODEX_HOME) is read or run: none of these can raise a macOS prompt. Codex's sign-in can't be learned within that, so it is
+// never claimed: only Baker's own record of a past ChatGPT sign-in (usedBefore), read without the keychain.
+// Bounds: `claude auth status --json` answered in 0.67 s on the owner's Mac (Model, 2026-12-15, one run); 6 s is about nine
+// times that, so a slow start (a first run, a busy Mac) still answers, and a hung or offline one ends as "couldn't check"
+// well before the state's own 20 s, which stays as it is. `codex --version` is not measured: 3 s for a local question.
+const CONNECT_CLAUDE_MS = 6000, CONNECT_CODEX_MS = 3000, CONNECT_JOIN_MS = 8000;
+export const PROGRAM_IDS = ["claude-code", "codex"];
+const CODEX_APPS = () => ["/Applications/Codex.app", path.join(os.homedir(), "Applications", "Codex.app")];
+/** Codex's own folders: never read, listed or run from on the connect route. */
+const codexHomes = () => [...new Set([process.env.CODEX_HOME, path.join(os.homedir(), ".codex")].filter((d) => typeof d === "string" && path.isAbsolute(d)).map((d) => path.resolve(d)))];
+const insideOf = (homes) => (p) => homes.some((h) => p === h || p.startsWith(h + path.sep));
+/** Where `bin` is, by metadata only and never inside Codex's own folders (`homes`): { where, real } for a program (`real`: the
+ *  file its links end at, null when they lead into those folders, so it is not run), { app } for an app bundle, or null. An
+ *  absolute `bin` is the only place looked at; a plain name is looked for in `dirs` (PATH), then in `apps`. */
+export function locateCodex({ bin, dirs, apps, homes }) {
+  const inside = insideOf(homes);
+  const resolve = (p) => {
+    let cur = path.resolve(p);
+    for (let i = 0; i < 20; i++) {
+      if (inside(cur)) return cur === path.resolve(p) ? null : { where: path.resolve(p), real: null }; // a place in Codex's folder never counts; a link into it is found, not run
+      let st; try { st = fsSync.lstatSync(cur); } catch { return null; }
+      if (!st.isSymbolicLink()) return st.isFile() ? { where: path.resolve(p), real: cur } : null;
+      cur = path.resolve(path.dirname(cur), fsSync.readlinkSync(cur));
+    }
+    return null;
+  };
+  if (path.isAbsolute(bin)) return resolve(bin);
+  if (!/^[A-Za-z0-9._-]+$/.test(bin)) return null;
+  for (const dir of dirs) { if (!path.isAbsolute(dir) || inside(path.resolve(dir))) continue; const spot = resolve(path.join(dir, bin)); if (spot) return spot; }
+  const app = apps.find((a) => { const r = path.resolve(a); if (inside(r)) return false; try { return fsSync.statSync(r).isDirectory(); } catch { return false; } });
+  return app ? { app } : null;
+}
+/** Codex for the connect route: { at, bin, found, ran, failed, usedBefore } | { at, bin, off } (MS-7). An app bundle is not
+ *  run (a window could open), nor a link into Codex's folder; a program on PATH answers `--version`, or the check failed. */
+async function findCodex(file) {
+  const bin = codexBin(), at = Date.now();
+  if (programOff(bin, "codex")) return { at, bin, off: true }; // MS-7: the plain name while models are off; nothing is looked up
+  const spot = locateCodex({ bin, dirs: String(process.env.PATH || "").split(":"), apps: path.isAbsolute(bin) ? [] : CODEX_APPS(), homes: codexHomes() });
+  const usedBefore = await chatgptUsedBefore(file).catch(() => null);
+  if (!spot) return { at, bin, found: false, usedBefore };
+  if (spot.app || !spot.real) return { at, bin, found: true, ran: false, usedBefore };
+  const r = await ask("codex", spot.real, ["--version"], CONNECT_CODEX_MS);
+  if (r.off) return { at: Date.now(), bin, off: true };
+  if (r.missing) return { at: Date.now(), bin, found: false, usedBefore };
+  return { at: Date.now(), bin, found: true, ran: true, failed: !!(r.timedOut || r.failed || r.code !== 0), usedBefore };
+}
+/** Start the asked programs' own check (`which`: PROGRAM_IDS, one or both), or join the one in flight: never awaited here.
+ *  Claude Code's answer is the state's (S.claude, shared with Settings); Codex's is kept apart (S.found), so Settings' own
+ *  check (`codex login status`, the Sites plugin) and the ChatGPT Site's gate are unchanged. */
+export function checkPrograms(file, which) {
+  if (which.includes("claude-code") && !S.asking.claude) {
+    S.asking.claude = Promise.all([checkClaude(CONNECT_CLAUDE_MS).then((v) => { S.claude = v; }), S.old ? checkOld() : null]).catch(() => {}).finally(() => { S.asking.claude = null; changed(); });
+  }
+  if (which.includes("codex") && !S.asking.codex) {
+    S.asking.codex = findCodex(file).then((v) => { S.found = v; }).catch(() => {}).finally(() => { S.asking.codex = null; changed(); });
+  }
+  changed();
+}
+/** Wait (CONNECT_JOIN_MS at most) until one of the asked programs' checks in flight ends; starts nothing. */
+async function joinPrograms(which) {
+  const flying = [which.includes("claude-code") && S.asking.claude, which.includes("codex") && S.asking.codex].filter(Boolean);
+  if (!flying.length) return;
+  let timer;
+  await Promise.race([...flying, new Promise((r) => { timer = setTimeout(r, CONNECT_JOIN_MS); })]);
+  clearTimeout(timer);
+}
+/** No network, as this computer knows it without sending anything: learned offline, or no outside address. */
+const netDown = () => S.network.status === "offline" || S.iface === "maybe-offline";
+/** Claude Code as the connect row reads it: the state's own status, with an ended sign-in (signed-out, claude-expired), a
+ *  key login (ready, claude-key-account) and a failed check with no network (unknown, offline) told apart. */
+function claudeConnect() {
+  const own = claudeProgram(), c = S.claude;
+  if (own.reason === "check-failed" && (c?.offline || netDown())) return { ...own, reason: "offline" };
+  // Expired only when Claude Code says it is signed out and its sign-in ended in the past: it refreshes its own sign-in, so a
+  // past date while it says signed in may still work, and reads ready (coordinating lead, 2026-12-15).
+  if (own.reason === "claude-signed-out" && c?.expiresAt && c.expiresAt <= Date.now()) return { ...own, reason: "claude-expired" };
+  if (own.status === "ready" && c.authMethod !== "claude.ai") return { ...own, reason: "claude-key-account" };
+  return own;
+}
+/** Codex as the connect row reads it: found (found, codex-found), not found, couldn't check, models off, from the newer of
+ *  the connect route's finding and Settings' own check (whether its program started). Never ready or signed out. */
+function codexConnect() {
+  if (programOff(codexBin(), "codex")) return { status: "not-set-up", reason: "models-off", checkedAt: null };
+  const f = S.found?.bin === codexBin() ? S.found : null, c = S.codex?.bin === codexBin() ? S.codex : null;
+  const use = f && (!c || f.at >= c.at) ? f : c ? { at: c.at, off: c.off, found: c.installed } : null;
+  if (!use) return { status: "unknown", reason: "checking", checkedAt: null };
+  const at = iso(use.at);
+  if (use.off) return { status: "not-set-up", reason: "models-off", checkedAt: at };
+  if (!use.found) return { status: "not-installed", reason: "codex-not-installed", checkedAt: at };
+  if (use.failed) return { status: "unknown", reason: netDown() ? "offline" : "check-failed", checkedAt: at };
+  return { status: "found", reason: "codex-found", checkedAt: at };
 }
 /** A key put in the environment is seen at once; the keychain and Anthropic's command line are asked in the check. */
 const envKey = (p) => !!((p.keyEnv && process.env[p.keyEnv]) || (p.key === "owner" && !p.keyEnv && process.env[keyVar(p.id)]) || (p.type === "anthropic" && !p.keyEnv && process.env.ANTHROPIC_API_KEY));
@@ -567,23 +675,30 @@ export const ready = (p) => !["not-installed", "signed-out", "not-set-up"].inclu
 function programs() {
   const claude = claudeProgram(), codex = codexProgram(), anthropic = hostOf({ type: "claude-cli" }) ?? "api.anthropic.com";
   const derived = (own, extra) => (own.status !== "ready" ? { status: own.status, reason: own.reason } : extra() || { status: "ready", reason: null });
+  // Each program's own status is the connect row's (claudeConnect, codexConnect), with `asking` while its own check runs;
+  // `artifacts` and `sites` are Settings' and the gates' as they were. No email, organization or plan.
+  const used = S.found?.bin === codexBin() && typeof S.found.usedBefore === "boolean" ? { usedBefore: S.found.usedBefore } : {};
   return {
-    "claude-code": { ...claude, artifacts: derived(claude, () => (S.claude.authMethod !== "claude.ai" ? { status: "signed-out", reason: "claude-key-account" } : offlineFor(anthropic) ? { status: "offline", reason: offlineFor(anthropic) } : null)) },
-    codex: { ...codex, sites: derived(codex, () => (S.codex.method === "key" ? { status: "signed-out", reason: "codex-key-account" } : !S.codex.plugin ? { status: "not-set-up", reason: "codex-no-plugin" } : offlineFor("chatgpt.com") ? { status: "offline", reason: offlineFor("chatgpt.com") } : null)) },
+    "claude-code": { ...claudeConnect(), asking: !!S.asking.claude, artifacts: derived(claude, () => (S.claude.authMethod !== "claude.ai" ? { status: "signed-out", reason: "claude-key-account" } : offlineFor(anthropic) ? { status: "offline", reason: offlineFor(anthropic) } : null)) },
+    codex: { ...codexConnect(), asking: !!S.asking.codex, ...used, sites: derived(codex, () => (S.codex.method === "key" ? { status: "signed-out", reason: "codex-key-account" } : !S.codex.plugin ? { status: "not-set-up", reason: "codex-no-plugin" } : offlineFor("chatgpt.com") ? { status: "offline", reason: offlineFor("chatgpt.com") } : null)) },
+    ...(process.platform === "darwin" ? {} : { terminal: false }), // off macOS no Terminal opens to install, sign in or update (spec §2)
   };
 }
 /** The version moves when anything a page draws from changes (not when a time alone does): compare with !==. */
 function changed() {
-  const sig = JSON.stringify([claudeProgram(), codexProgram(), S.chatgpt?.signedIn ?? null, [...S.keys].map(([id, k]) => [id, k.has]), S.network.status, S.network.reason, [...S.hosts], S.busy, !!S.running,
+  const sig = JSON.stringify([claudeProgram(), codexProgram(), claudeConnect(), codexConnect(), !!S.asking.claude, !!S.asking.codex, S.found?.usedBefore ?? null, S.chatgpt?.signedIn ?? null, [...S.keys].map(([id, k]) => [id, k.has]), S.network.status, S.network.reason, [...S.hosts], S.busy, !!S.running,
     [...S.limits].map(([id, l]) => [id, l.reason, l.until]), [...S.refusedKeys.keys()], !!S.old, [...S.answered]].map((x) => (x && typeof x === "object" && "checkedAt" in x ? { ...x, checkedAt: 0 } : x)));
   if (sig !== S.sig) { S.sig = sig; S.version = Math.max(S.version + 1, Date.now()); }
 }
 /** GET /api/model/state (spec §1): answered from memory; a stale part is asked again in the background. `programs` only for
- *  a Baker on one's own computer. No email, organization or plan, ever. */
-export async function modelState(file, { local }) {
+ *  a Baker on one's own computer. No email, organization or plan, ever. `programs: which` (one's own computer only, "Connect
+ *  your AI"): the asked programs' own check is started or joined instead, and nothing else is asked (no checkAll); with
+ *  `join`, the answer waits for one of them to end and starts nothing. The answer is the whole state either way. */
+export async function modelState(file, { local, programs: which = null, join = false }) {
   readInterfaces();
   const providers = await loadProviders(file);
-  if (!S.running && isStale(providers)) checkAll(file).catch(() => {});
+  if (which && local) { if (join) await joinPrograms(which); else checkPrograms(file, which); }
+  else if (!S.running && isStale(providers)) checkAll(file).catch(() => {});
   const entries = providers.map(entryOf);
   changed(); // a limit that has passed, or a key changed in the environment, ends as the entries are read: the version moves
   return { version: S.version, checkedAt: iso(S.checkedAt), checking: !!S.running, network: { ...S.network }, busy: S.busy, ...(local ? { programs: programs() } : {}), providers: entries };
@@ -738,6 +853,38 @@ export function claudeIdentity() {
   return { installed: c.installed, signedIn: c.signedIn, ...(c.installed ? { email: c.email, organization: c.organization, plan: c.plan, canPublish: c.canPublish } : {}) };
 }
 
+// ── MS-2: which Claude account (PLAN.md, "MS-2, scoped: which Claude account"; owner, 2026-12-15, "take all five") ──
+// Baker keeps, beside a file's canvas (artifact.json) and a design system's artifact (source.json), the account that last
+// synced, pulled, published or updated it: never its email, only a one-way fingerprint of it, so a zipped, shared or exported
+// file names nobody. The account is Claude Code's own `auth status` (checkClaude), never a token, a cookie, a ~/.claude file
+// or a private endpoint. The fingerprint is a salted SHA-256 of the email, cut to 128 bits: it tells two accounts apart and
+// cannot be read back, though someone who already has an email can test it against a fingerprint (named in the build's report).
+const ACCOUNT = /^[0-9a-f]{32}$/;
+const fingerprintOf = (email) => (typeof email === "string" && email.trim() ? crypto.createHash("sha256").update(`baker/claude-account/1\n${email.trim().toLowerCase()}`).digest("hex").slice(0, 32) : null);
+/** The fingerprint of the account a check found signed in, or null: not signed in, signed in with no email (a key), the check
+ *  failed or not made yet, models off, or a check of another program. */
+const signedInAccount = (c) => (c && !c.off && c.installed === true && c.signedIn === true && c.bin === claudeAuthBin() && !programOff(claudeAuthBin(), "claude") ? fingerprintOf(c.email) : null);
+/** A kept fingerprint, or null for anything else (no record, one from before MS-2, a hand-edited value). */
+export const accountOfRecord = (record) => { const v = typeof record === "string" ? record : record && typeof record === "object" ? record.account : null; return typeof v === "string" && ACCOUNT.test(v) ? v : null; };
+/** Whether `record` (artifact.json's or source.json's object, or its `account` alone) was last synced from another Claude
+ *  account than the one signed in now. From the state's last answer, never asked again: instant and offline (M2). False
+ *  whenever either side is unknown: no record (linked only, or synced before MS-2), signed out, no email, the check failed
+ *  or not made yet. Only a known record and a known, different account say true. */
+export function accountMismatch(record) {
+  const kept = accountOfRecord(record);
+  if (!kept) return false;
+  const now = signedInAccount(S.claude);
+  return !!now && now !== kept;
+}
+/** The account to keep after a successful sync, pull, publish or update: Claude Code's `auth status` read again now (local,
+ *  no model, at most 20 s), so a sign-in made since the last check is not missed; null when it cannot be told. The state
+ *  takes the fresh answer too. */
+export async function accountNow() {
+  const c = await checkClaude().catch(() => null);
+  if (c) { S.claude = c; changed(); }
+  return signedInAccount(c);
+}
+
 
 export const CLAUDE_MODELS = ["sonnet", "opus", "haiku"], CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 /** The Anthropic API's current models, and what each costs per million tokens (input, output, a cached read), as
@@ -794,7 +941,7 @@ export async function addProvider(file, { name, preset, model, host, key }) {
   const modelId = typeof model === "string" && /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/.test(model.trim()) ? model.trim() : (from?.type === "codex-cli" || from?.type === "chatgpt") && model === "" ? "default" : null;
   if (!from || !shown || !modelId) return { refuse: [400, "Bad request"] };
   const id = slug(shown);
-  if (!ID.test(id)) return { refuse: [400, "That name can't be used for a model"] };
+  if (!ID.test(id)) return { refuse: [400, "That name can’t be used for a model"] };
   // Start from what is offered now, so adding the first model does not lose Claude Code.
   const current = await loadProviders(file), list = (await readList(file)) || current.map((p) => ({ id: p.id, name: p.name, type: p.type, model: p.model }));
   if (current.some((p) => p.id === id)) return { refuse: [409, "A model with this name is already listed"] };
@@ -968,8 +1115,10 @@ async function runCodex(provider, { system, input, schema, cwd, seconds, onAbort
   await fs.writeFile(schemaFile, JSON.stringify(strict(schema)), "utf8");
   return new Promise((resolve, reject) => {
     // Codex is an agent: it is held to its read-only sandbox, in a folder that holds nothing but the
-    // schema, and told to answer once. The instructions and the material go in on stdin ("-").
-    const child = modelSpawn("codex", codexBin(), ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--output-schema", schemaFile,
+    // schema, and told to answer once. The instructions and the material go in on stdin ("-"). --ignore-user-config
+    // leaves out the person's own Codex settings and MCP servers (lean, as Claude's --strict-mcp-config --setting-sources "");
+    // the sign-in stays (PLAN.md, the ChatGPT Site real run, 2026-12-06).
+    const child = modelSpawn("codex", codexBin(), ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ignore-user-config", "--output-schema", schemaFile,
       ...(provider.model !== "default" ? ["--model", provider.model] : []), "-"], { cwd, stdio: ["pipe", "pipe", "pipe"] });
     const chunks = []; let size = 0;
     const timer = setTimeout(() => { child.kill(); reject(new Error("timeout")); }, seconds * 1000);

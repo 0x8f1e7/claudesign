@@ -19,7 +19,7 @@ function screenFile(profile, root, title) {
 const slug = (v) => v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[đĐ]/g, "d").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
 const folderOf = (v) => slug(v).slice(0, 60);
 
-/** deps: { h, post, refusal, vet, starterOf, loadProfile(id), profiles(), projects(), current(), refresh(), onCreated(ref), onBuilt(ref) } */
+/** deps: { h, post, refusal, vet, starterOf, loadProfile(id), profiles(), projects(), current(), refresh(), onCreated(ref), onBuilt(ref), log(kind, message), away(ref) } */
 export function initNewFlow(dialog, deps) {
   const { h, post, refusal, vet, starterOf } = deps;
   const money = (n) => `$${(n || 0).toFixed(2)}`;
@@ -104,21 +104,43 @@ export function initNewFlow(dialog, deps) {
   }
   // Said to the designer, not in CSS (W1; names spec §4): the system by its name.
   const notAScreen = (profile) => `What came back is not a screen of ${profile.name || "the design system"}, so it was not kept.`;
+  // What the server took out of a state's markup (#39; spec-code-taken-out.md §4.5, Canvas's review of 2026-12-15). Each row keeps
+  // `why`, from the server's own entry for its file, never from its `left` lines or vet's words: "code-taken", built with a line
+  // under its note; "code-left", nothing of it kept, so the row fails with the page's words (app.js, the rows' readers) and the
+  // call's cost still counts. One reason per row: the last call's.
+  const whyIn = (d) => (["code-taken", "code-left"].includes(d?.why) ? d.why : "");
+  const droppedOf = (out) => (Array.isArray(out?.dropped) ? out.dropped : []);
+  // vet is a backstop on a build: a refusal for code reads as the server's "code-left", its words to the log only. Any other refusal
+  // ("not a single element") keeps its words. A screen with nothing in it and no entry claims no code.
+  const CODE_REFUSED = /^it (contains a script|sets )/;
+  const vetted = (row, out) => {
+    if (row.why === "code-left") return null;
+    if (typeof out.html !== "string" || !out.html.trim()) throw new Error("The model sent back an empty screen.");
+    try { return vet({ doc: document.implementation.createHTMLDocument("") }, out.html); } catch (e) {
+      if (!CODE_REFUSED.test(e.message)) throw e;
+      deps.log?.("build refused for code", `${row.file}: ${e.message}`);
+      row.why = "code-left";
+      return null;
+    }
+  };
+  const AWAY = "you opened another file while it worked"; // the progress block's words for a step not reached after a switch (canvas-progress-block-ux.md §2.5)
   /** Build planned states of a file one after another, saying where it is (the canvas and the file's chat follow). Returns each state with what became of it. */
   async function buildRows(ref, r, profile, name, entries) {
-    const rows = entries.map((s) => ({ ...s, status: "waiting", note: "" }));
-    const render = (done) => (r.report || deps.onProgress)(ref, { name, rows: rows.map((x) => ({ file: x.file, status: x.status, note: x.note, ...(x.name ? { name: x.name } : {}) })), spent: r.spent, done, stopping: r.stop && !done, stop: () => { r.stop = true; render(false); } });
+    const rows = entries.map((s) => ({ ...s, status: "waiting", note: "", why: "" }));
+    const render = (done) => (r.report || deps.onProgress)(ref, { name, rows: rows.map((x) => ({ file: x.file, status: x.status, note: x.note, ...(x.why ? { why: x.why } : {}), ...(x.name ? { name: x.name } : {}) })), spent: r.spent, done, stopping: r.stop && !done, stop: () => { r.stop = true; render(false); } });
     render(false);
 
     // A model that reads the design system builds the states together, a few at a time, in one call: one hand, so the
     // screens agree. { each: true } says this model does not; then each is built on its own, below.
     const keep = async (row, out) => {
-      const root = vet({ doc: document.implementation.createHTMLDocument("") }, out.html);
+      const root = vetted(row, out);
+      if (!root) return false; // left out for its code: built again on its own, below
       if (profile.rootSelector && !root.matches(profile.rootSelector)) throw new Error(notAScreen(profile));
       const saved = await post("/api/save", { flow: ref, file: row.file, html: screenFile(profile, root, out.title || row.file) });
       if (!saved.ok) throw new Error(await refusal(saved));
       row.status = "built";
       row.note = [out.protos.length && `${out.protos.length} placeholder${out.protos.length === 1 ? "" : "s"}`, out.notes].filter(Boolean).join(" · ");
+      return true;
     };
     for (let at = 0, together = rows.length > 1; together && at < rows.length && !r.stop; at += 8) {
       const group = rows.slice(at, at + 8);
@@ -135,13 +157,14 @@ export function initNewFlow(dialog, deps) {
         }
       } catch (e) { res = { ok: false, status: 0, text: async () => e.message }; }
       // A call that did not answer, or a state it did not deliver, is not the end of that state: it is built on its own, below.
-      if (!res.ok) { const why = await refusal(res); for (const row of group) { row.status = r.stop ? "failed" : "waiting"; row.note = r.stop ? why : ""; } render(false); continue; }
+      if (!res.ok) { const why = await refusal(res); for (const row of group) { row.status = r.stop ? "failed" : "waiting"; row.note = r.stop ? why : ""; if (!r.stop) row.again = why; } render(false); continue; }
       const out = await res.json();
       if (out.each) { for (const row of group) row.status = "waiting"; break; } // one at a time, below
       r.spent += out.costUsd || 0;
       for (const row of group) {
         const got = out.screens.find((s) => s.file === row.file);
-        try { if (!got) throw new Error("The model did not send this screen."); await keep(row, got); } catch (e) { row.status = "waiting"; row.note = ""; row.again = e.message; } // once more, on its own
+        row.why = whyIn(droppedOf(out).find((d) => d?.file === row.file)); // a state left out for its code is not in screens: its entry says so
+        try { if (!got) throw new Error(row.why === "code-left" ? "" : "The model did not send this screen."); if (!(await keep(row, got))) throw new Error(""); } catch (e) { row.status = "waiting"; row.note = ""; row.again = e.message; } // once more, on its own, keeping why until then
       }
       await deps.onBuilt(ref);
       render(false);
@@ -149,8 +172,14 @@ export function initNewFlow(dialog, deps) {
 
     for (const row of rows) {
       if (row.status === "built" || row.status === "failed") continue;
-      if (r.stop) { row.status = "skipped"; continue; }
-      row.status = "building"; render(false);
+      // Stopped, or another file opened before a state the flow call didn't keep is built again: the stop's or the switch's words
+      // say why it wasn't built; that it was left out for its code goes to the log only (§4.5, flow cases 6 and 6b).
+      const away = !r.stop && row.again !== undefined && !!deps.away?.(ref);
+      if (r.stop || away) {
+        if (row.why === "code-left") deps.log?.("build left out for code", `${row.file}: not built again, ${away ? "another file was opened" : "the build was stopped"}`);
+        row.status = "skipped"; row.why = ""; row.note = away ? AWAY : ""; continue;
+      }
+      row.status = "building"; row.why = ""; render(false); // this call's reason replaces the flow call's, "" included
       try {
         const off = r.gate?.();
         if (off) throw new Error(off);
@@ -171,8 +200,10 @@ export function initNewFlow(dialog, deps) {
         }
         if (!res.ok) throw new Error(await refusal(res));
         const out = await res.json();
-        r.spent += out.costUsd || 0;
-        const root = vet({ doc: document.implementation.createHTMLDocument("") }, out.html);
+        r.spent += out.costUsd || 0; // counted before any refusal: a screen left out for its code still cost its call
+        row.why = whyIn(droppedOf(out)[0]);
+        const root = vetted(row, out);
+        if (!root) throw new Error(""); // left out for its code: the row's readers say so from why
         if (profile.rootSelector && !root.matches(profile.rootSelector)) throw new Error(notAScreen(profile));
         const saved = await post("/api/save", { flow: ref, file: row.file, html: screenFile(profile, root, out.title || row.file) });
         if (!saved.ok) throw new Error(await refusal(saved));
@@ -180,7 +211,7 @@ export function initNewFlow(dialog, deps) {
         row.note = [out.protos.length && `${out.protos.length} placeholder${out.protos.length === 1 ? "" : "s"}`, out.notes].filter(Boolean).join(" · ");
         await deps.onBuilt(ref);
       } catch (e) {
-        row.status = "failed"; row.note = e.message;
+        row.status = "failed"; row.note = row.why === "code-left" ? "" : e.message;
       }
       render(false);
     }

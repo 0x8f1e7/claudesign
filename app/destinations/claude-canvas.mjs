@@ -45,7 +45,8 @@ export default {
   },
   async status(flow) {
     const a = await canvas.status(flow);
-    return a ? { synced: true, url: a.url, syncedAt: a.syncedAt, label: a.label || "", version: a.version || "" } : { synced: false };
+    // MS-2: otherAccount, last synced from another Claude account than the one signed in now (dev-server.mjs accountMismatch).
+    return a ? { synced: true, url: a.url, syncedAt: a.syncedAt, label: a.label || "", version: a.version || "", otherAccount: a.otherAccount === true } : { synced: false };
   },
   async sync(flow, { label, who, origin, job }) {
     const done = await canvas.sync(flow, label, who, origin);
@@ -69,4 +70,7 @@ export default {
     return null;
   },
   async forget(flow) { await canvas.forget(flow); },
+  /** MS-2: whether the canvas was last synced from another Claude account than the one signed in now (the record's fingerprint
+   *  against Claude Code's last `auth status`; dev-server.mjs accountMismatch). Share's Sync asks it before the gate. */
+  async otherAccount(flow) { return (await canvas.status(flow))?.otherAccount === true; },
 };

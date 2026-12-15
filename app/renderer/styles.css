@@ -2036,3 +2036,6 @@ dialog .set-add .error { margin: 0; }
 #first-run.leaving { animation: fr-leave 180ms var(--ease-out) forwards; }
 #first-run.leaving::backdrop { animation: fr-out 180ms var(--ease-out) forwards; }
 @keyframes fr-in { from { opacity: 0; } } @keyframes fr-out { to { opacity: 0; } } @keyframes fr-leave { to { opacity: 0; transform: scale(0.97); } }
+/* ── Model squad ── */
+/* A line of what a model's answer lost to code, led by its layer (#39; §13.1): a finding's row, its dot quiet, never amber. */
+.finding-row.dropped .mark .dot { background: var(--text-3); }

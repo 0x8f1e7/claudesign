@@ -371,6 +371,16 @@ renderVals() { return {${vals ? ` ${vals} ` : ""}}; }
 }
 const wasBaker = (was, k) => Array.isArray(was.baker?.boards) && was.baker.boards.includes(k);
 
+/** An artboard's <title> as written, or null when it has none, or only the board's own path (or its screen's file name):
+ *  a screen with no title goes to the canvas titled by its board's path (toCanvas), which is no name of the designer's
+ *  (W1). Pulled back, it must leave the screen's own title as it is, so Baker names the screen by its usual rule (names.mjs). */
+export function artboardTitle(dc, board = "") {
+  const t = (String(dc ?? "").match(/<title>([^<]*)<\/title>/i) || [])[1];
+  if (t == null) return null;
+  const said = t.trim();
+  return board && (said === board || said === fileOf(board)) ? null : t;
+}
+
 /**
  * An artboard the canvas has, turned back into the Baker screen it came from.
  * dc: the artboard's text; screen: the screen as Baker has it now (its head and scripts are kept);
@@ -415,7 +425,7 @@ export function fromArtboard(dc, screen, ds, assets = {}, { components = {}, boa
   const kept = decls(p.style).filter((d) => ["margin", "height"].includes(keyOf(d)));
   const body = [...(kept.length ? kept : ["margin:0", "height:100vh"]), ...decls(un(style)).filter((d) => !FRAME_KEYS.has(keyOf(d)))].join(";");
   const tag = /\sstyle="/i.test(p.tag) ? p.tag.replace(/\sstyle="[^"]*"/i, ` style="${esc(body)}"`) : p.tag.replace(/>$/, ` style="${esc(body)}">`);
-  const title = (dc.match(/<title>([^<]*)<\/title>/i) || [])[1];
+  const title = artboardTitle(dc, board);
   const head = title != null ? p.head.replace(/<title>[^<]*<\/title>/i, `<title>${title}</title>`) : p.head;
   return { html: `${head}${tag}${content}${p.tail}${p.end}`, missing: [...missing] };
 }

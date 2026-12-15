@@ -3,6 +3,8 @@
 // with the rest in the run note's card on hover or focus. The same line sits in three places: the file's composer, the
 // new-file page and the brief dialog. The figures are the server's measured rates (GET /api/estimate/rates; backend contract
 // of 2026-12-07) times a count the page knows: nothing is asked per keystroke, and no model is called.
+// A review's fix round is the exception to the pair: one figure, the round as it is sent, with no model beside it (owner,
+// 2026-12-13, "Yes to all"; ux model-fix-round-estimate-spec.md).
 // The page passes its own h(); nothing here knows where the line is.
 
 import { icon } from "./icons.js";
@@ -40,6 +42,24 @@ export function money(low, high) {
 }
 
 const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+/** A count a fix round is asked with: a whole number, rounded down; anything that is not a number counts as 0. */
+const whole = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+/** The asks Baker knows. Any other (misspelt, empty, none) draws nothing: it used to fall through to a figure made from no run. */
+const KNOWN = ["screens", "layers", "file", "quick", "plan", "build", "review", "repair", "try", "fix-round"];
+/** The parts of a fix round, in the order they are said everywhere: layer fixes, screen fixes, the review. A part with a count
+ *  of 0 is not in the round: no row, no word, no rate needed. Null with no fix to send, or when the choice a part goes with
+ *  was not given. */
+function roundOf(ask, choices) {
+  const a = whole(ask.layers), b = whole(ask.screens), k = whole(ask.critics);
+  if (a + b === 0) return null;
+  const pick = (c) => (c && typeof c === "object" ? { variant: typeof c.variant === "string" ? c.variant : "", effort: typeof c.effort === "string" ? c.effort : "" } : null);
+  const parts = [
+    { n: a, kind: "layer-edit", choice: pick(choices?.layer), words: a === 1 ? "1 fix to a layer" : `${a} fixes to layers`, per: "a fix" },
+    { n: b, kind: "screen-edit", choice: pick(choices?.screen), words: b === 1 ? "1 fix to the whole screen" : `${b} fixes to the whole screen`, per: "a fix" },
+    { n: k, kind: "review", choice: pick(choices?.screen), words: `A review by ${plural(k, "reviewer")}`, per: "a reviewer", review: true },
+  ].filter((x) => x.n > 0);
+  return parts.every((x) => x.choice) ? parts : null;
+}
 
 /** What the line and its card say. null: nothing (the line is empty and takes no width).
  *  table: readRates' answer, null while it has not come, false when it could not be read.
@@ -48,18 +68,27 @@ const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
  *  Try it ("try", Settings ▸ Models) is one call to the model as it is set up, with no variant or effort: only that model's
  *  own Try its give it a figure, never another model's (owner, 2026-12-08, K4 "Keep the rule"). Its views carry `try`.
  *  A review's count is its reviewers: one /api/critique call each, recorded as kind "review". A repair's (Fix all, /api/repair)
- *  count is its screens, and its findings, when the page gives them, are said in the card. */
-export function estimate({ table, provider, variant = "", effort = "", ask, efforts = {} }) {
-  if (!provider || !ask) return null;
+ *  count is its screens, and its findings, when the page gives them, are said in the card.
+ *  A fix round (a review answer's Fix all; MS-1b, ux model-fix-round-estimate-spec.md) is { what: "fix-round", layers, screens,
+ *  critics }: the findings sent as a layer's request, those sent as a screen's, and the reviewers of the review after them.
+ *  Each part is priced from its own kind's rate (layer-edit, screen-edit, review) with the choice it is sent with, so a round
+ *  takes two: choices: { layer: { variant, effort }, screen: { variant, effort } }, the screen's being the review's too. A
+ *  round reads only choices, never variant and effort, and no other ask reads choices. One figure for the round: from the
+ *  fixes alone to the fixes and the review. A part with too few runs gives no figure for the whole round; a round with no
+ *  fix, or with no choice given for a part it sends, draws nothing, as an ask Baker does not know. */
+export function estimate({ table, provider, variant = "", effort = "", ask, efforts = {}, choices = null }) {
+  if (!provider || !ask || !KNOWN.includes(ask.what)) return null;
   if (ask.what === "review" && !(Math.floor(ask.count || 0) > 0)) return null; // no reviewers: no review, so no line
+  const round = ask.what === "fix-round" ? roundOf(ask, choices) : null;
+  if (ask.what === "fix-round" && !round) return null; // no fix to send: no round, so no line
   if (table === null) return null; // not read yet: the line waits, empty; its place is kept by whoever holds it
   const tried = ask.what === "try" ? (view, kind) => ({ ...view, try: kind }) : (view) => view;
-  if (table === false) return tried({ parts: [{ text: "No estimate right now" }], wide: ["Claudesign couldn't read the record of your past runs on this computer."] }, "unread");
+  if (table === false) return tried({ parts: [{ text: "No estimate right now" }], wide: ["Claudesign couldn’t read the record of your past runs on this computer."] }, "unread");
   const p = table.providers.get(provider.id);
-  if (p?.mode === "plan") return tried({ parts: [{ text: "Your ChatGPT plan pays" }], chevron: false, wide: ["ChatGPT doesn't charge per request: Claudesign's requests use your plan's allowance."] }, "plan");
+  if (p?.mode === "plan") return tried({ parts: [{ text: "Your ChatGPT plan pays" }], chevron: false, wide: ["ChatGPT doesn’t charge per request: Claudesign’s requests use your plan’s allowance."] }, "plan");
   if (!p || p.mode !== "dollars") {
     const name = ["OpenAI", "Google Gemini"].includes(provider.kind) ? provider.kind : ""; // a gateway's own name is not known to be a company's
-    return tried({ parts: [{ text: "No estimate for this model" }], wide: [`Claudesign isn't told what this model costs, so it can't estimate it. Its cost shows ${name ? `on your ${name} account` : "on that account"}.`] }, "none");
+    return tried({ parts: [{ text: "No estimate for this model" }], wide: [`Claudesign isn’t told what this model costs, so it can’t estimate it. Its cost shows ${name ? `on your ${name} account` : "on that account"}.`] }, "none");
   }
   if (ask.what === "try") {
     // Only the model Try it asks, as it is set up: no pair beside it. Its own record of Try its, kind model-test (one call).
@@ -71,6 +100,24 @@ export function estimate({ table, provider, variant = "", effort = "", ask, effo
     }
     const m = money(r.low, r.high), basis = `from your last ${plural(r.count, "run")}`;
     return { try: "figure", prefix: "Try it", parts: [{ family, use: true, text: m.text, words: m.words }], rows: [{ family, use: true, figure: m, basis }], wide: [`To ask ${who} one small thing. From your own runs on this computer.`] };
+  }
+  const has = (r) => r.low != null;
+  const short = (r) => `Not enough runs yet: ${r.count ? `${r.count} of the ${table.least} needed` : "none so far"}.`;
+  if (round) {
+    // A row a part, not a row a model: each part has its own rate, count, runs and effort, and every row is "in use", since
+    // every part is what a press sends. The line names a Claude model only when that one model makes the whole figure.
+    const parts = round.map((x) => { const model = x.choice.variant || provider.model || "", e = x.choice.effort; return { ...x, family: p.families[model] || "", at: efforts[e] ? `, at ${efforts[e]} effort` : "", rate: table.rates.get([x.kind, p.type, model, e].join("|")) || { count: 0 } }; });
+    if (parts.some((x) => !x.family)) return { parts: [{ text: "No estimate for this model" }], wide: ["Claudesign can only estimate a Claude model it knows."] };
+    // Too few runs of one part: no figure for the round, and only the parts that are short have a row, so no dollar is in the card.
+    const few = parts.filter((x) => !has(x.rate));
+    if (few.length) return { parts: [{ text: "Not enough runs yet" }], rows: few.map((x) => ({ family: x.family, use: true, figure: null, body: `${x.words}${x.at}. ${short(x.rate)}` })), wide: [`Claudesign estimates a fix round from your own runs on this computer, once every part of it has ${table.least} runs with its own Claude model and effort.`] };
+    // The low end is the fixes alone, the high end the fixes and the review: it runs only if a fix changed the screen, so its
+    // own row is "up to", and the rows add up to the line.
+    const sum = (list, end) => list.reduce((s, x) => s + x.n * x.rate[end], 0);
+    const m = money(sum(parts.filter((x) => !x.review), "low"), sum(parts, "high")), one = parts.every((x) => x.family === parts[0].family);
+    const rows = parts.map((x) => ({ family: x.family, use: true, figure: money(x.review ? 0 : x.n * x.rate.low, x.n * x.rate.high), basis: [`${x.words}${x.at}`, `${money(x.rate.low, x.rate.high).text} ${x.per}`, `from your last ${plural(x.rate.count, "run")}`].join(" · ") }));
+    const covers = parts.some((x) => x.review) ? "For one fix round: from only the fixes (the low end) to the fixes and the review (the high end). The review runs only if a fix changes the screen. From your own runs on this computer." : "For one fix round: the fixes alone. No review follows: this file has no reviewers. From your own runs on this computer.";
+    return { parts: [{ ...(one ? { family: parts[0].family } : {}), use: true, text: m.text, words: m.words }], rows, wide: [covers] };
   }
   // The models side by side: the provider's own pair, in its order; the one in use marked. One in use that is not of the pair
   // (Haiku, Fable) comes first; one of the same family as one of the pair takes that one's place.
@@ -84,8 +131,6 @@ export function estimate({ table, provider, variant = "", effort = "", ask, effo
   if (!models.length) return { parts: [{ text: "No estimate for this model" }], wide: ["Claudesign can only estimate a Claude model it knows."] };
   const n = Math.max(0, Math.floor(ask.count || 0)), at = efforts[effort] ? `, at ${efforts[effort]} effort` : ""; // "Effort" (none chosen) is left out of the words
   const rate = (kind, model) => table.rates.get([kind, p.type, model, effort].join("|")) || { count: 0 };
-  const has = (r) => r.low != null;
-  const short = (r) => `Not enough runs yet: ${r.count ? `${r.count} of the ${table.least} needed` : "none so far"}.`;
   const runs = (...list) => `from your last ${plural(list.reduce((s, r) => s + r.count, 0), "run")}`;
   // The build rate a screen: states built together where this model does that, else one at a time (contract: flow-build
   // when it has a figure). Both are this model's own runs.
@@ -113,7 +158,8 @@ export function estimate({ table, provider, variant = "", effort = "", ask, effo
       need = [r]; counted = [r]; low = r.low * n; high = r.high * n;
       if (has(r)) basis.push(`${money(r.low, r.high).text} a state`);
     } else if (ask.what === "review") {
-      // One call a reviewer. The edits a review leads to (Fix N) are not in it: each is estimated as an edit when it is sent.
+      // One call a reviewer. The edits a review leads to are not in it. A round of them (Fix all on the review's answer) has
+      // its own estimate, "fix-round" above, where a round's fixes are first estimated; a single Fix shows none.
       const r = rate("review", model);
       need = [r]; counted = [r]; low = r.low * n; high = r.high * n;
       if (has(r)) basis.push(`${money(r.low, r.high).text} a reviewer`);
@@ -156,7 +202,7 @@ export function tryWords(view) {
   if (view.try === "figure") { const r = view.rows[0]; return { title: `${ask}: ${r.figure.text}, ${r.basis}.`, hint: r.figure.text }; }
   if (view.try === "few") return { title: `${ask}. ${view.rows[0].body}`, hint: null };
   if (view.try === "plan") return { title: `${ask}. Your ChatGPT plan pays.`, hint: null };
-  if (view.try === "none") return { title: `${ask}. Claudesign isn't told what this model costs.`, hint: null };
+  if (view.try === "none") return { title: `${ask}. Claudesign isn’t told what this model costs.`, hint: null };
   return { title: `${ask}. No estimate right now.`, hint: null }; // unread: the record couldn't be read
 }
 
@@ -170,20 +216,21 @@ export function paintCost(h, el, view, { anchor = "right" } = {}) {
   if (!view) { el.replaceChildren(); el.removeAttribute("tabindex"); el.removeAttribute("role"); el.removeAttribute("aria-label"); el.removeAttribute("aria-describedby"); return true; }
   const id = el.id ? `${el.id}-card` : (el.dataset.card ||= `cost-card-${Math.random().toString(36).slice(2, 8)}`);
   // The line: the model in use in the text colour, the rest quieter; a model not in use can leave a narrow line (fitCost).
+  // A fix round on two Claude models is one figure with no family: in the in-use look, and read by its words ("to", no dash).
   const text = h("span", { class: "cost-text" }, view.prefix ? h("span", { class: "cost-words" }, `${view.prefix}: `) : null);
   view.parts.forEach((part, i) => {
     if (i > 0) text.append(h("span", { class: "cost-sep" }, " · "));
-    const body = part.family ? h("span", { class: part.use ? "cost-part use" : "cost-part" }, part.text === "not enough runs yet" ? `${part.family}: ${part.text}` : `${part.family} ${part.text}`) : h("span", { class: "cost-part" }, part.text);
+    const body = part.family ? h("span", { class: part.use ? "cost-part use" : "cost-part" }, part.text === "not enough runs yet" ? `${part.family}: ${part.text}` : `${part.family} ${part.text}`) : h("span", { class: part.use ? "cost-part use" : "cost-part" }, part.text);
     if (part.drop) body.dataset.drop = "";
     text.append(body);
   });
-  // The card: a row a model, the model's family as its label ("in use" under it), the range and what it is from; then what
-  // the range covers. The run note's card (chat-kit.js runNote), not a copy of it.
+  // The card: a row a model (a fix round: a row a part), the model's family as its label ("in use" under it), the range and
+  // what it is from; then what the range covers. The run note's card (chat-kit.js runNote), not a copy of it.
   const card = h("div", { class: "note-card", role: "tooltip", id },
     ...(view.rows || []).map((r) => h("div", { class: "nrow" }, h("span", { class: "nlabel" }, r.family, r.use ? h("span", { class: "cost-use" }, "in use") : null),
       h("div", {}, r.figure ? h("p", {}, h("strong", {}, r.figure.text)) : null, h("p", {}, r.figure ? r.basis : r.body)))),
     ...view.wide.map((w) => h("div", { class: "nrow wide" }, h("p", {}, w))));
-  const words = view.parts.map((part) => (part.family ? `${part.family}${part.use ? ", in use" : ""}, ${part.words}` : part.text)).join("; ");
+  const words = view.parts.map((part) => (part.family ? `${part.family}${part.use ? ", in use" : ""}, ${part.words}` : part.words || part.text)).join("; ");
   el.setAttribute("tabindex", "0"); el.setAttribute("role", "note");
   el.setAttribute("aria-label", `Estimated cost: ${view.prefix ? view.prefix + ", " : ""}${words}`);
   el.setAttribute("aria-describedby", id);

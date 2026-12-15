@@ -256,6 +256,15 @@ export async function account(modelsFile) {
   // needsApp: Sign in can't work here (no helper, and no Swift asked for with the developer tools); why then says so, at rest.
   return { signedIn: !!tokens, email: tokens ? state.account?.email || "" : "", why: recent || (!tokens && app ? NEEDS_APP : ""), needsApp: app };
 }
+/** Baker's own record of a ChatGPT sign-in, for "Connect your AI" (Model, 2026-12-15), read without the keychain and without
+ *  reading a token: true when the settings hold an account and the token file is there (only its size is looked at); false
+ *  when not; null when the sign-in is kept in the keychain, which can't be asked here (it may prompt macOS). */
+export async function usedBefore(modelsFile) {
+  const file = tokenFile(modelsFile);
+  if (!file) return null;
+  if (typeof (await readState(modelsFile)).account?.sub !== "string") return false;
+  return fs.stat(file).then((st) => st.isFile() && st.size > 0, () => false);
+}
 // Sign-out when the keychain kept the sign-in (words: ux-designer, 2026-12-14): it is still signed in here, so the row stays
 // signed in with Sign out in reach. "ended": ChatGPT confirmed it ended the sign-in. "kept": it did not; for −128 and −25308
 // the sentence says why, as a sign-in's does.

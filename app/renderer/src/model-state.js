@@ -62,6 +62,27 @@ export function follow(on = true) {
   return () => { if (following?.timer === timer) follow(false); };
 }
 
+/** "Connect your AI" (shell-connect-agent-spec.md §7): ask only the programs on this computer, `which` one or both of
+ *  "claude-code" and "codex" (GET /api/model/state?programs=…). Never a key, the keychain or a forced check. The first answer
+ *  comes at once, with each program's `asking`; then it follows (&join=1, which starts nothing) until none asked is asking,
+ *  each answer told to onModelState as it comes, so each row ends on its own. One run per list at a time; a second call joins
+ *  it. Gives the state. Its answers never ask again on `checking` (that would be ?wait=1, every key). */
+const programRuns = new Map();
+export function checkPrograms(which = ["claude-code", "codex"]) {
+  const list = ["claude-code", "codex"].filter((id) => Array.isArray(which) && which.includes(id)).join(",");
+  if (!list) return Promise.resolve(last);
+  if (programRuns.has(list)) return programRuns.get(list);
+  const get = async (join) => { const res = await fetch(`/api/model/state?programs=${list}${join ? "&join=1" : ""}`); if (res.ok) take(await res.json(), true); return res.ok; };
+  const asking = () => list.split(",").some((id) => last?.programs?.[id]?.asking);
+  const run = (async () => {
+    try { if (await get(false)) for (let i = 0; i < 8 && asking(); i++) if (!(await get(true))) break; } catch {} // Baker not answering: the last answer stands
+    finally { programRuns.delete(list); }
+    return last;
+  })();
+  programRuns.set(list, run);
+  return run;
+}
+
 /** Begin: the first read, the 30 s poll and the window's triggers. Once per page; a later call does nothing. */
 export function start() {
   if (started) return;

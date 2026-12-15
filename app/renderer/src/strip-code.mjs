@@ -1,0 +1,206 @@
+// What a model may not put in a screen: code that runs. One rule, read the way a browser reads markup, used two ways:
+//   runsCode(html): a gate. True when the markup holds anything that could run, in any context at once (an attribute, a
+//     comment, a style, SVG), so markup hidden in one of them is still seen. It reads the bytes as they are and never edits.
+//   stripCode(html): takes out what would run (elements, attributes, a style's code) and keeps the rest, then passes the
+//     result through runsCode: what the stripper could not take out cleanly is refused whole (null), never let through.
+// The page's vet() still runs on whatever lands (two locks, not one): this is the server's own.
+// It began as Shell's S1 import gate, with the style rules added; S1's own gate is now folded into runsCode (70452fc): a file's
+// import calls runsCode(html, { allowShellScript: true }) in dev-server.mjs, so an import passes its system's own script
+// (SHELL_SCRIPT) and a model's answer does not.
+// Pure: no I/O, no DOM, node and the page alike. It lives with the page's modules so the page's round check
+// (round-check.mjs, #39: a save and an open) reads the same rule; app/strip-code.mjs re-exports it for the server.
+
+/** The one script a saved screen may carry: its design system's own, as its shell writes it (/profiles/<id>/project/…). */
+export const SHELL_SCRIPT = /<script src="\/profiles\/[a-z0-9][a-z0-9-]{0,39}\/project\/(?:[A-Za-z0-9_~][A-Za-z0-9._~-]*\/){0,6}[A-Za-z0-9_~][A-Za-z0-9._~-]*\.js"><\/script>/g;
+/** Elements that run code or hold another document. */
+export const CODE_ELEMENTS = ["script", "iframe", "frame", "frameset", "object", "embed", "applet", "base", "portal"];
+/** Attributes whose value is an address the browser may follow or load. */
+const ADDRESS_ATTRS = new Set(["href", "src", "action", "formaction", "xlink:href", "data", "poster", "background", "ping", "cite", "srcset", "lowsrc", "dynsrc", "codebase", "manifest", "to", "values", "from", "by"]);
+export const SCRIPT_ADDRESS = /(?:java|vb|live)script:|data:text\/html|data:application\/xhtml/i;
+const STYLE_CODE = /expression\s*\(|url\s*\(\s*['"]?\s*(?:(?:java|vb|live)script:|data:text\/html)|-moz-binding|(?:^|[^\w-]|-ms-|_)behaviou?r\s*:|@import|javascript:/i;
+
+const NAMED_REFS = { tab: "\t", newline: "\n", colon: ":", sol: "/", lpar: "(", rpar: ")", period: ".", semi: ";", nbsp: " ", quot: '"', apos: "'", amp: "&", lt: "<", gt: ">", bsol: "\\", commat: "@" };
+const codePoint = (n) => (Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "�");
+/** Markup as a browser reads it: character references read, and the tabs and line breaks an address ignores taken out. */
+export const readRefs = (s) => String(s).replace(/&#x([0-9a-f]+);?/gi, (_, h) => codePoint(parseInt(h, 16))).replace(/&#(\d+);?/g, (_, d) => codePoint(parseInt(d, 10)))
+  .replace(/&([a-z]+);?/gi, (m, n) => NAMED_REFS[n.toLowerCase()] ?? m).replace(/[\t\n\r\u0000]/g, "");
+/** A style as CSS reads it: comments out, escapes read, so expr/**\/ession( or \65xpression( is seen. */
+const readCss = (s) => readRefs(s).replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "").replace(/\\([0-9a-f]{1,6})\s?/gi, (_, h) => codePoint(parseInt(h, 16))).replace(/\\(.)/g, "$1");
+/** True when a style (an attribute's value or a <style>'s text) holds code, as CSS reads it. */
+export const styleRuns = (css) => STYLE_CODE.test(readCss(css));
+
+const ELEMENT_RE = new RegExp(`<(?:${CODE_ELEMENTS.join("|")})[\\s/>]`, "i");
+/** An attribute that runs or loads by its name alone: an event handler, a document in an attribute, a header in the page. */
+const CODE_ATTR = /[\s/"'](?:on[a-z]+|srcdoc|http-equiv)\s*=/i;
+/** Text no attribute can start in: what follows a ">" up to the next "<", quote or "&". A screen's words ("We are online = yes")
+ *  sit there; read as markup, they left a whole change or screen out (2026-12-13).
+ *  Why it is safe, whatever a browser took the characters before that ">" for (so no reading of tags, comments or <svg> is
+ *  relied on, and none can be read wrongly): in HTML's tokenizer an attribute's name starts only inside a tag, and
+ *    1. a tag starts only at a "<";
+ *    2. a ">" ends a tag in every state inside one, except within a quoted value, where it is part of the value;
+ *    3. a quoted value ends only at its own quote.
+ *  So just after any ">" the tokenizer is in text (a comment's and a raw-text element's included) or still in a quoted value,
+ *  and it stays there until the next "<", '"' or "'". "&" ends the run too: a reference is not read as it is written.
+ *  It fails closed. The start of the markup is no ">": words before the first one, after a quote or after a reference are
+ *  still code. And "no code" is said only where every CODE_ATTR match lies wholly in such a run: a match holds none of
+ *  < > &, and a quote only as its first character, which ends a run and so is never in one.
+ *  That is the first reading. Two things can make a later one differ, and each has its own guard: the file read in another
+ *  encoding (ESC, in runsCode) and the page saved and opened again (NO_TEXT). */
+const TEXT_RUN = />[^<>"'&]*/g;
+/** A <style> that cannot turn into markup, so it does not switch the text reading off (NO_TEXT): exactly <style>, CSS with no
+ *  "<" and no "&" in it, </style>. With no "<" its text opens no tag and no comment wherever a save moves it, and with no "&"
+ *  no reading under <svg> or <math> makes one. No attributes: the tag must end at its first ">" for certain. About half of
+ *  the screens models write hold a <style> of their own (2026-12-14), so without this the text reading rarely applied to a
+ *  whole screen. Its own clause: taken out, every <style> switches the text reading off again. */
+const PLAIN_STYLE = ">[^<&]*<\\/style>";
+/** With one of these in the markup nothing is taken for text, because a save could move the words into a tag.
+ *  A save writes the page out and the next open reads that. What is written is read back tag for tag, text as text and
+ *  values as values, as long as nothing in it is read differently by where it stands. These are what is:
+ *  - style (but a PLAIN_STYLE), xmp, noembed, noframes, plaintext, noscript: their text is written as it stands, not escaped,
+ *    and read as text only while the element is HTML's. Moved under <math> or <svg> by the save (a <table> or a second
+ *    <form> does it), the same text is markup: <style><img x="</style> opens a tag and a quote there, and the quote of a
+ *    later title="> on…=" closes it (2026-12-14). <noscript> also by whether scripting is on. (script and iframe are code above.)
+ *  - textarea, and a title that is more than <title>words</title>: read as text up to their end tag in HTML, as markup
+ *    under <svg> or <math>, where a comment or (in older browsers) a value inside is written back holding that end tag.
+ *  - a CDATA section: text in svg or math, written back escaped, so the ">" before the words is gone. */
+const NO_TEXT = new RegExp(`<(?:style(?!${PLAIN_STYLE})|noscript|xmp|noembed|noframes|plaintext|textarea|title(?!>[^<]*<\\/title>)|!\\[CDATA\\[)`, "i");
+/** True when html holds code that could run. allowShellScript: a saved screen's own system script passes (an import). */
+export function runsCode(html, { allowShellScript = false } = {}) {
+  const raw = String(html), seen = allowShellScript ? raw.replace(SHELL_SCRIPT, "") : raw;
+  // An ESC is code: a file read as ISO-2022-JP loses it and what it switches (on + click= joined, a ">" made half a kanji); no screen holds one.
+  if (raw.includes("\x1b")) return true;
+  if (ELEMENT_RE.test(seen)) return true; // a script or an embedded document
+  // on…=, srcdoc=, http-equiv= anywhere but in text (TEXT_RUN); anywhere at all in markup that holds what NO_TEXT names.
+  if (CODE_ATTR.test(raw) && (NO_TEXT.test(raw) || CODE_ATTR.test(raw.replace(TEXT_RUN, ">")))) return true;
+  if (SCRIPT_ADDRESS.test(readRefs(raw))) return true; // a script address, however it is written
+  // Code hidden in a style: a style attribute's value, and a <style> element's text.
+  for (const m of raw.matchAll(/[\s/"']style\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi)) if (styleRuns(m[1])) return true;
+  for (const m of raw.matchAll(/<style\b[^>]*>([\s\S]*?)(?:<\/style\s*>|$)/gi)) if (styleRuns(m[1])) return true;
+  return false;
+}
+
+// ── The text rule (#39's server side, decision 1; owner, 2026-12-15, "take all three") ──
+// The server has no parser, so it cannot run the round check (round-check.mjs). It holds a screen unless it can be sure from
+// the text alone that no save and open can turn text into markup. One rule for page and server: the page's roundCheck holds
+// whatever this holds ("unsure"), so a screen the server refuses always shows the page's card with its working button.
+// It relies on three things in the HTML standard and models no tree:
+//   - only a <svg> or <math> start tag makes foreign content, where a raw-text element's text is read as markup;
+//   - a save writes attribute values escaped, and writes these elements' text as it stands (style, xmp, noembed, noframes,
+//     noscript) or escaped (title, textarea);
+//   - a tag starts only at "<" then a letter, "/", "!" or "?"; so of the character references only one that reads as "<"
+//     (&lt, &#60, &#x3c, or one behind "&amp;"s, which a round reads one at a time) can turn into one.
+// So with no <svg>/<math>, or no such text that could open a tag or hold a reference to "<", a round turns no text into markup.
+// Measured at 697f1c0 (scope-39-server.md §1): 2197 of 2197 round-check attacks held, as written and as whole screens; 0 of
+// the repo's 76 clean screens, exports and previews; 0.017 ms median a screen, 0.24 ms at 1.5 MB. Narrowed 2026-12-15 (an
+// attribute, a reference) and measured again: still 2197 of 2197; 0 of 432 realistic generated screens (422 before), 0 of the
+// 607 clean screens in a designer's files, 0 of the 76.
+const RAW_WRITTEN = ["style", "xmp", "noembed", "noframes", "noscript"], ESCAPED_TEXT = ["title", "textarea"];
+const TAG_OPEN = /<[A-Za-z/!?]/, FOREIGN = /<(?:svg|math)[\s/>]/i;
+/** A reference that reads as "<", now or after rounds that each read one "&amp;". Narrowed 2026-12-15 from any reference:
+ *  in an inline svg's <style> a save writes ">" as &gt;, "&" as &amp; and a no-break space as &nbsp; (a child combinator,
+ *  CSS nesting), and holding those held 4 of 6 such icons. Every attack is still held. */
+export const LT_REFERENCE = /&(?:(?:amp|#0*38|#x0*26);?)*(?:lt|#0*60(?!\d)|#x0*3c(?![0-9a-f]))/i;
+const REFERENCE = LT_REFERENCE;
+/** A start tag's attributes read exactly as the tokenizer reads them: names, then "…", '…' or bare values. Where the text is
+ *  this, the tag ends at the ">" after it for certain, in HTML and in foreign content alike, so an attribute on a text-holding
+ *  tag (a placeholder, rows, a title's id, a style's media) is no reason to hold. Anything else (a stray quote, a "<" in a
+ *  name, a "/") does not read so, and is held. Narrowed 2026-12-15: holding every attribute held 328 of 336 realistic
+ *  generated screens (a textarea's placeholder beside an icon, an svg title's id); the narrow form holds none of them. */
+//  Whitespace is the tokenizer's own (tab, line feed, form feed, carriage return, space), never \s: a no-break space after
+//  "</style" ends no element, so reading it as an end would cut the text short.
+const WS = String.raw`[\t\n\f\r ]`;
+const TAG_ATTRS = String.raw`(?:${WS}+[^\t\n\f\r "'>/=<]+(?:${WS}*=${WS}*(?:"[^"]*"|'[^']*'|[^\t\n\f\r "'=<>\x60]+))?)*${WS}*`;
+const TEXT_TAGS = [...RAW_WRITTEN, ...ESCAPED_TEXT].map((t) => ({ raw: RAW_WRITTEN.includes(t), open: new RegExp(`<${t}(?=${WS}|[/>])`, "gi"), tag: new RegExp(`<${t}${TAG_ATTRS}>`, "iy"), close: new RegExp(`</${t}(?:${WS}|[/>])`, "gi") }));
+/** True when a text-holding element's text could be read as markup after a namespace switch: a start tag whose end is not
+ *  certain (TAG_ATTRS) or that is never closed; a raw-written one whose text holds a tag start or a reference to "<"; an escaped one
+ *  whose text holds a tag start; <plaintext>; a CDATA section. Every "<tag" is read so, those inside a value or a comment too:
+ *  what is not a real tag is only held more, never less. */
+function textCouldTurn(h) {
+  if (/<plaintext|<!\[CDATA\[/i.test(h)) return true;
+  for (const { raw, open, tag, close } of TEXT_TAGS) {
+    open.lastIndex = 0;
+    for (let m = open.exec(h); m; m = open.exec(h)) {
+      tag.lastIndex = m.index;
+      const start = tag.exec(h);
+      if (!start) return true;
+      close.lastIndex = m.index + start[0].length;
+      const end = close.exec(h);
+      if (!end) return true;
+      const text = h.slice(m.index + start[0].length, end.index);
+      if (TAG_OPEN.test(text) || (raw && REFERENCE.test(text))) return true;
+      open.lastIndex = m.index + 1;
+    }
+  }
+  return false;
+}
+/** Held by the text rule: today's gate says code (a saved screen's own system script passes), or an ESC, or foreign content
+ *  next to text that could turn into markup. Pure; reads the bytes as they are. */
+export function heldByText(html) {
+  const h = String(html);
+  return runsCode(h, { allowShellScript: true }) || h.includes("\x1b") || (FOREIGN.test(h) && textCouldTurn(h));
+}
+
+const TAG_RE = /<([a-zA-Z][\w:-]*)((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*(\/?)>/g;
+const ATTR_RE = /([^\s"'>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+))?/g;
+const unquote = (v) => (v == null ? "" : /^["']/.test(v) ? v.slice(1, -1) : v);
+/** html without what would run, and what was taken out by name ("<script>", "onclick", "href", "style", "<style>"), each
+ *  once; html null when what is left still runs (it is refused whole). */
+export function stripCode(html) {
+  const taken = new Set();
+  let out = String(html);
+  // Elements that run or hold a document, with what is inside them; then any left open or alone.
+  for (const tag of CODE_ELEMENTS) {
+    out = out.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}\\s*>`, "gi"), () => { taken.add(`<${tag}>`); return ""; });
+    out = out.replace(new RegExp(`<\\/?${tag}\\b[^>]*>`, "gi"), () => { taken.add(`<${tag}>`); return ""; });
+  }
+  // A <style> element whose text runs code: taken out whole.
+  out = out.replace(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi, (all, css) => (styleRuns(css) ? (taken.add("<style>"), "") : all));
+  // Attributes: handlers, documents and headers; an address that is a script; a style that runs code.
+  out = out.replace(TAG_RE, (all, name, attrs, self) => {
+    let changed = false;
+    const kept = attrs.replace(ATTR_RE, (a, key, value) => {
+      const k = key.toLowerCase(), v = unquote(value);
+      const drop = /^on/.test(k) || k === "srcdoc" || k === "http-equiv" || (ADDRESS_ATTRS.has(k) && SCRIPT_ADDRESS.test(readRefs(v))) || (k === "style" && styleRuns(v)) || SCRIPT_ADDRESS.test(readRefs(v));
+      if (!drop) return a;
+      changed = true; taken.add(k);
+      return "";
+    });
+    return changed ? `<${name}${kept.replace(/\s+/g, " ").replace(/\s+$/, "")}${self ? " /" : ""}>` : all;
+  });
+  return { html: runsCode(out) ? null : out, taken: [...taken] };
+}
+
+// ── What a model is told of a hand edit (D12, #39 §7; QA, 2026-12-15) ──
+// The page's hand-edit log ("Button (button.kb-btn): fill (background-color: #fff → #000; onclick: none → go())") goes to a
+// model with each request. A value the gate would refuse is never in it: the change is named without its value ("onclick
+// changed"), the rest kept. One rule for page and server: the page writes the log with valueRuns (each value tested whole,
+// before it is cut to 40 characters), and both sides pass the log through quietCode before a model reads it.
+const HANDLER_NAME = /^(?:on|srcdoc$|http-equiv$)/i;
+/** Whether an attribute's value, or a style declaration's ("style", "property: value"), would make a screen refused: a handler
+ *  by its name (any value), a style that runs, a script address in any attribute, an ESC. The round check's own rule for one
+ *  attribute (round-check.mjs codeIn). A missing value (null, "none" in the log) never runs. */
+export function valueRuns(name, value) {
+  if (value == null) return false;
+  const k = String(name).toLowerCase(), v = String(value);
+  return v.includes("\x1b") || HANDLER_NAME.test(k) || (k === "style" && styleRuns(v)) || SCRIPT_ADDRESS.test(readRefs(v));
+}
+/** The hand-edit log made safe for a model, line by line. In the list of changes ("(…)" at the end of a line), an item
+ *  "name: before → after" (an attribute, or a style property) becomes "name changed" when either side runs (valueRuns, or
+ *  styleRuns of "name: value"); "text “…” → “…”" becomes "text changed" when either side holds an ESC. If what is left of the
+ *  list still reads as code (a script address, a handler's name before ":", a style that runs, an ESC: a value cut short, or
+ *  an item this cannot split), the whole list becomes "(changed)". Everything else (the place, the layer's name, its element,
+ *  the labels, and "Undone: …" / "Redone: …" lines, which carry names only) is kept as it is. */
+const LOG_ITEM = String.raw`[a-zA-Z_:][-\w:.]*`, LOG_NEXT = String.raw`(?=; (?:${LOG_ITEM}(?:: | changed)|class [+-]|<|text “)|\)$|$)`;
+const LOG_PAIR = new RegExp(String.raw`(\(|; )(${LOG_ITEM}): (.*?) → (.*?)${LOG_NEXT}`, "g");
+const LOG_LIST = new RegExp(String.raw` \((?=${LOG_ITEM}(?:: .*? → | changed)|class [+-]|<\w|text “)`);
+const LOG_HANDLER = /(?:\(|; )(?:on[a-z]+|srcdoc|http-equiv): /i;
+export function quietCode(text) {
+  const side = (name, v) => v !== "none" && (valueRuns(name, v) || styleRuns(`${name}: ${v}`));
+  const risky = (s) => s.includes("\x1b") || SCRIPT_ADDRESS.test(readRefs(s)) || LOG_HANDLER.test(s) || styleRuns(s);
+  return String(text ?? "").split("\n").map((line) => {
+    const out = line.replace(LOG_PAIR, (all, lead, name, a, b) => (side(name, a) || side(name, b) ? `${lead}${name} changed` : all))
+      .replace(/text “([^”]*)” → “([^”]*)”/g, (all, a, b) => (a.includes("\x1b") || b.includes("\x1b") ? "text changed" : all));
+    const at = out.search(LOG_LIST);
+    return at >= 0 && risky(out.slice(at)) ? `${out.slice(0, at)} (changed)` : out;
+  }).join("\n");
+}

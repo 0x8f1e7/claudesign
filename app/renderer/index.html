@@ -14,7 +14,32 @@
 </head>
 <body data-ui="chat" data-view="dashboard">
 <!-- While Baker starts: its mark, and a line that moves. It leaves when the page is ready (app.js). -->
-<div id="splash" aria-hidden="true"><div class="mark"><img src="/brand/claudesign-mark-72.png" srcset="/brand/claudesign-mark-72@2x.png 2x" width="72" height="72" alt=""></div><div class="track"><i></i></div></div>
+<div id="splash" aria-hidden="true"><div class="mark"><svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-label="Loading">
+<style>@keyframes fanPulse{0%,50%,100%{transform:scaleX(.78)}25%{transform:scaleX(1.08)}}@media (prefers-reduced-motion:no-preference){#claudesign-motion rect{animation:fanPulse 1.32s ease-in-out infinite}}</style><defs><linearGradient id="fan0" gradientUnits="userSpaceOnUse" x1="0" x2="43" y1="0" y2="0"><stop stop-color="#c98635"/><stop offset="1" stop-color="#FFAA43"/></linearGradient>
+<linearGradient id="fan1" gradientUnits="userSpaceOnUse" x1="0" x2="43" y1="0" y2="0"><stop stop-color="#c96527"/><stop offset="1" stop-color="#FF8031"/></linearGradient>
+<linearGradient id="fan2" gradientUnits="userSpaceOnUse" x1="0" x2="43" y1="0" y2="0"><stop stop-color="#c94c24"/><stop offset="1" stop-color="#FF602D"/></linearGradient>
+<linearGradient id="fan3" gradientUnits="userSpaceOnUse" x1="0" x2="43" y1="0" y2="0"><stop stop-color="#c93630"/><stop offset="1" stop-color="#FF443D"/></linearGradient>
+<linearGradient id="fan4" gradientUnits="userSpaceOnUse" x1="0" x2="43" y1="0" y2="0"><stop stop-color="#c93456"/><stop offset="1" stop-color="#FF426D"/></linearGradient>
+<linearGradient id="fan5" gradientUnits="userSpaceOnUse" x1="0" x2="43" y1="0" y2="0"><stop stop-color="#c9417a"/><stop offset="1" stop-color="#FF529B"/></linearGradient>
+<linearGradient id="fan6" gradientUnits="userSpaceOnUse" x1="0" x2="43" y1="0" y2="0"><stop stop-color="#bd52a6"/><stop offset="1" stop-color="#EF68D2"/></linearGradient>
+<linearGradient id="fan7" gradientUnits="userSpaceOnUse" x1="0" x2="43" y1="0" y2="0"><stop stop-color="#955ec9"/><stop offset="1" stop-color="#BD77FF"/></linearGradient>
+<linearGradient id="fan8" gradientUnits="userSpaceOnUse" x1="0" x2="43" y1="0" y2="0"><stop stop-color="#7751c9"/><stop offset="1" stop-color="#9667FF"/></linearGradient>
+<linearGradient id="fan9" gradientUnits="userSpaceOnUse" x1="0" x2="43" y1="0" y2="0"><stop stop-color="#5a48c9"/><stop offset="1" stop-color="#725BFF"/></linearGradient>
+<linearGradient id="fan10" gradientUnits="userSpaceOnUse" x1="0" x2="43" y1="0" y2="0"><stop stop-color="#3849c9"/><stop offset="1" stop-color="#475CFF"/></linearGradient>
+</defs>
+<g id="claudesign-motion" transform="translate(139 128)">
+<g id="swatch-1" transform="rotate(45) translate(32 0)"><rect style="animation-delay:-1.32s" fill="url(#fan0)" x="0" y="-16" width="82" height="32" rx="4"/></g>
+<g id="swatch-2" transform="rotate(72) translate(32 0)"><rect style="animation-delay:-1.20s" fill="url(#fan1)" x="0" y="-16" width="82" height="32" rx="4"/></g>
+<g id="swatch-3" transform="rotate(99) translate(32 0)"><rect style="animation-delay:-1.08s" fill="url(#fan2)" x="0" y="-16" width="82" height="32" rx="4"/></g>
+<g id="swatch-4" transform="rotate(126) translate(32 0)"><rect style="animation-delay:-0.96s" fill="url(#fan3)" x="0" y="-16" width="82" height="32" rx="4"/></g>
+<g id="swatch-5" transform="rotate(153) translate(32 0)"><rect style="animation-delay:-0.84s" fill="url(#fan4)" x="0" y="-16" width="82" height="32" rx="4"/></g>
+<g id="swatch-6" transform="rotate(180) translate(32 0)"><rect style="animation-delay:-0.72s" fill="url(#fan5)" x="0" y="-16" width="82" height="32" rx="4"/></g>
+<g id="swatch-7" transform="rotate(207) translate(32 0)"><rect style="animation-delay:-0.60s" fill="url(#fan6)" x="0" y="-16" width="82" height="32" rx="4"/></g>
+<g id="swatch-8" transform="rotate(234) translate(32 0)"><rect style="animation-delay:-0.48s" fill="url(#fan7)" x="0" y="-16" width="82" height="32" rx="4"/></g>
+<g id="swatch-9" transform="rotate(261) translate(32 0)"><rect style="animation-delay:-0.36s" fill="url(#fan8)" x="0" y="-16" width="82" height="32" rx="4"/></g>
+<g id="swatch-10" transform="rotate(288) translate(32 0)"><rect style="animation-delay:-0.24s" fill="url(#fan9)" x="0" y="-16" width="82" height="32" rx="4"/></g>
+<g id="swatch-11" transform="rotate(315) translate(32 0)"><rect style="animation-delay:-0.12s" fill="url(#fan10)" x="0" y="-16" width="82" height="32" rx="4"/></g>
+</g></svg></div><div class="track"><i></i></div></div>
 <!-- Something is being fetched (a file opening, a design system): a line under the bar, only when it takes a moment. -->
 <div id="busy" aria-hidden="true"><i></i></div>
 <header id="toolbar">
@@ -37,24 +62,25 @@
       <button id="layers-toggle" type="button" class="tool" aria-pressed="false" title="Layers: show the screens and layers here; press again for the chat" aria-label="Layers"></button></header>
     <!-- The screens and layers take the chat's place while the Layers button is on. -->
     <div id="edit-pane" role="region" aria-label="Layers"></div>
-    <div id="chat" class="chat-scroll" aria-live="polite"></div>
+    <div id="chat" class="chat-scroll"></div>
+    <p id="chat-live" class="sr" aria-live="polite"></p>
     <button id="chat-jump" type="button" hidden title="Go to the latest message" aria-label="Go to the latest message"></button>
   </div>
   <!-- The prompt box is a box of its own, under the chat or the layers (owner, 2026-12-02). -->
   <form id="prompt" autocomplete="off">
     <div class="bar">
-      <!-- The chip's row: what the prompt is about, and at its right what such a request has cost (src/estimate.js). Kept while
+      <!-- The chip's row: what the prompt is about. Kept while
            there is something to talk to, so the text box does not move when the selection changes (owner, 2026-12-07). -->
-      <div id="prompt-top"><span class="chip"><span id="prompt-scope"></span><button type="button" id="prompt-unscope" title="Clear the selection" aria-label="Clear the selection">×</button></span><span id="prompt-cost"></span></div>
-      <div id="prompt-files" class="files" aria-label="Attached files"></div>
+      <div id="prompt-top"><span class="chip"><span id="prompt-scope"></span><button type="button" id="prompt-unscope" title="Clear the selection" aria-label="Clear the selection">×</button></span></div>
+      <div id="prompt-files" class="files" aria-label="Files and web pages"></div>
       <textarea id="prompt-text" rows="2" maxlength="2000" aria-label="Instruction for the model" title="Write a prompt (⌘K) · Enter sends, Shift+Enter starts a new line" placeholder="Ask for changes"></textarea>
       <div class="under">
-        <button id="prompt-attach" type="button" class="tool" title="Attach pictures, documents (PDF, Word) or code and text files" aria-label="Attach pictures, documents or code"></button>
+        <button id="prompt-attach" type="button" class="tool" title="Attach files, add a web page or search the web" aria-label="Add files or something from the web" aria-haspopup="menu" aria-expanded="false"></button>
         <input id="prompt-file" type="file" hidden multiple>
         <span id="model-slot"><select id="model" aria-label="Model" title="The model that answers prompts, reviews and builds" hidden></select><span id="model-more" hidden><select id="model-variant" aria-label="Which Claude model" title="Which Claude model answers: a larger one is slower and costs more"></select><select id="model-effort" aria-label="Effort" title="How hard the model thinks before it answers: more effort is slower and costs more"></select><span id="effort-glyph" aria-hidden="true"></span></span></span>
         <span class="spacer"></span>
-        <!-- Review and what a review has cost (Model's line, painted by estimate.js), at the chip row's right (C2 step 2, §1). -->
-        <span id="review-start" hidden><span id="review-cost"></span><button id="review" type="button" class="quiet" aria-label="Review this screen" aria-describedby="review-cost">Review</button></span>
+        <!-- Review, at the chip row's right (C2 step 2, §1). -->
+        <span id="review-start" hidden><button id="review" type="button" class="quiet" aria-label="Review this screen">Review</button></span>
         <button id="prompt-send" type="submit" title="Send (Enter)" disabled>Send</button>
       </div>
     </div>

@@ -16,7 +16,9 @@
 // run by the server, only the files named below are served, and a component's preview page is
 // served as text, so opening its address shows its source instead of running it on Baker's origin.
 
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
+import { quietReference } from "../strip-code.mjs"; // what a model reads of the system: Review’s quietCode and block escape, for every call
 import path from "node:path";
 import { readTokens, tokenNames } from "./tokens.mjs";
 
@@ -69,6 +71,11 @@ const str = (v, max) => (typeof v === "string" && v.trim() && v.trim().length <=
 // The whole statement, to its own ";": the address may be quoted and hold a ";" itself (fonts.googleapis.com/css2?family=Inter:wght@400;500).
 const REMOTE_IMPORT = /@import\s+(?:url\(\s*(?:"(?:https?:)?\/\/[^"]*"|'(?:https?:)?\/\/[^']*'|(?:https?:)?\/\/[^)]*)\s*\)|"(?:https?:)?\/\/[^"]*"|'(?:https?:)?\/\/[^']*')[^;]*;/gi;
 const REMOTE_URL = /url\(\s*["']?(?:https?:)?\/\//i;
+// A system's font files reach Baker's frames (opaque origin, so "null" is allowed) only at an address with this per-run key in
+// it, written into its stylesheets as they are served: a page that is not Baker's cannot read them at their plain address
+// (owner, 2026-12-15, "yes, secret address with the frame lock"). Its own key, never the page's token (dev-server.mjs TOKEN);
+// it changes at every start and is never written to a file, a save, an export or a sync (D3).
+const FONT_KEY = crypto.randomBytes(16).toString("hex");
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\\/]/g, "\\$&");
 
 /** Read one design-system folder: { profile, notes }, or an Error saying what is wrong with it. Also used to check a folder before it is taken in. */
@@ -126,10 +133,11 @@ export async function readSystem(dir, id, { types, under }) {
   need(tk || ownTokensCss != null || bundleCss != null, "it has no tokens.json, tokens.css or components/bundle.css: nothing to style a screen with");
   const tokensCss = ownTokensCss ?? tk?.css ?? "";
   const clean = (css) => css.replace(REMOTE_IMPORT, "/* a remote @import was removed: Claudesign's frames make no outside request */");
+  let remote = false; // it names files on the internet that Baker does not load (a web font's @import, a url(…)): a yes/no for its view; the files are named in the notes (the log) only
   for (const [rel, css] of [["tokens.css", ownTokensCss], ["components/bundle.css", bundleCss]]) {
     if (css == null) continue;
-    if (css.search(REMOTE_IMPORT) >= 0) notes.push(`${rel}: a remote @import is removed when served (frames make no outside request)`);
-    if (REMOTE_URL.test(css.replace(REMOTE_IMPORT, ""))) notes.push(`${rel}: it names a remote file in url(…), which a frame will not load; bring the file into the folder`);
+    if (css.search(REMOTE_IMPORT) >= 0) { remote = true; notes.push(`${rel}: a remote @import is removed when served (frames make no outside request)`); }
+    if (REMOTE_URL.test(css.replace(REMOTE_IMPORT, ""))) { remote = true; notes.push(`${rel}: it names a remote file in url(…), which a frame will not load; bring the file into the folder`); }
   }
   const themes = tk && tk.themes.length > 1 ? { attr: "data-theme", values: tk.themes.map((t) => t.id) } : null;
   const tokens = tk ? tk.tokens.map((t) => t.name) : tokenNames(`${tokensCss}\n${bundleCss || ""}`);
@@ -188,7 +196,8 @@ export async function readSystem(dir, id, { types, under }) {
     need(said === undefined || /^[A-Za-z_][A-Za-z0-9_-]{0,60}$/.test(said), `baker.json: ${d.name}: rootClass must be a class name`);
     const prefix = baker.layerPrefix, find = prefix && new RegExp(`(?:^|[\\s"'\`.])(${escapeRe(prefix)}[A-Za-z0-9_-]*)`);
     const rootClass = said || (find && ((doc.match(find) || [])[1] || ((preview || "").replace(/<!--[\s\S]*?-->/g, "").match(find) || [])[1])) || null;
-    components.push({ name: d.name, rootClass, doc, preview: preview != null ? `${base}components/${d.name}/preview.html` : null, summary: summaryOf(doc), example: exampleOf(preview, rootClass), markup: exampleOf(preview, rootClass, LIMITS.markup) });
+    // doc, summary, example and markup are only ever read by a model: each as quietReference gives it (owner, 2026-12-17).
+    components.push({ name: d.name, rootClass, doc: quietReference(doc), preview: preview != null ? `${base}components/${d.name}/preview.html` : null, summary: quietReference(summaryOf(doc)), example: quietReference(exampleOf(preview, rootClass)), markup: quietReference(exampleOf(preview, rootClass, LIMITS.markup)) });
   }
 
   // ── What a model is told: the system's name and components, Baker's rules for screens if given, else the start of the brand book.
@@ -205,8 +214,8 @@ export async function readSystem(dir, id, { types, under }) {
     docs.push({ file: f, title: str((body.match(/^#\s+(.+)$/m) || [])[1] || "", 80) || f.replace(/\.md$/, "").replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase()), text: body,
       outline: (body.match(/^##\s+.+$/gm) || []).map((l) => l.replace(/^##\s+/, "").trim().slice(0, 60)).slice(0, 14) });
   }
-  const docRef = (d) => `<reference name="guideline ${d.title}">\n${d.text.slice(0, LIMITS.docRef)}\n</reference>`;
-  const promptRules = [`These screens are written with the design system "${name}". Its stylesheet is already loaded in every screen.`,
+  const docRef = (d) => `<reference name="guideline ${d.title}">\n${quietReference(d.text.slice(0, LIMITS.docRef))}\n</reference>`;
+  const promptRules = quietReference([`These screens are written with the design system "${name}". Its stylesheet is already loaded in every screen.`,
     components.length ? `Its components: ${components.map((c) => (c.rootClass ? `${c.name} (.${c.rootClass})` : c.name)).join(", ")}. Prefer them, with the markup their references show.` : "",
     tokens.length ? `Use its tokens (custom properties) for colour, spacing, radius and type, never raw values and never a token name you were not given. Its tokens: ${tokens.slice(0, 400).map((t) => `--${String(t).replace(/^--/, "")}`).join(", ")}.` : "",
     components.length ? "Build with its components first: the references list every one with what it is for, and show their markup. Copy a component's classes, parts and order from its reference; do not write classes of your own for something a component does." : "",
@@ -214,7 +223,7 @@ export async function readSystem(dir, id, { types, under }) {
     // Two languages, kept apart: what is on a screen, and what is said to the designer.
     "The words on a screen (titles, labels, buttons, messages, sample text) are in the language this design system's content rules call for, if its rules, README or guidelines here name one, whatever language the designer writes to you in. If they name none, keep the language the screen already uses, and for a new screen the designer's. What you say to the designer (a summary, a note, a question) is in the designer's own language: neither language changes the other.",
     guidance && `${rules ? "Its rules for screens" : "From its README"}:\n${guidance}`,
-    docs.length ? `Its guidelines, by document (the ones a request is about are given in full in the references):\n${docs.filter((d) => !HISTORY_DOC.test(d.file)).map((d) => `- ${d.title}${d.outline.length ? `: ${d.outline.join(" · ")}` : ""}`).join("\n")}` : ""].filter(Boolean).join("\n");
+    docs.length ? `Its guidelines, by document (the ones a request is about are given in full in the references):\n${docs.filter((d) => !HISTORY_DOC.test(d.file)).map((d) => `- ${d.title}${d.outline.length ? `: ${d.outline.join(" · ")}` : ""}`).join("\n")}` : ""].filter(Boolean).join("\n"));
 
   const release = [index.lastChange?.release, tk?.release].map((v) => (typeof v === "string" || typeof v === "number" ? String(v).slice(0, 30) : "")).find((v) => /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/.test(v)) || null;
   const fonts = new Set(tk && ownTokensCss == null ? tk.fonts : []);
@@ -245,6 +254,15 @@ ${scripts.map((f) => `<script src="${base}${f}"></script>`).join("\n")}
     if (ok) schemaNames.push(e.name); else notes.push(`props/${e.name} is not a property schema; left out`);
   }
   const schemaBase = `/profiles/${id}/props/`;
+  // A font's keyed address, and a served stylesheet with each url(…) that names one of the system's fonts put there: tokens.json's
+  // absolute address, or a relative one (fonts/x.woff2 from tokens.css, ../fonts/x.woff2 as an export takes it, kit() below).
+  const keyed = `/profiles/${id}/_font/${FONT_KEY}/`, top = `/profiles/${id}/`;
+  const keyFonts = (css, sheet) => css.replace(/url\(\s*(["']?)([^"')\s]+)\1\s*\)/g, (all, q, u) => {
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(u)) return all;
+    let at; try { at = decodeURIComponent(new URL(u, "http://baker" + sheet).pathname); } catch { return all; }
+    const rel = at.startsWith(base) ? at.slice(base.length) : at.startsWith(top) ? at.slice(top.length) : null;
+    return rel != null && fonts.has(rel) ? `url("${keyed}${rel}")` : all;
+  });
 
   return {
     profile: {
@@ -255,6 +273,15 @@ ${scripts.map((f) => `<script src="${base}${f}"></script>`).join("\n")}
         previewNotes,
         standIn: baker.standIn || null,
         shell, rootSelector: null, dropLinks: [], fontCss: null, measure: null, schemas: schemaNames.map((n) => schemaBase + n), critics: [], brief: false,
+      },
+      /** What the server sends at an address: resolve(), but a font only at its keyed address, never at its plain one, and the
+       *  system's stylesheets with their fonts at the keyed address. resolve() stays as the files are (a sync takes a stylesheet
+       *  Baker makes from it), so the key is only ever in this server's answers (D3). */
+      async serve(pathname) {
+        if (pathname.startsWith(keyed)) { const rel = pathname.slice(keyed.length); return fonts.has(rel) ? under(project, rel) : null; }
+        if (pathname.startsWith(base) && fonts.has(pathname.slice(base.length))) return null;
+        const hit = await this.resolve(pathname);
+        return hit && typeof hit === "object" && /^text\/css/.test(hit.type) && fonts.size ? { ...hit, body: keyFonts(hit.body, pathname) } : hit;
       },
       async resolve(pathname) {
         if (pathname.startsWith("/_blob/")) return blob(pathname.slice(7));
@@ -291,6 +318,7 @@ ${scripts.map((f) => `<script src="${base}${f}"></script>`).join("\n")}
         return type ? `data:${type};base64,${(await fs.readFile(hit)).toString("base64")}` : null;
       },
       pictures: blobs.size,
+      remote,
       docs: () => docs.map((d) => ({ file: d.file, title: d.title, text: d.text })),
       async kit() {
         // An export stands alone: the system's own fonts go into it as data, wherever its stylesheets name them.

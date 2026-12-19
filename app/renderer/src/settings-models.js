@@ -4,9 +4,8 @@
 // (wordsFor), "Ready" only for `ready`, and a status that turns requests off is a plain state, never a warning colour ((c) 6).
 // - Add key in Terminal (K7) is drawn from describe()'s addKey and calls POST /api/model/key: the page holds no command and
 //   no variable. Baker opens Terminal, which asks for the key and keeps it in the keychain; the state follows it.
-// - Try it (K4, the owner 2026-12-08: "Keep the rule") says its cost from Model's estimate() with ask "try" and tryWords(),
-//   read from /api/estimate/rates by this page itself, never from app.js's copy (Canvas's). A press only, never automatic: a
-//   named departure from M1, kept because it is the one proof that a key or a model id is accepted.
+// - Try it (K4, the owner 2026-12-08: "Keep the rule") is a press only, never automatic: a named departure from M1, kept
+//   because it is the one proof that a key or a model id is accepted.
 // - Add a model is a form inside the tab, not a second dialog. Baker's own dropdowns (select.js), no datalist (F4).
 // - Nothing here needs the network but Try it, Sign in and Check again (M2): the list, Use first, Add, Remove and Add key work
 //   offline, from the last state.
@@ -16,7 +15,6 @@ import { icon } from "./icons.js";
 import { whileBusy } from "./busy.js";
 import { onModelState, checkNow, readNow, follow, OFF, NOT_SET_UP, modelState } from "./model-state.js";
 import { wordsFor, sayFor } from "./model-words.mjs";
-import { readRates, estimate, tryWords } from "./estimate.js";
 import { viewRect, zoomOf } from "./view-rect.js";
 
 // ── Words. Model's (model-review-s3-strings.md, 2026-12-08; spec §6), else Shell's own, else today's (the dashboard's
@@ -72,7 +70,6 @@ const secs = (ms) => String(Math.round(ms / 100) / 10);
 export function initModels(kit) {
   const { h, dialog, deps } = kit;
   let list = null, options = null, failed = false; // /api/models and /api/model/options, kept while the page lives
-  let table = null, tableAsk = 0; // the rates: null not read yet, false couldn't be read (§3.3)
   let els = null; // the open panel's parts: { panel, add (the Add model button), cards }
   let adding = null; // the Add a model form while it shows
   let menu = null; // { el, opener, id }
@@ -97,19 +94,9 @@ export function initModels(kit) {
     const ids = (list || []).map((m) => m.id).join();
     if (l) { list = l; failed = false; } else if (!list) failed = true;
     if (o) options = o;
-    if (l && l.map((m) => m.id).join() !== ids && els && !els.panel.hidden) readRates_(); // the list changed: its costs too
     paint();
     // An arrival that waited for the list lands now, unless the designer has moved the focus since.
     if (waiting && list && els && !els.panel.hidden) { const w = waiting; waiting = null; if (document.activeElement === w.focus) arriveAt(w.want, w.ring); }
-  }
-  /** The rates Try it's cost is told from, read by this page (K4; never app.js's copy). */
-  async function readRates_() {
-    const ask = ++tableAsk;
-    let got;
-    try { const res = await fetch("/api/estimate/rates", { cache: "no-store" }); got = res.ok ? readRates(await res.json()) : false; } catch { got = false; }
-    if (ask !== tableAsk) return; // a later read is on its way
-    table = got;
-    paintCosts();
   }
   // Each listed model takes its entry's status and reason in place (as the Models page did). A model that turns set up or
   // not set up has its other fields read again (addKey, the account), as does a list that no longer matches the state's.
@@ -156,8 +143,8 @@ export function initModels(kit) {
       h("p", { class: "hint" }, SAY.hint), els.cards));
     paint();
   }
-  /** Settings shows the Models tab: its costs are read now (§3.3). */
-  function shown() { readRates_(); if (!list) load(); }
+  /** Settings shows the Models tab: its list is read, if it hasn't been. */
+  function shown() { if (!list) load(); }
   function closed() { closeMenu(false); adding = null; els = null; waiting = null; }
   /** Arrive in Models (openAction, §4): { model, chatgpt }. At the model when it is listed; else, for chatgpt, the first
    *  ChatGPT-account model; else the head, the focus on Add model (an empty list too, §3.7). Add a model goes back to the list
@@ -229,11 +216,8 @@ export function initModels(kit) {
     return ["try", "Try it"];
   }
   const offWhy = (m) => wordsFor(reasonOf(m), opts(m)).line || "It can’t be asked yet"; // today's rule: Try it off says why (F7)
-  /** Try it's two strings now (§3.3): its title and its menu hint. Off: the reason, and no hint. */
-  function tryOf(m) {
-    if (OFF.includes(m.status)) return { title: offWhy(m), hint: null };
-    return tryWords(estimate({ table, provider: m, variant: "", effort: "", ask: { what: "try" } }));
-  }
+  /** Try it's title (§3.3). Off: the reason. */
+  const tryTitle = (m) => (OFF.includes(m.status) ? offWhy(m) : "Ask it one small thing.");
 
   function paintRow(m, i, r) {
     const u = kit.ui(), k = key(m.id), rk = reasonOf(m) + "|" + m.status;
@@ -275,18 +259,8 @@ export function initModels(kit) {
       r.btn = b;
       if (had) (b.disabled ? r.more : b).focus({ preventScroll: true });
     }
-    r.btn.title = r.btnKind === "try" ? tryOf(m).title : r.btnKind === "key" ? SAY.keyTitle : r.btnKind === "key-off" ? SAY.keyElsewhere : r.btnKind === "signin-off" ? (isMac() ? SAY.noSignInApp : SAY.noSignInBrowser).title : "";
+    r.btn.title = r.btnKind === "try" ? tryTitle(m) : r.btnKind === "key" ? SAY.keyTitle : r.btnKind === "key-off" ? SAY.keyElsewhere : r.btnKind === "signin-off" ? (isMac() ? SAY.noSignInApp : SAY.noSignInBrowser).title : "";
     if (!r.btn.title) r.btn.removeAttribute("title");
-  }
-  /** The costs came or changed: Try it's title and its open menu's hint, and nothing else (L1). */
-  function paintCosts() {
-    const u = kit.ui();
-    if (!u || !list) return;
-    for (const m of list) { const r = u.rows[key(m.id)]; if (r?.btnKind === "try") r.btn.title = tryOf(m).title; }
-    if (menu) {
-      const m = find(menu.id), b = menu.el.querySelector('[data-item="try"]');
-      if (m && b && !b.disabled) { const hint = tryOf(m).hint; b.querySelector("kbd")?.remove(); if (hint) b.append(h("kbd", {}, hint)); }
-    }
   }
 
   // ── The ⋯ menu (§3.2): Baker's .menu, inside the dialog (a dialog is drawn above everything outside it) ──
@@ -309,7 +283,7 @@ export function initModels(kit) {
       onclick: () => { closeMenu(true); run(); } }, h("span", {}, label), hint ? h("kbd", {}, hint) : null);
     const el = h("div", { class: "menu set-menu", role: "menu", "aria-label": `More for ${m.name}` },
       item("Use first", "use-first", i > 0 && !why ? () => useFirst(id, r.more) : null, i === 0 ? SAY.first : why),
-      item("Try it", "try", off ? null : () => tryIt(id, holder("try")), off ? offWhy(m) : null, off ? null : tryOf(m).hint),
+      item("Try it", "try", off ? null : () => tryIt(id, holder("try")), off ? offWhy(m) : null),
       item("Check again", "check", () => checkAgain(id, holder("check"))),
       signed && item(SAY.usage, "usage", () => openLink(USAGE_PAGE)),
       signed && item("Sign out", "sign-out", options?.locked || !deps.me().admin ? null : () => signOut(id, r.more), why),
@@ -349,7 +323,7 @@ export function initModels(kit) {
     top = Math.max(4, Math.min(top, innerHeight - m.height - 4));
     el.style.left = css(left - origin.left);
     el.style.top = css(top - origin.top);
-    // Its width is kept while it is open (L6): a cost that arrives later (paintCosts) never widens it past ⋯.
+    // Its width is kept while it is open (L6).
     Object.assign(el.style, { boxSizing: "border-box", width: css(m.width), minWidth: "0", maxWidth: "none" });
     el.style.animation = "";
   }
@@ -418,7 +392,7 @@ export function initModels(kit) {
     (to || els?.add)?.focus({ preventScroll: true });
     await load(); deps.modelsChanged?.();
   }
-  /** Try it (§3.3): one small request; the answer in the row's status line; the costs read again after it. */
+  /** Try it (§3.3): one small request; the answer in the row's status line. */
   async function tryIt(id, button) {
     // The server learns the run's outcome before it answers (a limit, or one the answer ends): the state is read again before
     // the button lets go, so the row's word and its line say the same thing. A plain read: no model, program or key is asked.
@@ -426,12 +400,12 @@ export function initModels(kit) {
     if (!r) return;
     kit.say(key(id), r.why ? `It didn’t answer as Claudesign needs. ${sentence(r.why)}`
       : r.data?.ok ? `It answered, in the form Claudesign needs${typeof r.data.ms === "number" ? `, in ${secs(r.data.ms)} s` : ""}.` : "It answered, but not with what was asked.");
-    readRates_(); // a Try it that answered adds a run
   }
   /** Check again (§3.4): every program and key, and one connection check; the rows take their states in place. */
   async function checkAgain(id, button) {
     const before = find(id) && reasonOf(find(id)) + "|" + find(id).status;
-    await kit.busy(button, () => checkNow({ network: true }));
+    const s = await kit.busy(button, () => checkNow({ network: true }));
+    if (s?.refused) return kit.say(key(id), s.refused); // the server refused the check (this page's token is out of date): why, not "Checked again." (F6)
     const m = find(id);
     if (m && reasonOf(m) + "|" + m.status === before) kit.say(key(id), "Checked again.");
   }

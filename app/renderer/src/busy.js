@@ -1,19 +1,27 @@
 // The one busy state of Baker's controls (owner, 2026-12-05: "no loading state to tell user that the process is under
 // processing"; PRINCIPLES F5; ux spec item 12). Every action that waits on the server or a model goes through whileBusy:
-// - at the press, the control is disabled (aria-busy, so a second press does nothing) and its width is held;
+// - at the press, the control is busy (aria-busy only, never disabled or aria-disabled, so it keeps the focus and its ring: F2)
+//   and its width is held; a second press does nothing (the press guard below). A field is read-only meanwhile; a select is
+//   disabled, the one exception, as nothing else stops a native list from opening (shell-connect-agent-spec.md §4, "Busy keeps
+//   the focus": the owner's ruling of 2026-12-15, agreed with Canvas);
 // - after 180 ms, the delay of the bar under the top bar (styles.css #busy), so a fast answer shows nothing, a 12 px spinner:
 //   before the "…ing" label on a text button, in place of the icon on an icon button, over the right end of a field;
 // - a spinner once shown stays at least 300 ms (owner, 2026-12-07, an addition to F5), so a borderline answer never flashes;
-//   the control stays disabled meanwhile, and whileBusy resolves when it ends, so the result shows as the spinner stops;
+//   the control stays busy meanwhile, and whileBusy resolves when it ends, so the result shows as the spinner stops;
 // - at the end, the control is as it was. What happened (the result, or why not) is said by the action itself, where it was.
 // A text button keeps its width: when the spinner and the "…ing" label do not fit in it, the spinner shows alone and the
-// label stays its name for a screen reader. What is not an element (an icon drawn on the canvas) passes its own
+// label stays its name for a screen reader. An icon button passes its "…ing" label, which is its name while busy: aria-busy is
+// not announced reliably (VoiceOver), so the name carries the state (F9); end() puts back the name it had. What is not an element (an icon drawn on the canvas) passes its own
 // { busy(), start(), show(), end(), gone()? }.
 // The two times are states.css's --busy-after and --busy-min, read once; the numbers here are only for a page without it.
 
 const cssMs = (name, fallback) => { const v = typeof document === "undefined" ? "" : getComputedStyle(document.documentElement).getPropertyValue(name).trim(); const n = parseFloat(v); return Number.isFinite(n) ? (/ms$/.test(v) ? n : /s$/.test(v) ? n * 1000 : n) : fallback; };
 export const SHOW_AFTER = cssMs("--busy-after", 180);
 export const SHOWN_AT_LEAST = cssMs("--busy-min", 300);
+// macOS's default double-click interval, for a view that a redraw may put under the pointer (newflow.js keeps its own copy).
+// The chat's Stop doesn't use it: Stop sets aside only the rest of the double click that sent the request, by its click
+// count, and stops on any other press at once (app.js, the prompt's submit; coordinator, 2026-12-19, F6, F7).
+export const SECOND_PRESS = 500;
 
 // The bar under the top bar (#busy) is the busy state of what has no button (opening a file, ⌘E). The page sets
 // body[data-busy] while it waits; the bar shows (body[data-busy-shown]) after the same delay, for at least the same time.
@@ -33,7 +41,7 @@ if (typeof document !== "undefined" && document.body) {
 // An SVG, not a bordered box: Chrome snaps a 1.5 px border to 1 px; a stroke stays 1.5, as the canvas ring and the icons (ux review
 // of step 5, D). The head is a quarter of the ring (2π × 5.25 = 32.99).
 const SVG = "http://www.w3.org/2000/svg";
-const spinner = () => {
+export const spinner = () => {
   const s = document.createElementNS(SVG, "svg"), ring = (cls) => { const c = document.createElementNS(SVG, "circle"); c.setAttribute("class", cls); c.setAttribute("cx", "6"); c.setAttribute("cy", "6"); c.setAttribute("r", "5.25"); return c; };
   s.setAttribute("class", "spin"); s.setAttribute("viewBox", "0 0 12 12"); s.setAttribute("width", "12"); s.setAttribute("height", "12"); s.setAttribute("aria-hidden", "true");
   const head = ring("head"); head.setAttribute("stroke-dasharray", "8.25 24.74");
@@ -41,7 +49,21 @@ const spinner = () => {
   return s;
 };
 const isField = (el) => el.localName === "input" || el.localName === "textarea";
+
+// The press guard, once for the page: a press on a busy control, or inside one, does nothing, whatever its handler checks.
+// Enter and Space on a button arrive as a click, so the keyboard is covered. In the capture phase on window, before any
+// handler; never pointer-events: none, which would let the press fall through to the card or row under the button.
+if (typeof window !== "undefined") {
+  window.addEventListener("click", (e) => { if (e.target?.closest?.('[aria-busy="true"]')) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+}
 const beside = (el) => isField(el) || el.localName === "select"; // the spinner goes after it, not in it
+/** An icon button's icon (no word of its own beside it), or null: a text button, a field. */
+const iconOf = (el) => {
+  if (beside(el)) return null;
+  const svg = el.querySelector(":scope > svg.icon, :scope > .icon");
+  const text = [...el.childNodes].some((n) => n.nodeType === 3 ? n.data.trim() : n.nodeType === 1 && !n.matches("svg, .icon, .sr, kbd") && n.textContent.trim());
+  return !text && svg ? svg : null;
+};
 
 /** What busy does to an element, and how it is undone. */
 function elementTarget(el, label) {
@@ -51,22 +73,24 @@ function elementTarget(el, label) {
     gone: () => !el.isConnected, // drawn again or removed: nothing left to hold
     start() {
       const cs = getComputedStyle(el);
-      kept = { width: el.style.width, disabled: el.disabled, readOnly: el.readOnly, ariaDisabled: el.getAttribute("aria-disabled"), ariaLabel: el.getAttribute("aria-label"), kids: null, spin: null };
+      kept = { width: el.style.width, disabled: el.disabled, readOnly: el.readOnly, ariaLabel: el.getAttribute("aria-label"), kids: null, spin: null };
       el.style.width = cs.width; // held: the row around it does not move
-      el.setAttribute("aria-busy", "true");
+      el.setAttribute("aria-busy", "true"); // busy, and nothing else: disabled and aria-disabled are left as they are (§4)
+      // An icon button's "…ing" word is its name from the same moment it is busy, never its idle name while busy (F9). A text
+      // button keeps its word as its name until the spinner shows.
+      if (label && iconOf(el)) el.setAttribute("aria-label", label);
       if (isField(el)) el.readOnly = true; // a field keeps the keyboard and what was typed
-      else if ("disabled" in el) el.disabled = true;
-      else el.setAttribute("aria-disabled", "true");
+      else if (el.localName === "select") el.disabled = true; // the one exception: a press guard can't stop a native list
     },
     show() {
       if (!el.isConnected) return;
       const spin = (kept.spin = spinner());
       // A field's spinner sits over its right end, out of the flow: the field keeps its width, and nothing beside it moves.
       if (beside(el)) { spin.classList.add("beside"); el.after(spin); Object.assign(spin.style, { left: `${el.offsetLeft + el.offsetWidth - 20}px`, top: `${el.offsetTop + (el.offsetHeight - 12) / 2}px` }); return; }
-      const svg = el.querySelector(":scope > svg.icon, :scope > .icon");
-      const text = [...el.childNodes].some((n) => n.nodeType === 3 ? n.data.trim() : n.nodeType === 1 && !n.matches("svg, .icon, .sr, kbd") && n.textContent.trim());
-      // An icon button: the spinner in the icon's place, and the "…ing" word, when given, is its name meanwhile (Post says "Posting…").
-      if (!text && svg) { svg.replaceWith(spin); kept.svg = svg; if (label) el.setAttribute("aria-label", label); return; }
+      // An icon button: the spinner in the icon's place; its "…ing" word, when given, has been its name since start() (Post says
+      // "Posting…").
+      const svg = iconOf(el);
+      if (svg) { svg.replaceWith(spin); kept.svg = svg; return; }
       kept.kids = [...el.childNodes];
       const word = document.createElement("span"); word.className = "busy-label"; word.textContent = label || el.textContent.trim();
       if (!kept.ariaLabel) el.setAttribute("aria-label", word.textContent);
@@ -85,8 +109,7 @@ function elementTarget(el, label) {
       el.style.width = k.width;
       el.removeAttribute("aria-busy");
       if (isField(el)) el.readOnly = k.readOnly;
-      else if ("disabled" in el) el.disabled = k.disabled;
-      if (k.ariaDisabled == null) el.removeAttribute("aria-disabled"); else el.setAttribute("aria-disabled", k.ariaDisabled);
+      else if (el.localName === "select") el.disabled = k.disabled;
     },
   };
 }
@@ -108,7 +131,7 @@ export async function whileBusy(target, work, label = "") {
   try { return await work(); }
   finally {
     clearTimeout(timer);
-    // Held, still disabled, until it has been up long enough; at once if the control is no longer there.
+    // Held, still busy, until it has been up long enough; at once if the control is no longer there.
     for (let left; shownAt && (left = shownAt + SHOWN_AT_LEAST - performance.now()) > 0 && !t.gone?.();) await new Promise((r) => setTimeout(r, Math.min(left, 50)));
     t.end();
   }

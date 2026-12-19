@@ -1,11 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
-<g fill="none" stroke-width="2.3" stroke-linecap="round">
-<path stroke="#244BE8" d="M8 8 2.7 4"/>
-<path stroke="#ED714B" d="M8 8 6 1.4"/>
-<path stroke="#E95610" d="M8 8 11.6 2.3"/>
-<path stroke="#E14B09" d="M8 8 14.6 6.8"/>
-<path stroke="#F04920" d="M8 8 13.6 12"/>
-<path stroke="#FF7900" d="M8 8 9 14.6"/>
-<path stroke="#FFA04E" d="M8 8 4 13.5"/>
-<path stroke="#E88AB5" d="M8 8 1.4 9.2"/>
-</g><circle cx="8" cy="8" r="1.23" fill="#FFF0D9"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 256 256" role="img" aria-label="Claudesign">
+<defs></defs>
+<g id="claudesign" transform="translate(139 128)">
+<g id="swatch-1" transform="rotate(49) translate(39 0)"><rect fill="#FFAA43" x="0" y="-21" width="80" height="42" rx="6"/></g>
+<g id="swatch-2" transform="rotate(86.42857142857143) translate(39 0)"><rect fill="#FF8031" x="0" y="-21" width="80" height="42" rx="6"/></g>
+<g id="swatch-3" transform="rotate(123.85714285714286) translate(39 0)"><rect fill="#FF443D" x="0" y="-21" width="80" height="42" rx="6"/></g>
+<g id="swatch-4" transform="rotate(161.28571428571428) translate(39 0)"><rect fill="#FF426D" x="0" y="-21" width="80" height="42" rx="6"/></g>
+<g id="swatch-5" transform="rotate(198.71428571428572) translate(39 0)"><rect fill="#EF68D2" x="0" y="-21" width="80" height="42" rx="6"/></g>
+<g id="swatch-6" transform="rotate(236.14285714285714) translate(39 0)"><rect fill="#BD77FF" x="0" y="-21" width="80" height="42" rx="6"/></g>
+<g id="swatch-7" transform="rotate(273.57142857142856) translate(39 0)"><rect fill="#725BFF" x="0" y="-21" width="80" height="42" rx="6"/></g>
+<g id="swatch-8" transform="rotate(311) translate(39 0)"><rect fill="#475CFF" x="0" y="-21" width="80" height="42" rx="6"/></g>
+</g></svg>

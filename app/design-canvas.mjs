@@ -160,8 +160,77 @@ function linesIn(html, el) {
 }
 const instancesOf = (root) => { const out = []; const walk = (el) => { for (const c of el.children) { if (attrOf(c, "data-bk-instance") !== null) out.push(c); else walk(c); } }; walk(root); return out; };
 const overridesIn = (el) => { try { const o = JSON.parse(attrOf(el, "data-bk-overrides") || "{}"); return o && typeof o === "object" && !Array.isArray(o) ? o : {}; } catch { return {}; } };
-/** Edits to a text, applied from the last: [{ from, to, text }], none overlapping. */
-const edited = (html, edits) => edits.sort((a, z) => z.from - a.from).reduce((t, e) => t.slice(0, e.from) + e.text + t.slice(e.to), html);
+// An instance's style is overridden declaration by declaration and its classes name by name (instances.js, owner 2026-12-17:
+// { style: { name: value | null }, classes: { add, remove } }), beside { text | lines } and { attrs }. The canvas has no such
+// thing: it takes an element's style and class whole, as a prop (the component's own, then a whole attrs.style or attrs.class,
+// then these on top, as fillInstance puts them); a pull gives them back by name, against the component (styleDiff, classDiff).
+// The same rules as instances.js declarationsOf, putStyle, putClasses, styleDiff, classDiff: written twice, changed in both.
+function declarationsOf(text) {
+  const out = new Map();
+  let depth = 0, quote = "", from = 0;
+  const take = (part) => { const i = part.indexOf(":"); if (i > 0) { const k = part.slice(0, i).trim().toLowerCase(), v = part.slice(i + 1).trim(); if (k && v) { out.delete(k); out.set(k, v); } } };
+  for (let i = 0; i <= text.length; i++) {
+    const c = text[i];
+    if (i === text.length || (c === ";" && !depth && !quote)) { take(text.slice(from, i)); from = i + 1; }
+    else if (quote) { if (c === quote && text[i - 1] !== "\\") quote = ""; }
+    else if (c === '"' || c === "'") quote = c;
+    else if (c === "(") depth++;
+    else if (c === ")") depth = Math.max(0, depth - 1);
+  }
+  return out;
+}
+const PROPERTY = /^(--)?[a-z][a-z0-9-]*$/;
+// Where a layer-form instance sits in its screen (instances.js PLACE): on its own element, never an override.
+const PLACE = /^(position|left|top|right|bottom|inset(-.+)?|margin(-.+)?|flex|flex-grow|flex-shrink|flex-basis|align-self|justify-self|order|grid-area|grid-(row|column)(-start|-end)?|z-index)$/;
+const isObj = (o) => !!o && typeof o === "object" && !Array.isArray(o);
+/** A style with an override's declarations put on it (null takes one away). */
+function styleWith(text, style) {
+  const decls = declarationsOf(text);
+  for (const [k, v] of Object.entries(style)) {
+    const name = String(k).toLowerCase();
+    if (!PROPERTY.test(name)) continue;
+    if (v === null) decls.delete(name); else if (typeof v === "string" && v.trim() && !/[;{}]/.test(v.replace(/\([^)]*\)|"[^"]*"|'[^']*'/g, ""))) decls.set(name, v.trim());
+  }
+  return [...decls].map(([k, v]) => `${k}: ${v}`).join("; ");
+}
+/** A class list with an override's names added and taken away. */
+function classWith(text, classes) {
+  const names = (list) => (Array.isArray(list) ? list.filter((n) => typeof n === "string" && /^[^\s]+$/.test(n)) : []);
+  const gone = new Set(names(classes.remove)), now = text.split(/\s+/).filter((n) => n && !gone.has(n));
+  for (const n of names(classes.add)) if (!now.includes(n)) now.push(n);
+  return now.join(" ");
+}
+/** What a style changes on the component's, by declaration; in the order a kept override had them (was), new ones after. */
+function styleDiff(now, then, was = null) {
+  const a = declarationsOf(now), b = declarationsOf(then), out = {};
+  for (const [k, v] of a) if (b.get(k) !== v) out[k] = v;
+  for (const k of b.keys()) if (!a.has(k)) out[k] = null;
+  const order = isObj(was) ? Object.keys(was) : [], at = (k) => (order.includes(k) ? order.indexOf(k) : order.length);
+  return Object.fromEntries(Object.entries(out).sort(([x], [z]) => at(x) - at(z)));
+}
+/** What a class list changes on the component's: the names added and taken away, or null. */
+function classDiff(now, then) {
+  const a = now.split(/\s+/).filter(Boolean), b = then.split(/\s+/).filter(Boolean), add = a.filter((n) => !b.includes(n)), remove = b.filter((n) => !a.includes(n));
+  return add.length || remove.length ? { ...(add.length ? { add } : {}), ...(remove.length ? { remove } : {}) } : null;
+}
+/** An instance in the layer form (C19): the component's top element is the instance (it carries its key); a wrap never does. */
+const layerForm = (el) => attrOf(el, "data-bk-of") !== null;
+/** An attribute prop's value on an instance: a whole attrs value, or the element's style or class with the override's on top. */
+function attrValueOf(o, k) {
+  if (!isObj(o)) return undefined;
+  const raw = isObj(o.attrs) && k.attr in o.attrs ? o.attrs[k.attr] : undefined, whole = raw === undefined ? undefined : raw ?? "";
+  if (k.attr === "style" && isObj(o.style)) return styleWith(whole ?? (k.el ? attrOf(k.el, "style") : null) ?? "", o.style);
+  if (k.attr === "class" && isObj(o.classes)) return classWith(whole ?? (k.el ? attrOf(k.el, "class") : null) ?? "", o.classes);
+  return raw ?? undefined; // an attribute taken off (null) is no value the canvas can hold: no prop, and the pull passes the null through
+}
+/** Edits to a text, applied from the last: [{ from, to, text }]. Two that overlap, or start at the same place, would write a
+ *  broken board: they are refused (F6), with a reason the sync gives the designer, and nothing is laid out. */
+const OVERLAP = "one of its components could not be laid out on the canvas";
+export function edited(html, edits) {
+  const up = [...edits].sort((a, z) => a.from - z.from || a.to - z.to);
+  for (let i = 1; i < up.length; i++) if (up[i].from < up[i - 1].to || up[i].from === up[i - 1].from) throw Object.assign(new Error(OVERLAP), { refusal: true });
+  return up.reverse().reduce((t, e) => t.slice(0, e.from) + e.text + t.slice(e.to), html);
+}
 const HOLE = (prop) => `\u0000${prop}\u0000`; // a hole, written as {{ prop }} once the canvas's own braces are escaped
 
 /** The layer a comment on the canvas is on, in the screen's own markup. The canvas anchors a comment to an element, by its
@@ -261,21 +330,27 @@ export function toCanvas(file, kept = null, now = new Date()) {
     for (const [key, o] of Object.entries(overridesOf(wrap, c))) {
       if (wordsOf(o) !== undefined) c.keys.set(`t|${key}`, { key, kind: "text" });
       for (const name of Object.keys((o && o.attrs) || {})) if (/^[a-z][a-z0-9-]{0,40}$/.test(name) && !/^on|^data-bk-|^data-layer$|^name$/.test(name)) c.keys.set(`a|${key}|${name}`, { key, kind: "attr", attr: name });
+      if (isObj(o?.style)) c.keys.set(`a|${key}|style`, { key, kind: "attr", attr: "style" });
+      if (isObj(o?.classes)) c.keys.set(`a|${key}|class`, { key, kind: "attr", attr: "class" });
     }
   }
   const components = {};
+  // An instance of another of the file's components inside this one is an import on the canvas (linked): its element, or all it
+  // holds, is replaced, so it has no place for a hole. Its overrides stay as they were (unlinked passes them through).
+  const replaced = (el, c) => { const n = attrOf(el, "data-bk-instance"); return n !== null && n !== c.name && comps.has(n); };
   for (const c of comps.values()) {
     const master = contents.get(boardOf(c.file)), keyed = master ? keyedOf(master.tree) : new Map();
     let n = 0, m = 0;
-    c.props = {};
+    c.props = {}; c.keyed = keyed;
     for (const [id, k] of [...c.keys].sort(([a], [z]) => (a < z ? -1 : 1))) {
       const el = keyed.get(k.key);
-      if (!el || (k.kind === "text" && !onlyText(el))) continue; // a change the component has no place for (a text with formatting in it)
-      const prop = k.kind === "text" ? `t${++n}` : `a${++m}`;
-      c.props[prop] = { ...k, value: k.kind === "text" ? linesIn(master.p.content, el) : attrOf(el, k.attr) ?? "", el };
+      if (!el || replaced(el, c) || (k.kind === "text" && !onlyText(el))) continue; // a change the component has no place for (a text with formatting in it, a component inside it)
+      const prop = k.kind === "text" ? `t${++n}` : `a${++m}`, had = k.kind === "text" ? null : attrOf(el, k.attr);
+      // absent: the component has no such attribute; its hole's default is "", which a pull must not write back as one.
+      c.props[prop] = { ...k, value: k.kind === "text" ? linesIn(master.p.content, el) : had ?? "", ...(k.kind === "text" ? {} : { absent: had === null }), el };
       void id;
     }
-    components[c.stem] = { name: c.name, props: Object.fromEntries(Object.entries(c.props).map(([prop, { key, kind, attr, value }]) => [prop, { key, kind, ...(attr ? { attr } : {}), value }])) };
+    components[c.stem] = { name: c.name, props: Object.fromEntries(Object.entries(c.props).map(([prop, { key, kind, attr, value, absent }]) => [prop, { key, kind, ...(attr ? { attr } : {}), value, ...(absent !== undefined ? { absent } : {}) }])) };
   }
   const byName = new Map([...comps.values()].map((c) => [c.name, c]));
   /** A screen's (or a component's) markup with each instance an import of its component, and a component's holes. */
@@ -287,14 +362,30 @@ export function toCanvas(file, kept = null, now = new Date()) {
       const c = byName.get(attrOf(wrap, "data-bk-instance"));
       if (!c || c === own) continue;
       const o = overridesOf(wrap, c), props = Object.entries(c.props).map(([prop, k]) => {
-        const v = k.kind === "text" ? wordsOf(o[k.key]) :o[k.key]?.attrs && k.attr in o[k.key].attrs ? o[k.key].attrs[k.attr] ?? "" : undefined;
+        const v = k.kind === "text" ? wordsOf(o[k.key]) : attrValueOf(o[k.key], k);
         return typeof v === "string" ? ` ${prop}="${esc(v).replace(/\{\{/g, `{${ZWSP}{`)}"` : "";
       }).join("");
-      edits.push({ from: wrap.inner, to: wrap.close, text: `<dc-import name="${c.stem}" hint-size="${c.w}px,${c.h}px"${props}></dc-import>` });
+      const imp = `<dc-import name="${c.stem}" hint-size="${c.w}px,${c.h}px"${props}></dc-import>`;
+      if (!layerForm(wrap)) { edits.push({ from: wrap.inner, to: wrap.close, text: imp }); continue; }
+      // The layer form: the instance is the component's top element, so the whole element becomes the canvas's wrap of the
+      // import (its own style and class are the component's, drawn by the import): Baker's tie on it (D3's file structure), and
+      // where it sits in the screen. A pull gives back that wrap, empty, which Baker fills in the layer form again.
+      const tie = ["data-bk-instance", "data-layer", "data-bk-overrides"].map((n) => [n, attrOf(wrap, n)]).filter(([, v]) => v !== null);
+      // Only where it differs from the component's top element: the import draws that element with its own place already.
+      const top = c.keyed.get(c.named(attrOf(wrap, "data-bk-of"))), mine = declarationsOf((top && attrOf(top, "style")) || "");
+      const place = [...declarationsOf(attrOf(wrap, "style") || "")].filter(([n, v]) => PLACE.test(n) && mine.get(n) !== v).map(([n, v]) => `${n}: ${v}`).join("; ");
+      edits.push({ from: wrap.start, to: wrap.end, text: `<div${tie.map(([n, v]) => ` ${n}="${esc(v)}"`).join("")}${place ? ` style="${esc(place)}"` : ""}>${imp}</div>` });
     }
+    // Several attributes of one element (its style and class, an alt and a link) are holes in one edit of its start tag: edits
+    // of the same text would overlap, and only one would be kept.
+    const tags = new Map();
     if (own) for (const [prop, k] of Object.entries(own.props)) {
       if (k.kind === "text") edits.push({ from: k.el.inner, to: k.el.close, text: HOLE(prop) });
-      else edits.push({ from: k.el.start, to: k.el.inner, text: withAttr(raw, k.el, k.attr, HOLE(prop)) });
+      else { if (!tags.has(k.el)) tags.set(k.el, []); tags.get(k.el).push([k.attr, HOLE(prop)]); }
+    }
+    for (const [el, holes] of tags) {
+      const tag = holes.reduce((t, [attr, hole]) => withAttr(t, { start: 0, inner: t.length }, attr, hole), raw.slice(el.start, el.inner));
+      edits.push({ from: el.start, to: el.inner, text: tag });
     }
     return { content: edited(raw, edits), holes: own && Object.keys(own.props).length ? own.props : null };
   };
@@ -406,10 +497,17 @@ export function fromArtboard(dc, screen, ds, assets = {}, { components = {}, boa
   if (own) {
     let defaults = {};
     try { defaults = JSON.parse(un((dc.match(/<script[^>]*\sdata-props='([^']*)'/) || [])[1] || "{}")); } catch {}
+    const valueOf = (prop, k) => (typeof defaults[prop]?.default === "string" ? defaults[prop].default : k.value);
+    // A hole for an attribute the component did not have, still empty: the attribute is left out again, not written as "".
+    // (A record from before `absent` was kept has none: unknown, the hole is filled as it always was.)
+    content = content.replace(/\s([^\s"'=<>\/]+)="\{\{\s*(a\d+)\s*\}\}"/g, (all, name, prop) => {
+      const k = own.props?.[prop];
+      return k && k.kind === "attr" && k.absent === true && name.toLowerCase() === k.attr && valueOf(prop, k) === "" ? "" : all;
+    });
     content = content.replace(/\{\{\s*([at]\d+)\s*\}\}/g, (hole, prop) => {
       const k = own.props?.[prop];
       if (!k) return hole;
-      const v = typeof defaults[prop]?.default === "string" ? defaults[prop].default : k.value;
+      const v = valueOf(prop, k);
       return k.kind === "text" ? escText(v).split(LINE).join("<br>") : esc(v);
     });
   }
@@ -441,14 +539,64 @@ function unlinked(content, components, masterOf = () => null, rule = layerRuleOf
       const stem = attrOf(c, "name") || "", comp = byStem.get(stem), wrap = c.parent;
       if (!comp) continue;
       if (!named.has(stem)) named.set(stem, rekeyOf(masterOf(stem), rule));
-      const o = {}, key = named.get(stem);
-      for (const [prop, k] of Object.entries(comp.props || {})) {
+      const o = {}, key = named.get(stem), kept = wrap.name !== "#root" && attrOf(wrap, "data-bk-instance") === comp.name ? overridesIn(wrap) : {};
+      const props = Object.entries(comp.props || {}), base = new Map(); // "key|style" → the component's value the canvas's was made from
+      for (const [prop, k] of props) {
         const v = attrOf(c, prop), words = v !== null && k.kind === "text" ? wordsAs(v) : null;
         if (v === null || (k.kind === "text" && !words)) continue;
         const at = (o[key(k.key)] ||= {});
-        if (k.kind === "text") Object.assign(at, words); else (at.attrs ||= {})[k.attr] = v;
+        if (k.kind === "text") Object.assign(at, words);
+        else { (at.attrs ||= {})[k.attr] = v; if (k.attr === "style" || k.attr === "class") base.set(`${key(k.key)}|${k.attr}`, k.value); }
       }
-      const json = Object.keys(o).length ? esc(JSON.stringify(o)) : null;
+      // A whole style or class from the canvas goes back by name (Baker's own form), against the component's element as it was
+      // sent (the prop's value in the sync record: what the canvas's value was made from), else as Baker has it now; with
+      // neither it stays whole, which Baker still reads.
+      const els = masterOf(stem) ? keyedOf(masterOf(stem)) : null, wasOf = (k) => Object.entries(kept).find(([id]) => key(id) === k)?.[1];
+      const baseOf = (k, attr) => { const b = base.get(`${k}|${attr}`); if (typeof b === "string") return b; const el = els?.get(k); return el ? attrOf(el, attr) || "" : null; };
+      for (const [k, at] of Object.entries(o)) {
+        const was = wasOf(k);
+        if (!at.attrs) continue;
+        for (const attr of ["style", "class"]) {
+          if (!(attr in at.attrs)) continue;
+          const then = baseOf(k, attr);
+          if (then === null) continue;
+          if (attr === "style") { const d = styleDiff(at.attrs.style, then, was?.style); if (Object.keys(d).length) at.style = d; }
+          else { const d = classDiff(at.attrs.class, then); if (d) at.classes = d; }
+          delete at.attrs[attr];
+        }
+        if (!Object.keys(at.attrs).length) delete at.attrs;
+        if (!Object.keys(at).length) delete o[k];
+      }
+      // What a kept override changes that the canvas had no prop for is kept as it was, passed through as structure (D3, D4): its
+      // words, each attribute, its style and classes, for a key the component no longer has, a text with formatting in it, a
+      // component inside it, an attribute no prop is made for (name, on…). An attribute taken off (null) had no prop on this use.
+      // A part passed through keeps its key as written (an old key by place stays one): only a part the canvas had a prop for is
+      // written under the key the component has now, so two keys of one element never merge into one override (D4, F6).
+      const propOf = (k, kind, attr) => props.find(([, p]) => key(p.key) === k && p.kind === kind && (kind === "text" || p.attr === attr))?.[0];
+      for (const [id, was] of Object.entries(kept)) {
+        if (!isObj(was)) continue;
+        const k = key(id), put = () => (o[id] ||= {});
+        if ((was.text !== undefined || was.lines !== undefined) && !propOf(k, "text")) for (const n of ["text", "lines"]) if (was[n] !== undefined) put()[n] = was[n];
+        if (isObj(was.attrs)) for (const [n, v] of Object.entries(was.attrs)) {
+          const prop = propOf(k, "attr", n);
+          if (!prop || (v === null && attrOf(c, prop) === null)) (put().attrs ||= {})[n] = v;
+        }
+        if (isObj(was.style) && !propOf(k, "attr", "style")) put().style = was.style;
+        if (isObj(was.classes) && !propOf(k, "attr", "class")) put().classes = was.classes;
+      }
+      // In the order the kept override had them (its elements, each one's kinds, attributes and class names), new ones after:
+      // a pull of what the canvas left as it was writes the same JSON.
+      const inOrder = (obj, was) => { const ks = isObj(was) ? Object.keys(was) : [], at = (x) => (ks.includes(x) ? ks.indexOf(x) : ks.length); return Object.fromEntries(Object.entries(obj).sort(([x], [z]) => at(x) - at(z))); };
+      const names = (list, was) => { if (!Array.isArray(was) || !Array.isArray(list)) return list; const at = (x) => (was.includes(x) ? was.indexOf(x) : was.length); return [...list].sort((x, z) => at(x) - at(z)); };
+      for (const [k, at] of Object.entries(o)) {
+        const was = Object.hasOwn(kept, k) ? kept[k] : wasOf(k), now = inOrder(at, was);
+        if (now.attrs) now.attrs = inOrder(now.attrs, was?.attrs);
+        if (isObj(now.classes)) now.classes = inOrder(Object.fromEntries(Object.entries(now.classes).map(([n, l]) => [n, names(l, was?.classes?.[n])])), was?.classes);
+        o[k] = now;
+      }
+      const order = {}; for (const id of Object.keys(kept)) { order[id] = 1; order[key(id)] = 1; }
+      const all = inOrder(o, order);
+      const json = Object.keys(all).length ? esc(JSON.stringify(all)) : null;
       if (wrap.name !== "#root" && attrOf(wrap, "data-bk-instance") === comp.name && wrap.children.length === 1) {
         edits.push({ from: wrap.start, to: wrap.end, text: withAttr(content, wrap, "data-bk-overrides", json) + content.slice(wrap.close, wrap.end) });
       } else edits.push({ from: c.start, to: c.end, text: `<div data-bk-instance="${esc(comp.name)}"${json ? ` data-bk-overrides="${json}"` : ""}></div>` });

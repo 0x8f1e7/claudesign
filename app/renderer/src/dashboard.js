@@ -6,6 +6,7 @@
 import { askDeleteSystem, deletedWords } from "./delete-system.js";
 import { copySystem, copiedWords } from "./system-copy.js";
 import { whileBusy, together } from "./busy.js";
+import { reasonLine } from "./save-gate.mjs";
 import { icon } from "./icons.js";
 import { viewRect, zoomOf } from "./view-rect.js";
 import { start as startModelState, checkNow, readNow, modelState, onModelState, chosen, OFF } from "./model-state.js";
@@ -32,7 +33,6 @@ export function initDashboard(root, deps) {
   const { h } = deps;
   const view = { folder: null, sub: null, query: "", layout: "grid", recents: false, trash: false, trashed: null, systems: false, systemList: null, system: null }; // sub: the subfolder shown inside the folder, by id
   try { if (localStorage.getItem("baker.layout") === "list") view.layout = "list"; } catch {}
-  let thumbs = [];
   let landed = false, left = null; // shown since the page loaded; the view left for it (resume)
   let importing = null; // { name } of a file's zip while it is imported (Shell S1)
   let shownFolder = null; // the folder the dashboard shows (draw), or null
@@ -43,30 +43,63 @@ export function initDashboard(root, deps) {
   let byPointer = false;
   for (const [type, pointer] of [["pointerdown", true], ["drop", true], ["keydown", false]]) addEventListener(type, () => { byPointer = pointer; }, true);
 
-  // A thumbnail is the flow's first screen, live, started when its card comes near the viewport.
+  // A thumbnail is the flow's first screen, live, started when its card comes near the viewport. A card still shown is kept
+  // across redraws (keepCards in draw), and its thumbnail with it: a search key, the clear or a redraw never blanks a picture
+  // already drawn (L1). A picture is drawn again only when what it shows changed (pics), and the old one stays over the new
+  // one until the new one has loaded. A thumbnail is disposed when its box leaves the page (draw's sweep).
+  const drawn = new Map(); // a box → the thumbnail drawn in it ({ iframe, width, height, dispose }, with .want and, while swapped, .old)
+  const pics = new WeakMap(); // a box → what its picture shows: the file, when it was edited, its design system and release
+  const asked = new WeakMap(); // a box → the picture being fetched for it
   const near = new IntersectionObserver((entries) => {
-    for (const e of entries) {
-      if (!e.isIntersecting) continue;
-      near.unobserve(e.target);
-      const box = e.target;
-      deps.thumbnail(box.dataset.ref).then((t) => {
-        if (!t || !box.isConnected) return t?.dispose();
-        thumbs.push(t);
-        const scale = box.clientWidth / t.width;
-        t.iframe.style.cssText = `width:${t.width}px;height:${t.height}px;transform:scale(${scale});transform-origin:0 0;border:0;pointer-events:none`;
-        t.iframe.tabIndex = -1;
-        t.iframe.setAttribute("aria-hidden", "true");
-        t.iframe.addEventListener("load", () => box.classList.add("ready"), { once: true });
-        setTimeout(() => box.classList.add("ready"), 5000);
-        box.replaceChildren(t.iframe);
-        widths.set(box, t.width); sized.observe(box);
-      }, () => {});
-    }
+    for (const e of entries) if (e.isIntersecting) { near.unobserve(e.target); picture(e.target); }
   }, { rootMargin: "200px" });
+  function picture(box) {
+    const want = pics.get(box);
+    if (asked.get(box) === want) return;
+    asked.set(box, want);
+    const current = () => box.isConnected && pics.get(box) === want;
+    // A first screen held by the round check ({ held: true, why }, #39 §9.1), none sent (null), or none read: a still placeholder,
+    // not an endless sheen (F5, F6), as a file with no screens. A held one says why in its tooltip (shell-39-spec.md §3, F6, W1).
+    const still = (held) => {
+      if (asked.get(box) === want) asked.delete(box);
+      if (!current()) return;
+      unpicture(box); box.replaceChildren(); box.classList.add("none");
+      if (held) box.title = ["The preview wasn’t drawn: this screen holds code.", reasonLine(held.why || []), "Open the file to take it out."].filter(Boolean).join(" "); else box.removeAttribute("title");
+      pictured(box);
+    };
+    deps.thumbnail(box.dataset.ref).then((t) => {
+      if (!t || t.held) { still(t?.held ? t : null); return t?.dispose?.(); }
+      if (asked.get(box) === want) asked.delete(box);
+      if (!current()) return t.dispose();
+      box.removeAttribute("title"); // drawn now: what held it is gone
+      const old = drawn.get(box);
+      if (old?.old) { old.old.dispose(); delete old.old; }
+      t.want = want;
+      drawn.set(box, t);
+      // Placed at the box's corner, so a new picture can lie under the old one while it loads.
+      t.iframe.style.cssText = `position:absolute;top:0;left:0;width:${t.width}px;height:${t.height}px;transform:scale(${box.clientWidth / t.width});transform-origin:0 0;border:0;pointer-events:none`;
+      t.iframe.tabIndex = -1;
+      t.iframe.setAttribute("aria-hidden", "true");
+      let done = false;
+      const shown = () => { if (done) return; done = true; box.classList.add("ready"); if (t.old) { t.old.dispose(); delete t.old; } pictured(box); };
+      t.iframe.addEventListener("load", shown, { once: true });
+      setTimeout(shown, 5000);
+      if (old) { t.old = old; box.prepend(t.iframe); } else box.replaceChildren(t.iframe);
+      sized.observe(box);
+    }, () => still(null));
+  }
+  /** Take a box's thumbnail out and dispose it (and one it was replacing). */
+  function unpicture(box) {
+    const t = drawn.get(box);
+    if (!t) return;
+    drawn.delete(box); sized.unobserve(box); box.classList.remove("ready");
+    t.old?.dispose(); t.dispose();
+  }
   // A thumbnail is scaled again whenever its card's width changes (the window, the grid's columns), at once, with no
-  // transition (S4a §3.5, W9; L1). Figma's grid rescales its thumbnails live too. Disconnected with the thumbnails in draw().
-  const widths = new WeakMap();
-  const sized = new ResizeObserver((entries) => { for (const e of entries) { const w = widths.get(e.target), f = e.target.firstElementChild; if (w && f) f.style.transform = `scale(${e.target.clientWidth / w})`; } });
+  // transition (S4a §3.5, W9; L1). Figma's grid rescales its thumbnails live too.
+  const sized = new ResizeObserver((entries) => {
+    for (const e of entries) { const t = drawn.get(e.target), w = e.target.clientWidth; for (const x of [t, t?.old]) if (x) x.iframe.style.transform = `scale(${w / x.width})`; }
+  });
 
   const flowsOf = (p) => p.cards.map((c) => ({ ...c, ref: `${p.id}/${c.name}`, project: p }));
 
@@ -132,11 +165,15 @@ export function initDashboard(root, deps) {
         h("span", { class: "name" }, icon("file"), h("span", {}, f.title || f.name)), h("span", { class: "where" }, where), h("span", {}, `${f.states} ${f.states === 1 ? "screen" : "screens"}`),
         needs ? h("span", { title: needs.title }, needs.textContent) : h("span", { title: behind }, [f.profileName && f.profile !== "plain" ? f.profileName : "", behind && "behind"].filter(Boolean).join(" · ") || "—"), h("span", {}, f.editedAt ? ago(f.editedAt) : "—"), moreButton(f.title || f.name));
     }
-    const thumb = h("div", { class: "thumb", "data-ref": f.ref });
-    if (f.states) near.observe(thumb);
-    return h("button", { class: "file-card", "data-ref": f.ref, ...drag, onclick: () => deps.open(f.ref) },
+    const thumb = h("div", { class: f.states ? "thumb" : "thumb none", "data-ref": f.ref }); // no screens: a still placeholder, no sheen (F5, F6)
+    pics.set(thumb, [f.ref, f.editedAt, f.states, f.profile || f.project.profile, now].join("|")); // drawn when it comes near (draw)
+    // The card may be kept across redraws with this one's content (keepCards): its press and drag read the file it shows now.
+    const card = h("button", { class: "file-card", "data-ref": f.ref, onpointerdown: (e) => { const x = acts.get(card); if (x.drag) startDrag(e, x.f); }, onclick: () => deps.open(acts.get(card).f.ref) },
       h("span", { class: "name" }, icon("file"), h("span", {}, f.title || f.name)), h("span", { class: "sub" }, ...[mixed && where, ...edited, f.states ? "" : "No screens yet"].filter(Boolean).flatMap((x, i) => (i ? [" · ", x] : [x]))), thumb, moreButton(f.title || f.name));
+    acts.set(card, { f, drag: !mixed && !f.project.readOnly });
+    return card;
   }
+  const acts = new WeakMap(); // a file's card → { f, drag }: the file it shows and whether it can be dragged
 
   // Subfolders are an arrangement kept with the project (its "folders": { id, name, parent }); a file
   // names the one it is in. Files stay where they are on disk, so a file's address never changes.
@@ -159,7 +196,7 @@ export function initDashboard(root, deps) {
   function listing(items, list, trash) {
     if (list) return h("div", { class: trash ? "file-list trash" : "file-list" }, h("div", { class: "file-head", "aria-hidden": "true" }, ...(trash ? ["Name", "Was in", "Deleted", ""] : ["Name", "Location", "Contents", "Design system", "Edited"]).map((t) => h("span", {}, t))), ...items);
     const folders = items.filter((el) => el.classList?.contains("folder")), rest = items.filter((el) => !el.classList?.contains("folder"));
-    if (!folders.length) return h("div", { class: "file-grid" }, ...items);
+    if (!folders.length) return h("div", { class: "file-groups" }, h("div", { class: "file-grid" }, ...items)); // one shape with folders or without, so a redraw keeps the grid (keepCards)
     return h("div", { class: "file-groups" }, h("h2", { class: "group-label" }, "Folders"), h("div", { class: "folder-grid" }, ...folders),
       ...(rest.length ? [h("h2", { class: "group-label" }, "Files"), h("div", { class: "file-grid" }, ...rest)] : []));
   }
@@ -289,7 +326,7 @@ export function initDashboard(root, deps) {
   /** The more button of a thing's card, which shows it busy while it is deleted (no other control stays to show it). */
   const moreOf = (t) => root.querySelector(t.kind === "trash" ? `[data-trash="${CSS.escape(t.id)}"] .more` : t.kind === "file" ? `[data-ref="${CSS.escape(t.ref)}"] .more` : t.kind === "sub" ? `[data-sub="${CSS.escape(t.id)}"] .more` : `[data-folder="${CSS.escape(t.project.id)}"] .more`);
   /** Deleting moves it to the Trash; nothing leaves the disk. */
-  const trash = (t) => whileBusy(moreOf(t), () => trashNow(t));
+  const trash = (t) => whileBusy(moreOf(t), () => trashNow(t), "Deleting…"); // the more button is an icon: its name while busy (F9)
   async function trashNow(t) {
     if (t.kind === "sub") {
       // A subfolder is only an arrangement: there is nothing of it to put in the Trash, and what
@@ -306,13 +343,31 @@ export function initDashboard(root, deps) {
     deps.gone(within(t));
     if (t.kind === "folder" && view.folder === t.project.id) view.folder = null;
     await deps.refresh();
-    notify(`“${t.title}” is in the Trash. It can be restored from there.`);
+    notify(`“${t.title}” is in the Trash. It can be restored from there.`, null, undoOf([r.data?.trashed], t.title));
+  }
+  /** Undo in a delete's toast, as Figma's (S4-P7, H1; owner, 2026-12-17, "take all"): what that delete put in the Trash comes
+   *  back where it was, in one step, said as Restore says it (F6). The button is the toast's (Canvas's notify): it goes when the
+   *  toast does, and the keyboard goes back where it came from. The bar shows the wait (F5): the toast closes at the press. An
+   *  empty subfolder removed has nothing in the Trash, so its toast has no Undo. */
+  const undoOf = (ids, title) => {
+    const got = ids.filter((id) => typeof id === "string" && id);
+    return got.length ? { label: "Undo", run: () => onBar(() => undoTrash(got, title)) } : null;
+  };
+  async function undoTrash(ids, title) {
+    let back = 0; const why = [];
+    // The last deleted first: a folder before a file that was in it.
+    for (const id of [...ids].reverse()) { const r = await call("/api/trash/restore", { id }); if (r.why) why.push(/[.!?]$/.test(r.why) ? r.why : r.why + "."); else back++; }
+    await deps.refresh();
+    await loadTrash();
+    const n = ids.length;
+    if (n === 1) return notify(back ? `“${title}” is back.` : `“${title}” wasn’t brought back. ${why[0]}`);
+    notify(back === n ? `${n} items are back.` : `${back} of ${n} are back. ${why[0]}`);
   }
 
   // ── The Trash (S4a §3.1, W7): one list, rows selected as files are, Restore and Delete forever from the menu, the bar and ⌫ ──
   async function loadTrash() {
     const got = await deps.getJson("/api/trash").then((r) => (Array.isArray(r?.items) ? r.items : null), () => null);
-    view.trashFailed = !got; // a list that couldn't be read says so (F6), not "The Trash is empty."
+    view.trashFailed = !got; // a list that couldn't be read says so (F6), not “The Trash is empty”
     view.trashed = got || [];
     if (view.trash) render();
   }
@@ -398,11 +453,12 @@ export function initDashboard(root, deps) {
   }
 
   // The menu on a card.
-  let menu = null;
-  const closeMenu = () => { menu?.remove(); menu = null; };
-  const MENU_ICON = { Open: "open", "Share…": "share", Rename: "rename", "Move to…": "move", Delete: "trash", "Details…": "info", "Make an editable copy": "copy", "Download as a zip": "download", Restore: "restore", "Restore to Files": "restore", "Delete forever": "trash" };
+  let menu = null, menuFor = null; // the menu open, and the card (or control) it was opened on
+  const closeMenu = () => { menu?.remove(); menu = null; menuFor = null; };
+  const MENU_ICON = { Open: "open", "Share…": "share", Rename: "rename", "Move to…": "move", Delete: "trash", "Details…": "info", "Make an editable copy": "copy", Duplicate: "copy", "Download as a zip": "download", Restore: "restore", "Restore to Files": "restore", "Delete forever": "trash" };
   function openMenu(x, y, entries, back) {
     closeMenu();
+    menuFor = back || null;
     // An entry: [label, hint, run (none: disabled), tooltip (why it is disabled, or what it does), destroys (F13: red)].
     menu = h("div", { class: "menu", role: "menu", style: `left:${x}px;top:${y}px` }, ...entries.map(([label, hint, run, tip, destroys]) =>
       h("button", { type: "button", role: "menuitem", ...(destroys ? { class: "danger" } : {}), disabled: !run, title: tip || null, onclick: () => { closeMenu(); run(); } }, h("span", {}, MENU_ICON[label] && icon(MENU_ICON[label]), label), hint && h("kbd", {}, hint))));
@@ -468,18 +524,20 @@ export function initDashboard(root, deps) {
     paint();
     if (!dialog.open) dialog.showModal();
   }
+  const cardFocus = (card) => card.focus({ preventScroll: true, focusVisible: !byPointer }); // the menu closed: the keyboard is the card's again (spec §4)
   function cardMenu(card, x, y) {
     const t = itemOf(card);
     if (!t) return;
     if (t.kind === "system") return systemMenu(card, t.system, x, y);
     if (t.kind === "trash") return trashMenu(card, t, x, y);
     const many = pickedItems();
-    if (many.length > 1 && picked.has(keyOf(t))) return openMenu(x, y, [[`${many.length} selected`, "", null], ["Move to…", "", () => moveMany(many)], ["Delete", "⌫", () => trashMany(many), null, true]], card);
+    const files = many.every((x) => x.kind === "file"); // Duplicate is for files only: with a folder among them it says so (F7, #31 spec §1)
+    if (many.length > 1 && picked.has(keyOf(t))) return openMenu(x, y, [[`${many.length} selected`, "", null], ["Duplicate", "", files ? () => { cardFocus(card); duplicateMany(many); } : null, files ? null : "Only files can be duplicated."], ["Move to…", "", () => moveMany(many)], ["Delete", "⌫", () => trashMany(many), null, true]], card);
     const open = ["Open", "", () => card.click()];
     // Who has access is the owner's to decide (and only where there are accounts).
     const access = t.kind === "folder" && deps.me().signedIn && t.project.role === "owner" ? [["Access…", "", () => accessDialog(t.project)]] : [];
     openMenu(x, y, t.project.readOnly ? [open, [deps.me().signedIn ? "You can view and comment" : "You can view", "", null], ...access]
-      : [open, ...access, ...(t.kind === "file" ? [["Share…", "", () => deps.share(t.ref)]] : []), ["Rename", "F2", () => rename(t)], ...(t.kind !== "folder" ? [["Move to…", "", () => move(t)]] : []), ["Delete", "⌫", () => trash(t), null, true]], card);
+      : [open, ...access, ...(t.kind === "file" ? [["Share…", "", () => deps.share(t.ref)]] : []), ["Rename", "F2", () => rename(t)], ...(t.kind === "file" ? [["Duplicate", "", () => { cardFocus(card); duplicateMany([t]); }]] : []), ...(t.kind !== "folder" ? [["Move to…", "", () => move(t)]] : []), ["Delete", "⌫", () => trash(t), null, true]], card);
   }
   root.addEventListener("contextmenu", (e) => {
     const card = itemOf(e.target) && e.target.closest("button");
@@ -554,10 +612,10 @@ export function initDashboard(root, deps) {
   /** Several things to the Trash at once. What cannot go is left, and said. */
   async function trashMany(items) {
     if (items.length === 1) { picked.clear(); return trash(items[0]); }
-    return whileBusy(together(items.map(moreOf)), () => trashManyNow(items));
+    return whileBusy(together(items.map(moreOf), "Deleting…"), () => trashManyNow(items));
   }
   async function trashManyNow(items) {
-    let done = 0; const left = [];
+    let done = 0; const left = [], trashed = [];
     for (const t of items) {
       if (t.project.readOnly) { left.push(`“${t.title}” is read-only`); continue; }
       if (t.kind === "sub") {
@@ -569,11 +627,12 @@ export function initDashboard(root, deps) {
       if (deps.busy(within(t))) { left.push(`“${t.title}” is open with unsaved edits`); continue; }
       const r = await call(...(t.kind === "file" ? ["/api/flow/delete", { flow: t.ref }] : ["/api/project/delete", { project: t.project.id }]));
       if (r.why) { left.push(`“${t.title}”: ${r.why}`); continue; }
-      deps.gone(within(t)); done++;
+      deps.gone(within(t)); done++; trashed.push([r.data?.trashed, t.title]);
     }
     picked.clear();
     await deps.refresh();
-    notify(`${done} ${done === 1 ? "item is" : "items are"} in the Trash${done ? ", and can be restored from there" : ""}.${left.length ? ` Left where ${left.length === 1 ? "it was" : "they were"}: ${left.join("; ")}.` : ""}`);
+    notify(`${done} ${done === 1 ? "item is" : "items are"} in the Trash${done ? ", and can be restored from there" : ""}.${left.length ? ` Left where ${left.length === 1 ? "it was" : "they were"}: ${left.join("; ")}.` : ""}`, null,
+      undoOf(trashed.map(([id]) => id), trashed.length === 1 ? trashed[0][1] : "")); // Undo: what went to the Trash; an empty subfolder removed is not in it
   }
   /** Several files (and subfolders) to one place. A top-level folder is not moved: it is where things are moved to. */
   function moveMany(items) {
@@ -608,6 +667,61 @@ export function initDashboard(root, deps) {
       await deps.refresh();
       notify(`${done} moved to ${label}.${left.length ? ` Left where ${left.length === 1 ? "it was" : "they were"}: ${left.join("; ")}.` : ""}`);
     });
+  }
+  /** Duplicate files (#31, shell-duplicate-spec.md): each copy is made beside its original as “Copy of {name}”, by the server,
+   *  which refuses a file with a held screen by name (D11) and writes nothing for it. The copies become the selection, the first
+   *  brought just into view, and only their cards rise (keepCards). No undo: Delete on the copy is the way back (spec §7). */
+  function duplicateMany(items) {
+    if (items.length === 1) return whileBusy(moreOf(items[0]), () => duplicateNow(items), "Duplicating…"); // the more button is an icon: its name while busy (F9)
+    return whileBusy(together(items.map(moreOf), "Duplicating…"), () => duplicateNow(items));
+  }
+  async function duplicateNow(items) {
+    const one = items.length === 1, left = [], go = [];
+    for (const t of items) {
+      if (t.kind !== "file") { left.push(`“${t.title}”: only files can be duplicated`); continue; }
+      if (t.project.readOnly) { left.push(`“${t.title}” is in a folder you can only view`); continue; }
+      if (deps.busy(within(t))) { if (one) return; left.push(`“${t.title}” is open with unsaved edits`); continue; } // a copy of the disk would leave those edits out (F6); one file: busy says so
+      go.push(t);
+    }
+    let made = [], refused = [];
+    if (go.length) {
+      let res;
+      try { res = await post("/api/flow/duplicate", { flows: go.map((t) => t.ref) }); } catch { return notify(NO_ANSWER); }
+      if (!res.ok) return notify(`It could not be duplicated: ${await refusal(res)}`);
+      ({ made = [], refused = [] } = await res.json().catch(() => ({})));
+    }
+    const titleOf = (ref) => items.find((t) => t.ref === ref)?.title;
+    for (const r of refused) {
+      const title = r.title || titleOf(r.from);
+      left.push(r.reason === "held" ? `“${title}”: a screen holds code` : r.reason === "view-only" ? `“${title}” is in a folder you can only view` : `“${title}”: ${String(r.why || "").replace(/\.$/, "")}`);
+    }
+    if (made.length) await deps.refresh();
+    // The copies become the selection; one not listed here (Recents, a Search it doesn't match) leaves the selection as it was.
+    const cardOf = (ref) => root.querySelector(`.dash-main [data-ref="${CSS.escape(ref)}"]`), shown = made.filter((m) => cardOf(m.created));
+    if (shown.length) {
+      picked.clear(); for (const m of shown) picked.add("file:" + m.created);
+      anchor = "file:" + shown[0].created;
+      markPicked();
+      const first = cardOf(shown[0].created);
+      cardFocus(first); // a ring only when the menu was run from the keys (F2)
+      // Only if it is out of view (L5), measured where it comes to rest: its rise starts 6px low, so for the measure the rise is
+      // put at its end, then back where it was, in the same task (nothing is painted between).
+      const rise = first.getAnimations?.().find((a) => a.animationName === "rise"), was = rise?.currentTime;
+      if (rise) { rise.pause(); rise.currentTime = rise.effect.getComputedTiming().endTime; }
+      first.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+      if (rise) { rise.currentTime = was ?? 0; rise.play(); }
+    }
+    if (one) {
+      const m = made[0], r = refused[0];
+      if (m) {
+        const t = items[0], place = [t.project.name, ...pathOf(t.project, t.place).map((x) => x.name)].join(" / ");
+        return notify(`“${m.name}” is a copy of “${m.title || t.title}”${shown.length ? "" : `, in ${place}`}.`);
+      }
+      if (r) return notify(r.reason === "held" ? `“${r.title || items[0].title}” wasn’t duplicated. ${r.why}` : `It could not be duplicated: ${r.why}`);
+      if (left.length) return notify(`${left[0]}.`);
+      return;
+    }
+    notify(`${made.length ? `${made.length} ${made.length === 1 ? "file" : "files"} duplicated.` : "No files duplicated."}${left.length ? ` Not copied: ${left.join("; ")}.` : ""}`);
   }
   root.addEventListener("keydown", (e) => {
     if (e.target.closest("input, select, textarea") || e.altKey) return;
@@ -811,8 +925,9 @@ export function initDashboard(root, deps) {
   // reads /api/claude once at load. The state is begun here, where the foot is (one's own computer);
   // start() does nothing when it has begun already.
   const loadPlace = async () => { view.place = view.place || await deps.getJson("/api/place").catch(() => null); render(); return view.place; };
+  let checklist = null; // the first-run list (4b.2, checklist.js), where it was loaded
   const settings = initSettings({ h, dialog, post, refusal, notify, getJson: deps.getJson, me: deps.me, byPointer: () => byPointer, place: () => view.place, loadPlace, modelsChanged: deps.modelsChanged,
-    drafts: deps.drafts, saveFiles: deps.saveFiles });
+    drafts: deps.drafts, saveFiles: deps.saveFiles, unsavedFiles: deps.unsavedFiles, restarted: deps.restarted, checklist: () => checklist });
   settings.onFoot((text) => { const el = root.querySelector("#claude-account span"); if (el && el.textContent !== text) el.textContent = text; });
   /** Where a model's action leads (S3 step 3.3, spec §4), read from ACTION_TARGET: Settings ▸ Accounts at the account's row, or
    *  Settings ▸ Models at the model (else the first ChatGPT-account model for sign-in-chatgpt, else the head and Add model).
@@ -823,7 +938,9 @@ export function initDashboard(root, deps) {
   function openAction(action, { model, stop } = {}) {
     const to = typeof action === "string" && Object.hasOwn(ACTION_TARGET, action) ? ACTION_TARGET[action] : undefined;
     if (to === undefined) { deps.log?.("unknown action", String(action)); return null; }
-    if (to === "here") return action === "check-again" ? checkNow({ network: true }) : action === "stop" && typeof stop === "function" ? stop() : null;
+    // A check the server refused (model-state.js gives `refused`: this page's token is out of date) says why in a toast; it
+    // is absent on a server or model-state.js without it (F6).
+    if (to === "here") return action === "check-again" ? checkNow({ network: true }).then((s) => { if (s?.refused) notify(s.refused); return s; }) : action === "stop" && typeof stop === "function" ? stop() : null;
     if (to === "accounts:claude-code") return settings.open({ tab: "accounts", row: "claude" });
     // Without ChatGPT Sites on this server there is no ChatGPT row: Settings ▸ Models, at the model (brief §3).
     // Not known yet (no state read): Accounts, where its slot is decided on the first answer.
@@ -832,10 +949,29 @@ export function initDashboard(root, deps) {
     if (to !== null) deps.log?.("action with no place", `${action}: ${to}`);
     return null;
   }
-  // Claudesign's first run (first-run.js): it shows only where the server says it is due (the export's BAKER_FIRST_RUN).
-  // Step 3's Claude row is Settings' own (mountClaudeRow), passed only once Settings gives it.
-  if (!deps.me().signedIn) { startModelState(); loadPlace().then((place) => initFirstRun({ h, place, post, notify, projects: deps.projects, systems: deps.systems, rootFolder: deps.rootFolder,
-    startEmpty: deps.startEmpty, addSystem, me: deps.me, claudeRow: typeof settings?.mountClaudeRow === "function" ? settings.mountClaudeRow : undefined })); }
+  // Claudesign's first run (first-run.js) shows only where the server says it is due (the export's BAKER_FIRST_RUN sets
+  // /api/place's `firstRun`); step 3's card is Settings' own (agentRows, "Connect your AI", with one row, Claude Code).
+  // The first-run checklist (4b.2; shell-first-run-spec.md §1.1, Claudesign's terms a–c): loaded by a dynamic import inside a
+  // try, only where /api/place has no `firstRun` (Claudesign's export sets it and shows its own first run, and leaves the file
+  // out, so the import throws there and nothing shows). On one's own computer only, as Settings is.
+  if (!deps.me().signedIn) {
+    startModelState();
+    loadPlace().then(async (place) => {
+      if (!place) return;
+      if (place.firstRun != null) {
+        initFirstRun({ h, place, post, refusal, notify, projects: deps.projects, systems: deps.systems, rootFolder: deps.rootFolder,
+          startEmpty: deps.startEmpty, addSystem, me: deps.me, agentRows: typeof settings?.agentRows === "function" ? settings.agentRows : undefined });
+        return;
+      }
+      try {
+        checklist = (await import("./checklist.js")).initChecklist({ h, place: () => view.place, post, refusal, notify, noAnswer: NO_ANSWER,
+          projects: deps.projects, systems: deps.systems, me: deps.me, model: deps.model, addSystem, newFile: () => deps.newFile(null),
+          agentRows: settings.agentRows, modelsOff: () => wordsFor("models-off").line, changed: settings.checklistChanged,
+          // From the editor or a design system's page the dashboard shows as the Home tab shows it: by its own press.
+          home: () => document.querySelector("#tabs .tab.home > button.open")?.click() });
+      } catch {}
+    });
+  }
 
   /** A design system's summary, with Remove: asked for from its own page. */
   async function systemDetails(id) {
@@ -968,7 +1104,7 @@ export function initDashboard(root, deps) {
     /** Model's action (S3's openAction): Check again works here, busy on its button; one that opens Settings closes this first,
      *  with nothing made, as Share's Connect Claude does. */
     const act = (action, button) => {
-      if (ACTION_TARGET[action] === "here") return whileBusy(button, () => checkNow({ network: true }));
+      if (ACTION_TARGET[action] === "here") return whileBusy(button, () => checkNow({ network: true })).then((s) => { if (s?.refused) say(s.refused, "error", button); }); // a refused check: why, in the dialog's line (F6)
       dialog.close(); openAction(action);
     };
 
@@ -1344,19 +1480,151 @@ export function initDashboard(root, deps) {
     const was = document.activeElement, held = was && was.id === "start-text" && root.contains(was) ? [was.selectionStart, was.selectionEnd, was.scrollTop] : null;
     draw();
     markPicked();
+    checklist?.update(); // its steps follow the folder's files and systems (§4.2)
     importHeld?.take(); // a file coming in: the new Import… is busy as the one it replaces
     const box = held && root.querySelector("#start-text");
     if (box) { box.focus({ preventScroll: true }); try { box.setSelectionRange(held[0], held[1]); } catch {} box.scrollTop = held[2]; }
   }
   // The search field is made once and stays in the page across redraws, with the side bar that holds it: a field made anew on
   // each key lost its caret (Chrome typed backwards, WebKit kept the last letter, composition broke). Its value follows view.query.
-  let searchField = null;
+  let searchField = null, searchBox = null; // the box holds the field and its clear button, and is the node kept across redraws
+
+  // A card still shown is kept across redraws, with its thumbnail (owner, 2026-12-16, the card rise): a card made anew played
+  // its entry again (rise: it faded and rose 6px under the pointer, L1, F8) and its picture went blank until drawn again. So a
+  // card enters, and rises, only when it first appears: a view opened (show, `fresh`) or a card added (New file, Import, a
+  // copy). A card that comes back because the search changed does not rise (`still`), as Figma's file browser does not
+  // animate its results (H1). A card that played its rise is still from then on, so moving or showing it again never replays it.
+  let fresh = true; // the next draw makes every card anew: a view is opened
+  let drawnQuery = ""; // the search the page was last drawn with
+  const sigs = new WeakMap(); // a card → its markup as it was made, to tell a card that changed from one that did not
+  const cardKey = (el) => (el.dataset?.ref ? `file:${el.dataset.ref}` : el.dataset?.sub ? `sub:${el.dataset.project}/${el.dataset.sub}` : el.dataset?.folder ? `folder:${el.dataset.folder}` : el.dataset?.system ? `system:${el.dataset.system}` : "");
+  root.addEventListener("animationend", (e) => { if (e.animationName === "rise" && e.target.classList?.contains("file-card")) e.target.classList.add("still"); });
+  /** The live grid `live` takes the cards of `made`: a card already shown stays the same node, its content brought up to date. */
+  function keepCards(live, made, entering) {
+    const shown = [...live.children].filter((c) => !ghosts.has(c));
+    const was = new Map(shown.map((c) => [cardKey(c), c])), at = new Map(shown.map((c, i) => [c, i]));
+    const pairs = [...made.children].map((c) => {
+      const old = was.get(cardKey(c));
+      return [c, !cardKey(c) || !old || old.tagName !== c.tagName || old.className.split(" ")[0] !== c.className.split(" ")[0] || !old.querySelector(":scope > .thumb") !== !c.querySelector(":scope > .thumb") ? null : old];
+    });
+    // The kept cards that stay where they are: the longest run already in order. The others move (order).
+    const kept = pairs.filter(([, old]) => old).map(([, old]) => old), stay = new Set(longestRise(kept.map((old) => at.get(old))).map((i) => kept[i]));
+    order(live, pairs.map(([c, old]) => {
+      if (!old) { if (entering) c.classList.add("still"); return c; }
+      if (!stay.has(old) && !live.moveBefore && ghostFor(old, c)) return c; // moved where a move reloads its picture: see ghostFor
+      if (sigs.get(old) !== sigs.get(c)) refill(old, c);
+      return old;
+    }), stay);
+  }
+  // A kept card whose place changes is moved. Chrome's moveBefore keeps its picture's frame; elsewhere (WebKit, the Mac app) a
+  // frame taken out of the page and put back loads again, and the picture went blank once (L1). There the card is not moved:
+  // the card made for its new place goes in the list (so the order of the page, the keys and screen readers is the order shown),
+  // and the old card stays in the page, out of the flow, over the new one, inert and hidden from screen readers, with its
+  // picture, until the new card's picture has loaded (as a picture redrawn keeps the old one over the new one: picture). Not
+  // CSS order, which would leave Tab, a screen reader and a Shift-click range in the old order; and a frame of another origin
+  // cannot be copied to a still image.
+  const ghosts = new Map(); // an old card left over its new one → { card, box, timer }
+  function ghostFor(old, c) {
+    const was = old.querySelector(":scope > .thumb"), box = c.querySelector(":scope > .thumb");
+    if (!was?.classList.contains("ready") || !drawn.has(was) || !box || box.classList.contains("none")) return false; // no picture to keep
+    if (old.querySelector('[aria-busy="true"]')) return false; // a busy control keeps its node (F5, F2): the card moves
+    if (old === menuFor) closeMenu();
+    const focused = old.contains(document.activeElement);
+    for (const a of [...old.attributes]) if (a.name.startsWith("data-")) old.removeAttribute(a.name); // no longer found as the file's card
+    old.classList.add("ghost"); old.inert = true; old.tabIndex = -1; old.setAttribute("aria-hidden", "true");
+    old.style.cssText = "position:absolute;left:0;top:0;margin:0;box-sizing:border-box;z-index:1;pointer-events:none;transition:none;transform:none";
+    old.parentElement.style.position = "relative"; // laid out from the grid, inside the main area's scroll, so it scrolls with its card
+    c.classList.add("still");
+    ghosts.set(old, { card: c, box, focused, timer: setTimeout(() => unghost(old), 5000) });
+    return true;
+  }
+  /** Lay each old card over its new one (at the end of draw, once the page is in place), or take it away. */
+  function layGhosts() {
+    for (const [g, x] of ghosts) {
+      if (!g.isConnected || !x.card.isConnected || !root.querySelector(".dash-main")?.contains(x.card)) { unghost(g); continue; }
+      if (x.focused) { x.focused = false; x.card.focus({ preventScroll: true, focusVisible: !byPointer }); }
+      // The window's pixels per CSS pixel are measured on the old card itself (moved by 100px), not read from offsetWidth: engines
+      // disagree on what a box inside the --ui zoom reports (view-rect.js), and a ratio of two such reads put the old card off its
+      // new one in WebKit, so it was not seen over it (check-card-rise 6, 2026-12-16).
+      g.style.left = g.style.top = "0px";
+      const o = g.getBoundingClientRect();
+      g.style.left = g.style.top = "100px";
+      const m = g.getBoundingClientRect(), fx = (m.left - o.left) / 100 || 1, fy = (m.top - o.top) / 100 || 1, r = x.card.getBoundingClientRect();
+      g.style.width = `${r.width / fx}px`; g.style.height = `${r.height / fy}px`;
+      g.style.left = `${(r.left - o.left) / fx}px`; g.style.top = `${(r.top - o.top) / fy}px`;
+      if (x.box.classList.contains("ready") || x.box.classList.contains("none")) unghost(g); // its picture is there already
+    }
+  }
+  function unghost(g) {
+    const x = ghosts.get(g);
+    if (!x) return;
+    ghosts.delete(g); clearTimeout(x.timer);
+    const box = g.querySelector(":scope > .thumb");
+    if (box) unpicture(box);
+    g.remove();
+  }
+  /** The new picture of `box` is drawn (or none will be): the old card over it goes. */
+  const pictured = (box) => { for (const [g, x] of ghosts) if (x.box === box) unghost(g); };
+  addEventListener("resize", () => { for (const g of [...ghosts.keys()]) unghost(g); }); // laid out for one width
+  /** A kept card takes a newer card's attributes, content and actions, and keeps its own thumbnail box (and picture). */
+  function refill(old, c) {
+    if (old === menuFor) closeMenu(); // its actions were made for what the card showed
+    sigs.set(old, sigs.get(c));
+    if (acts.has(c)) acts.set(old, acts.get(c));
+    if (drops.has(c)) drops.set(old, drops.get(c)); else drops.delete(old);
+    for (const a of [...old.attributes]) if (a.name !== "class" && a.name !== "aria-pressed" && !c.hasAttribute(a.name)) old.removeAttribute(a.name); // aria-pressed and .picked: markPicked
+    for (const a of c.attributes) if (a.name !== "class") old.setAttribute(a.name, a.value);
+    old.className = c.className + (old.classList.contains("still") ? " still" : "");
+    const box = old.querySelector(":scope > .thumb"), next = c.querySelector(":scope > .thumb");
+    if (box && next && pics.get(box) !== pics.get(next)) {
+      pics.set(box, pics.get(next));
+      if (next.classList.contains("none")) { unpicture(box); box.replaceChildren(); box.removeAttribute("title"); } // no screens now: draw() asks for nothing
+      box.className = next.className + (drawn.has(box) ? " ready" : ""); // a picture drawn stays until the new one has loaded (picture)
+    }
+    // A control busy in it (the more button while its Delete or Duplicate runs) is kept, not replaced: busy holds its press and
+    // its focus until it ends (F5, F2).
+    const busy = [...old.children].filter((x) => x.getAttribute("aria-busy") === "true"), same = (a, b) => a.className.split(" ")[0] === b.className.split(" ")[0];
+    order(old, [...c.childNodes].map((n) => (n === next && box ? box : (n.nodeType === 1 && busy.find((b) => same(b, n))) || n)));
+  }
+  /** Make `want` the children of `parent`, moving as few of those already there as can be: a node taken out of the page and put
+   *  back plays its entry again and loads its frames again. The longest run already in order stays; the rest is put around it.
+   *  Chrome's moveBefore moves a node without taking it out; elsewhere a card moved is marked still, and its picture reloads. */
+  function order(parent, want, keep = null) {
+    const wanted = new Set(want);
+    for (const c of [...parent.childNodes]) if (!wanted.has(c) && !ghosts.has(c)) c.remove(); // an old card over its new one stays until that one's picture has loaded
+    const at = new Map([...parent.childNodes].filter((c) => !ghosts.has(c)).map((c, i) => [c, i])), there = want.filter((c) => at.has(c));
+    const stay = keep || new Set(longestRise(there.map((c) => at.get(c))).map((i) => there[i])); // keep: the run keepCards chose
+    let next = null; // from the end: each node goes just before the one that follows it
+    for (let i = want.length - 1; i >= 0; i--) {
+      const c = want[i];
+      if (!stay.has(c)) {
+        let moved = false;
+        if (at.has(c)) { if (c.classList?.contains("file-card")) c.classList.add("still"); try { if (parent.moveBefore) { parent.moveBefore(c, next); moved = true; } } catch {} }
+        if (!moved) parent.insertBefore(c, next);
+      }
+      next = c;
+    }
+  }
+  /** The places in `xs` of a longest increasing run (not necessarily adjacent). */
+  function longestRise(xs) {
+    const tails = [], prev = [];
+    xs.forEach((x, i) => {
+      let lo = 0, hi = tails.length;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (xs[tails[m]] < x) lo = m + 1; else hi = m; }
+      prev[i] = lo ? tails[lo - 1] : -1; tails[lo] = i;
+    });
+    const out = [];
+    for (let i = tails.length ? tails[tails.length - 1] : -1; i >= 0; i = prev[i]) out.unshift(i);
+    return out;
+  }
+
   function draw() {
-    closeMenu();
-    for (const t of thumbs) t.dispose();
-    thumbs = [];
-    near.disconnect();
-    sized.disconnect();
+    // A menu stays open through a redraw that leaves its card as it was, where it was (L1): a refresh after another action (a copy
+    // made, a file come in) no longer closes a menu just opened. Its card made anew, changed (refill), gone or moved: it closes.
+    const held = menu && menuFor?.isConnected ? { card: menuFor, at: viewRect(menuFor) } : null;
+    if (!held) closeMenu();
+    near.disconnect(); // asked again below, for every box shown that still needs its picture
+    const entering = view.query !== drawnQuery; // cards that come because the search changed do not rise (H1)
     // The place that holds the files kept at the root (Files) is not shown as a folder: its files and its folders are listed
     // at the root, and one of its folders opens under "Files" alone. (Decided 2026-12-02: one way of keeping files; a new
     // folder at the root is a folder inside Files.)
@@ -1374,47 +1642,93 @@ export function initDashboard(root, deps) {
     if (view.systems && !q) {
       crumbs = [h("span", { class: "here" }, "Design systems")];
       items = (view.systemList || []).filter((x) => x.id !== "plain").map(systemCard); // "no design system" is a choice for a folder, not a design system
-      // A list that could not be read says so (F6), not "No design system yet".
-      empty = !view.systemList ? "Loading…" : view.systemsFailed ? NO_ANSWER : deps.me().admin ? "No design system yet. Make one with New design system." : "No design system yet.";
+      // A list that could not be read says so (F6), not “No design systems yet”.
+      empty = !view.systemList ? { line: "Loading…" } : view.systemsFailed ? { line: NO_ANSWER } : deps.me().admin
+        ? { tile: "component", title: "No design systems yet", line: "Screens are built from a design system’s own stylesheet and components.", act: "system" }
+        : { tile: "component", title: "No design systems yet", line: "An administrator can add one." };
     } else if (view.trash && !q) {
       crumbs = [h("span", { class: "here" }, "Trash")];
       items = (view.trashed || []).map(trashRow);
-      empty = !view.trashed ? "Loading…" : view.trashFailed ? NO_ANSWER : "The Trash is empty.";
+      empty = !view.trashed ? { line: "Loading…" } : view.trashFailed ? { line: NO_ANSWER } : { tile: "trash", title: "The Trash is empty", line: "Files and folders you delete are kept here." };
     } else if (q) {
       crumbs = [h("span", { class: "here" }, `Search: ${view.query.trim()}`)];
-      items = everything.filter((f) => `${f.title} ${f.name} ${f.project.name}`.toLowerCase().includes(q)).map(fileCard);
-      empty = "No file matches.";
+      // Folders, then subfolders, then files, in one grid or list, as Figma's search lists folders with files (H1). Design systems
+      // are not searched (Figma doesn't list libraries there either).
+      const named = (x) => x.name.toLowerCase().includes(q);
+      items = [...projects.filter((p) => !p.root && named(p)).map(folderCard),
+        ...projects.filter((p) => !p.root || p === top).flatMap((p) => (p.folders || []).filter(named).map((x) => subCard(x, p))),
+        ...everything.filter((f) => `${f.title} ${f.name} ${f.project.name}`.toLowerCase().includes(q)).map(fileCard)];
+      empty = { tile: "search", title: "No matches", line: "Search looks for names of files and folders, in every folder." };
     } else if (view.recents) {
       crumbs = [h("span", { class: "here" }, "Recents")];
       items = deps.recents().map((ref) => everything.find((f) => f.ref === ref)).filter(Boolean).map(fileCard);
-      empty = "Files you open will be listed here.";
+      empty = { tile: "recents", title: "No recent files", line: "Files you open are listed here.", act: "file" };
     } else if (folder) {
       const trail = [...(folder.root ? [] : [{ name: folder.name, go: { folder: folder.id } }]), ...pathOf(folder, view.sub).map((x) => ({ name: x.name, go: { folder: folder.id, sub: x.id } }))];
       crumbs = [h("button", { onclick: () => show({ folder: null }) }, "Files"), ...trail.flatMap((step, i) => [h("span", { class: "sep" }, "/"),
         i === trail.length - 1 ? h("span", { class: "here" }, step.name) : dropTarget(h("button", { onclick: () => show(step.go) }, step.name), folder, step.go.sub ?? null, step.name)])];
       items = [...subsOf(folder, view.sub).map((x) => subCard(x, folder)), ...flowsOf(folder).filter((f) => (f.folder ?? null) === view.sub).map(fileCard)];
-      empty = folder.readOnly ? "No files here yet." : "No files yet. Start one with New file.";
+      const here = view.sub ? pathOf(folder, view.sub).at(-1)?.name ?? folder.name : folder.name;
+      empty = folder.readOnly ? { tile: "folder", title: "No files here yet", line: "You can only view this folder." }
+        : { tile: "folder", title: ["No files in “", here, "”"], line: "Files you make here are kept in this folder.", act: "file" };
     } else {
       crumbs = [h("span", { class: "here" }, "Files")];
       items = [...projects.filter((p) => !p.root).map(folderCard), ...(top ? [...subsOf(top, null).map((x) => subCard(x, top)), ...flowsOf(top).filter((f) => (f.folder ?? null) === null).map(fileCard)] : [])];
-      empty = "Nothing here yet. Start with New file.";
+      empty = { tile: "file", title: "No files yet", line: "Make one from a request, or start with an empty screen.", act: "file" };
     }
 
     if (!searchField) {
-      searchField = h("input", { type: "search", placeholder: "Search", "aria-label": "Search files", title: "Search files by name, in every folder" });
+      searchField = h("input", { type: "search", placeholder: "Search", "aria-label": "Search", title: "Search files and folders by name, in every folder" });
+      // Baker's own clear, not the system's (F4): shown only with text; the field keeps its room for it at all times (L1).
+      const clear = h("button", { type: "button", class: "clear", hidden: true, "aria-label": "Clear search (Esc)", title: "Clear search (Esc)",
+        onclick: () => { emptied(); searchField.focus(); } }, icon("close", { size: 12 }));
+      const emptied = () => { searchField.value = ""; view.query = ""; render(); };
       searchField.addEventListener("input", () => { view.query = searchField.value; render(); });
+      searchField.addEventListener("keydown", (e) => { if (e.key === "Escape" && searchField.value && !e.isComposing) { e.preventDefault(); emptied(); } }); // the focus stays
+      searchBox = h("div", { class: "dash-search" }, searchField, clear);
     }
-    const search = searchField;
-    if (search.value !== view.query) search.value = view.query;
+    const search = searchBox;
+    if (searchField.value !== view.query) searchField.value = view.query;
+    search.lastElementChild.hidden = !searchField.value;
     // Everything but the field is replaced around it: removing it, even to put it back, would take its focus and caret.
     const place = (side, main) => {
+      for (const c of main.querySelectorAll(".file-card")) sigs.set(c, c.outerHTML); // as made, before anything marks it
       const kept = search.parentNode;
       if (!kept || kept.parentNode !== root) { side.prepend(search); return root.replaceChildren(side, main); }
       while (search.previousSibling) search.previousSibling.remove();
       while (search.nextSibling) search.nextSibling.remove();
       kept.append(...side.childNodes);
-      for (const c of [...root.children]) if (c !== kept) c.remove();
-      root.append(main);
+      // The main area is kept, with its scroll (L5), when it showed cards and shows cards again: the grids are brought up to date
+      // in place (keepCards), and the rest around them is made anew. A view opened (fresh) is made anew, every card rising.
+      const was = [...root.children].find((c) => c !== kept && c.classList.contains("dash-main")), from = !fresh && was?.querySelector(":scope > .file-groups"), to = main.querySelector(":scope > .file-groups");
+      if (from && to) {
+        const part = (el, cls) => (cls === "folder-grid" || cls === "file-grid" ? el.querySelector(`:scope > .${cls}`) : null);
+        order(from, [...to.children].map((c) => { const live = part(from, c.className); if (!live) return c; keepCards(live, c, entering); return live; }));
+        was.className = main.className;
+        order(was, [...main.childNodes].map((c) => (c === to ? from : c)));
+        main = was;
+      } else if (!fresh && entering) for (const c of main.querySelectorAll(".file-card")) c.classList.add("still"); // back from “No matches”
+      for (const c of [...root.children]) if (c !== kept && c !== main) c.remove();
+      if (main !== was) root.append(main);
+    };
+    // The header's two New buttons, made by one function so an empty view's own copy (P13) is the same button: class, label,
+    // icon and handler; only its id differs.
+    const newFileButton = (id) => h("button", { id, class: "primary", title: "New file: from a request, or empty", onclick: () => deps.newFile(folder && !folder.readOnly ? folder.id : null) }, icon("plus", { size: 14 }), "New file");
+    const newSystemButton = (id) => h("button", { id, class: "primary", disabled: !deps.me().admin, title: !deps.me().admin ? "Only an administrator can add a design system" : "New design system: from scratch, a Claude artifact, a folder, a zip or a stylesheet", onclick: addSystem }, icon("plus", { size: 14 }), "New design system");
+    // An empty view (P13, shell-first-run-spec.md §6; owner, 2026-12-17): a centred block that leads with the view's New action,
+    // as Figma's empty file browser does (H1). A tile, a title, a line, and the header's own primary button where the view can
+    // make something; Loading… and a list that couldn't be read are the line alone. No word names the app: Claudesign shows the
+    // same block. A folder's name in the title is cut with “…” and is whole in the tooltip (V2).
+    const emptyBlock = (e) => {
+      const title = e.title && (Array.isArray(e.title)
+        ? h("p", { class: "title", title: e.title.join("") }, e.title[0], h("span", { class: "name" }, e.title[1]), e.title[2])
+        : h("p", { class: "title" }, e.title));
+      // Its room (.dash-empty-room) gives way to the first-run checklist while it is open: the block is centred left of the panel
+      // (shell-first-run-spec.md §6, the ruling of 2026-12-19).
+      return h("div", { class: "dash-empty-room" }, h("div", { class: "dash-empty" },
+        e.tile && h("span", { class: "tile", "aria-hidden": "true" }, icon(e.tile)),
+        title, h("p", { class: "line" }, e.line),
+        e.act === "file" ? newFileButton("empty-new-file") : e.act === "system" ? newSystemButton("empty-add-system") : null));
     };
     const nav = (label, glyph, on, go) => h("button", { class: "nav", "aria-current": on ? "page" : "false", onclick: go }, icon(glyph), label);
     const layout = (name, label) => h("button", { role: "radio", "aria-checked": String(view.layout === name), "aria-label": `${label} view`, title: `${label} view`, onclick: () => {
@@ -1440,8 +1754,8 @@ export function initDashboard(root, deps) {
         h("header", {}, h("h1", {}, ...crumbs), h("span", { class: "spacer" }),
           // The Trash offers only Empty Trash (S4a §3.1): nothing is made, imported or laid out there.
           ...(view.trash && !q ? [(view.trashed || []).length > 0 && h("button", { id: "empty-trash", disabled: !view.trashed.some((x) => x.canDelete), title: view.trashed.some((x) => x.canDelete) ? "Delete everything in the Trash forever" : "Only a folder’s owner can delete these forever", onclick: emptyTrash }, icon("trash"), "Empty Trash")]
-          : view.systems && !q ? [h("button", { id: "add-system", class: "primary", disabled: !deps.me().admin, title: !deps.me().admin ? "Only an administrator can add a design system" : "New design system: from scratch, a Claude artifact, a folder, a zip or a stylesheet", onclick: addSystem }, icon("plus", { size: 14 }), "New design system")] : [
-          h("button", { id: "new-file", class: "primary", title: "New file: from a request, or empty", onclick: () => deps.newFile(folder && !folder.readOnly ? folder.id : null) }, icon("plus", { size: 14 }), "New file"),
+          : view.systems && !q ? [newSystemButton("add-system")] : [
+          newFileButton("new-file"),
           // A Baker file from its .zip (Shell S1): where New file would put one. Busy while it comes in, whether chosen here or dropped.
           h("button", { id: "import-file", type: "button", disabled: !!folder?.readOnly && !q && !view.recents && !view.trash,
             title: folder?.readOnly && !q && !view.recents && !view.trash ? "You can only view this folder" : "Import a Claudesign file from its .zip. You can also drop the .zip on your files.",
@@ -1457,7 +1771,12 @@ export function initDashboard(root, deps) {
               show({ folder: null }); newSub(root);
             }) }, icon("folder"), "New folder"),
           h("div", { class: "segmented icons", role: "radiogroup", "aria-label": "Layout" }, layout("grid", "Grid"), layout("list", "List"))])),
-        page ? page : items.length ? listing(items, (view.layout === "list" && !(view.systems && !q)) || (view.trash && !q), view.trash && !q) : h("p", { class: "empty" }, empty)));
+        page ? page : items.length ? listing(items, (view.layout === "list" && !(view.systems && !q)) || (view.trash && !q), view.trash && !q) : emptyBlock(empty)));
+    fresh = false; drawnQuery = view.query;
+    if (menu && held) { const now = held.card.isConnected && root.querySelector(".dash-main")?.contains(held.card) ? viewRect(held.card) : null; if (!now || Math.abs(now.top - held.at.top) > 0.5 || Math.abs(now.left - held.at.left) > 0.5) closeMenu(); }
+    layGhosts();
+    for (const box of [...drawn.keys()]) if (!box.isConnected) unpicture(box); // a card no longer shown: its thumbnail goes
+    for (const box of root.querySelectorAll(".dash-main .file-card .thumb:not(.none)")) if (drawn.get(box)?.want !== pics.get(box) && asked.get(box) !== pics.get(box)) near.observe(box);
   }
 
   // The new-file page: say what to design, attach what to work from, and choose where the file is kept, the design system
@@ -1522,7 +1841,7 @@ export function initDashboard(root, deps) {
       const key = `${text}|${o?.label || ""}`;
       if (key === hintKey) return;
       hintKey = key;
-      hint.replaceChildren(text, ...(o?.label ? [" ", h("button", { type: "button", class: "quiet", id: "start-action", onclick: (e) => (ACTION_TARGET[o.action] === "here" ? whileBusy(e.currentTarget, () => checkNow({ network: true })) : openAction(o.action)) }, o.label)] : []));
+      hint.replaceChildren(text, ...(o?.label ? [" ", h("button", { type: "button", class: "quiet", id: "start-action", onclick: (e) => (ACTION_TARGET[o.action] === "here" ? whileBusy(e.currentTarget, () => checkNow({ network: true })).then((s) => { if (s?.refused) notify(s.refused); }) /* a refused check: why, in a toast (F6) */ : openAction(o.action)) }, o.label)] : []));
     };
     /** Readiness as it is now: which start is filled, what is off and why. Only colours change, never a size or a place (L1). */
     const paintGate = () => {
@@ -1533,14 +1852,11 @@ export function initDashboard(root, deps) {
       if (isOff) { go.title = goStart.title = why(); } else { go.title = way() === "plan" ? "Plan the screens (Enter)" : "Build it now (Enter)"; if (stop) goStart.title = "Type what to design first"; else goStart.removeAttribute("title"); }
       paintHint();
     };
-    // What starting it this way has cost before (spec-cost-estimate.md §4): Quick plans, then builds; Plan first writes the plan.
-    const cost = deps.costLine?.(() => ({ what: way() === "plan" ? "plan" : "quick" })) || null;
     const ways = h("div", { class: "ways", id: "start-way", role: "radiogroup", "aria-label": "How to start" },
       ...[["quick", "Quick", "Make the file now and build in its chat. Claudesign asks you as it goes."], ["plan", "Plan first", "Claudesign writes a plan of the screens and their states for you to approve before anything is built."]].map(([id, label, title]) =>
         h("button", { type: "button", role: "radio", "data-way": id, title, onclick: () => { try { localStorage.setItem("baker.start", id); } catch {} sayWay(); } }, label)));
     const sayWay = () => { const w = way(); for (const b of ways.children) b.setAttribute("aria-checked", String(b.dataset.way === w));
       go.querySelector(".sr").textContent = goStart.textContent = w === "plan" ? "Plan the screens" : "Build it now";
-      cost?.redraw();
       paintGate(); };
     sayWay();
     const files = h("div", { class: "files", id: "start-files" });
@@ -1553,7 +1869,7 @@ export function initDashboard(root, deps) {
     const send = async (button = go) => {
       const request = box.value.trim();
       if (blocked() || !system.value || busyNow()) return;
-      const project = await whileBusy(button, place); // the folder it goes in is found or made first: the button is busy meanwhile
+      const project = await whileBusy(button, place, button === go ? "Asking…" : ""); // the folder it goes in is found or made first: the button is busy meanwhile. Send is an icon: "Asking…" is its name then (F9), as the chat's Send
       if (!project) return;
       const o = { request, project, profile: system.value, device: size.value, files: start.files.splice(0) }, plan = way() === "plan";
       leave(); render(); // home again under the plan's dialog; a quick start opens the file
@@ -1581,7 +1897,6 @@ export function initDashboard(root, deps) {
         where, system, size, h("span", { class: "spacer" })),
         h("div", { class: "under", id: "start-run" }, h("span", { class: "start-model", id: "start-model" }, picker), h("span", { class: "spacer" }), ways, go)),
       h("div", { class: "start-row", id: "start-row" }, emptyStart, goStart),
-      h("div", { id: "start-cost" }, cost),
       !readyAtOpen ? null : h("div", { class: "starters" }, idea("A new flow, every state", "Resetting a password: enter the email, confirm, and the result. Include the empty, loading and error states."),
         idea("Recreate a screenshot", "Recreate the attached screenshot with our components and tokens. Keep its content; fix what breaks our rules."), idea("One screen", "A screen that shows a profile: photo, name, recent activity, and a way to edit it.")),
       hint);
@@ -1592,7 +1907,7 @@ export function initDashboard(root, deps) {
    *  it is, as openAction("open-models") does. */
   function show(at = {}) {
     if (at.models) { openAction("open-models"); const { models, ...rest } = at; if (!Object.keys(rest).length) return; at = rest; }
-    landed = true;
+    landed = true; fresh = true;
     picked.clear(); anchor = null;
     view.creating = at.creating || null;
     view.folder = at.folder ?? null;

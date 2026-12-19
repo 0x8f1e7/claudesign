@@ -1,24 +1,38 @@
 // Components made in a file, and their linked instances (Pages, step 3; PLAN.md "Pages in a file").
 //
 // A component is one of the file's frames, given a name. An instance of it, in a screen or another frame, is the
-// component's markup written out in full, so a screen still renders alone, exports and syncs as it always did:
+// component's markup written out in full, so a screen still renders alone, exports and syncs as it always did. It has two
+// forms, and both are read:
 //
+//   the layer form (owner, 2026-12-17, C19, as Figma's): the component's one top element is the instance itself, with no
+//   element around it, so the screen's own CSS (a child rule such as `.app>.bar`) keeps matching it (D2):
+//   <nav class="bar" data-bk-instance="TabBar" data-layer="fq4pqm" data-bk-of="r00t01" data-bk-overrides='{…}'>
+//     …the component's top element's children, each element with data-bk-of…
+//   </nav>
+//   Its data-bk-of is its key in the component (Q-d, file structure as D3's sub-line says), which also tells it from a wrap.
+//
+//   the wrapped form, before: a <div> around the component's body. A component with several top elements keeps it (Q-a):
 //   <div data-bk-instance="ProgramBlock" data-bk-overrides='{"k2x9qa":{"text":"50.000 đ"}}'>
 //     …the component's body, each element with data-bk-of="<the component's layer id>"…
 //   </div>
 //
-// A screen's layer ids (data-layer) are unique in it, so an instance's elements carry none: the instance is one layer
-// of the screen, and data-bk-of says which element of the component each one is: a layer by its id, any other element
-// by the nearest layer around it and its place under it ("k2x9qa.0.1"). What the designer (or a model) changed on an
-// instance is an override, kept by that key: the text of an element that holds only text, and its attributes. When the
-// component is saved, every instance is written out again from it, its overrides put back.
+// The keys are the same in both forms, so data-bk-overrides means the same in each. A screen's layer ids (data-layer) are
+// unique in it, so an instance's elements carry none: the instance is one layer of the screen, and data-bk-of says which
+// element of the component each one is: a layer by its id, any other element by the nearest layer around it and its place
+// under it ("k2x9qa.0.1"). What the designer (or a model) changed on an instance is an override, kept by that key: the text of
+// an element that holds only text ({ text } or { lines }), its style declaration by declaration ({ style: { name: value, or null
+// for one taken away } }), its classes name by name ({ classes: { add, remove } }) and its other attributes ({ attrs }) (owner,
+// 2026-12-17, Q1, as Figma's: an instance's fill changed still takes the component's later padding). A whole attrs.style or
+// attrs.class, as kept before or written by a model, still applies, and is written back by name at the next write-out. Where an
+// instance sits in its screen (position, margin, flex…) is never an override. When the component is saved, every instance is
+// written out again from it, its overrides put back.
 //
 // A component's texts are layers with ids of their own (owner, 2026-12-05, D1): an instance written before had their old keys
 // (by place, "k2x9qa.0.1"); they are read as the new ones (rekey), so no override is lost. A text's override is its words,
 // line breaks included: { text } for one line, { lines: [...] } for several, a <br> between each (D3).
 //
-// Instances are placed only by a model (owner, 2026-12-02): it writes <div data-bk-instance="Name"></div> and Baker
-// fills it. By hand: Edit component, and Detach (the instance becomes plain markup).
+// A model places an instance by writing <div data-bk-instance="Name"></div> (owner, 2026-12-02), and Baker fills it. By hand:
+// Edit component, and Detach (the instance becomes plain markup).
 
 import { ruleLayer } from "./layers.js";
 
@@ -37,8 +51,113 @@ const putLines = (el, lines) => { const doc = el.ownerDocument; el.replaceChildr
 const LINES_MAX = 200;
 // An override is written by a model too: none of what Baker refuses in a model's markup (app.js vet).
 const safe = (name, value) => !/^on|^srcdoc$/i.test(name) && !(/^(href|src|action|formaction|xlink:href)$/i.test(name) && /^\s*(javascript|vbscript):/i.test(String(value)));
-/** The instance an element belongs to: a nested instance's own wrap belongs to the one around it. */
-const ownerOf = (el) => (el.hasAttribute(INSTANCE) ? el.parentElement : el)?.closest(`[${INSTANCE}]`) || null;
+// An override per CSS declaration and per class name (owner, 2026-12-17, Q1 of ux's instance root ruling, as Figma's): { style:
+// { "background-color": "var(--x)", padding: null }, classes: { add: [...], remove: [...] } }, so the component's other declarations
+// and classes keep following. A whole `attrs.style` or `attrs.class` (what was kept before, and what a model may write) is put
+// back first, whole, as it always was; these go on top of it.
+/** A style attribute's declarations, in order: property (lower case) → value. A ; inside quotes or brackets is a value's. */
+export function declarationsOf(text) {
+  const out = new Map();
+  let depth = 0, quote = "", from = 0;
+  const take = (part) => { const i = part.indexOf(":"); if (i > 0) { const k = part.slice(0, i).trim().toLowerCase(), v = part.slice(i + 1).trim(); if (k && v) { out.delete(k); out.set(k, v); } } };
+  for (let i = 0; i <= text.length; i++) {
+    const c = text[i];
+    if (i === text.length || (c === ";" && !depth && !quote)) { take(text.slice(from, i)); from = i + 1; }
+    else if (quote) { if (c === quote && text[i - 1] !== "\\") quote = ""; }
+    else if (c === '"' || c === "'") quote = c;
+    else if (c === "(") depth++;
+    else if (c === ")") depth = Math.max(0, depth - 1);
+  }
+  return out;
+}
+const PROPERTY = /^(--)?[a-z][a-z0-9-]*$/;
+// Where an instance sits in its screen, as Figma's instance position (ux's instance root ruling, 2026-12-17, 2): written on
+// its own element as any layer's (C13), never an override: never compared, never reset, kept through every write-out.
+const PLACE = /^(position|left|top|right|bottom|inset(-.+)?|margin(-.+)?|flex|flex-grow|flex-shrink|flex-basis|align-self|justify-self|order|grid-area|grid-(row|column)(-start|-end)?|z-index)$/;
+export const isPlace = (name) => PLACE.test(name);
+/** What a style changes on another, declaration by declaration: a value set, or null for one taken away. place: leave out
+ *  where the element sits. */
+function styleDiff(now, then, place = false) {
+  const a = declarationsOf(now), b = declarationsOf(then), out = {}, keep = (k) => !(place && PLACE.test(k));
+  for (const [k, v] of a) if (keep(k) && b.get(k) !== v) out[k] = v;
+  for (const k of b.keys()) if (keep(k) && !a.has(k)) out[k] = null;
+  return out;
+}
+/** What a class list changes on another: the names added and taken away, or null. */
+function classDiff(now, then) {
+  const a = now.split(/\s+/).filter(Boolean), b = then.split(/\s+/).filter(Boolean), add = a.filter((n) => !b.includes(n)), remove = b.filter((n) => !a.includes(n));
+  return add.length || remove.length ? { ...(add.length ? { add } : {}), ...(remove.length ? { remove } : {}) } : null;
+}
+/** An element's place declarations, as a style override puts them (kept through a write-out). */
+const placeOf = (el) => Object.fromEntries([...declarationsOf(el.getAttribute("style") || "")].filter(([k]) => PLACE.test(k)));
+/** What an element that becomes the layer form carried of its own (a placeholder a model wrote, Q-e; a wrap's own attribute) as
+ *  an override of the component's top element, in the per-name shape; its place declarations stay its place. */
+function ownAsOverride(el, top) {
+  const attrs = {}, style = {}, add = [], mine = (top.getAttribute("class") || "").split(/\s+/);
+  for (const a of el.attributes) {
+    if (!ownAttr(a.name)) continue;
+    if (a.name === "style") { for (const [k, v] of declarationsOf(a.value)) if (!PLACE.test(k)) style[k] = v; }
+    else if (a.name === "class") add.push(...a.value.split(/\s+/).filter((n) => n && !mine.includes(n)));
+    else attrs[a.name] = a.value;
+  }
+  // In the order overridesOf writes them, so the first write-out leaves the JSON as it is.
+  return { ...(Object.keys(attrs).length ? { attrs } : {}), ...(Object.keys(style).length ? { style } : {}), ...(add.length ? { classes: { add } } : {}) };
+}
+/** Two overrides of one element as one: b's on top of a's. */
+const merged = (a = {}, b = {}) => {
+  const o = { ...a, ...b };
+  if (a.attrs || b.attrs) o.attrs = { ...a.attrs, ...b.attrs };
+  if (a.style || b.style) o.style = { ...a.style, ...b.style };
+  if (a.classes || b.classes) { const add = [...new Set([...(a.classes?.add || []), ...(b.classes?.add || [])])], remove = [...new Set([...(a.classes?.remove || []), ...(b.classes?.remove || [])])]; o.classes = { ...(add.length ? { add } : {}), ...(remove.length ? { remove } : {}) }; }
+  return o;
+};
+const putStyle = (el, style) => {
+  if (!style || typeof style !== "object" || Array.isArray(style) || !Object.keys(style).length) return;
+  const decls = declarationsOf(el.getAttribute("style") || "");
+  for (const [k, v] of Object.entries(style)) {
+    const name = String(k).toLowerCase();
+    if (!PROPERTY.test(name)) continue;
+    if (v === null) decls.delete(name); else if (typeof v === "string" && v.trim() && !/[;{}]/.test(v.replace(/\([^)]*\)|"[^"]*"|'[^']*'/g, ""))) decls.set(name, v.trim());
+  }
+  if (decls.size) el.setAttribute("style", [...decls].map(([k, v]) => `${k}: ${v}`).join("; ")); else el.removeAttribute("style");
+};
+const putClasses = (el, classes) => {
+  const names = (list) => (Array.isArray(list) ? list.filter((n) => typeof n === "string" && /^[^\s]+$/.test(n)) : []);
+  if (!classes || typeof classes !== "object" || !(names(classes.add).length || names(classes.remove).length)) return;
+  const gone = new Set(names(classes.remove)), now = (el.getAttribute("class") || "").split(/\s+/).filter((n) => n && !gone.has(n));
+  for (const n of names(classes.add)) if (!now.includes(n)) now.push(n);
+  if (now.length) el.setAttribute("class", now.join(" ")); else el.removeAttribute("class");
+};
+/** The instance an element belongs to: a nested instance's own element belongs to the one around it. */
+export const ownerOf = (el) => (el.hasAttribute(INSTANCE) ? el.parentElement : el)?.closest(`[${INSTANCE}]`) || null;
+const nestedIn = (el) => !!el.parentElement?.closest(`[${INSTANCE}]`);
+/** What an instance is written from: a component's body's elements, not its scripts. */
+const topOf = (body) => [...body.children].filter((c) => !/^(script|noscript)$/i.test(c.localName));
+/** The component's one top element, or null when it has none or several: then its instances keep the wrapped form (Q-a). */
+export const rootOf = (body) => { const t = topOf(body); return t.length === 1 ? t[0] : null; };
+/** The key the component's one top element has (what the layer form's own data-bk-of says), or null. */
+export const rootKeyOf = (body) => { const r = rootOf(body); return r ? [...keyed(body)].find(([, el]) => el === r)?.[0] ?? null : null; };
+/** An instance a model left empty: the tie and nothing else (no key of its own, no element in it). */
+export const isPlaceholder = (el) => el.hasAttribute(INSTANCE) && !el.hasAttribute(OF) && !el.firstElementChild;
+/** How an instance is written: "layer", "wrap" or "placeholder". Outside any other instance, the layer form is the one with a key
+ *  of its own (Q-d); a wrap never has one. Inside one, every element has that instance's key: the wrap is the one holding the
+ *  component's top element as its child, keyed as the component keys it (body given), else the plain div with no attribute of
+ *  its own. */
+export function formOf(el, body = null) {
+  if (isPlaceholder(el)) return "placeholder";
+  if (!nestedIn(el)) return el.hasAttribute(OF) ? "layer" : "wrap";
+  if (body) {
+    const key = rootKeyOf(body), first = el.firstElementChild;
+    return key !== null && !(first && ownerOf(first) === el && first.getAttribute(OF) === key) ? "layer" : "wrap";
+  }
+  return [...el.attributes].some((a) => ownAttr(a.name)) ? "layer" : "wrap";
+}
+/** The tie an instance carries (its id in the screen, its component, its overrides, and its key when it has one) moved to the
+ *  element that replaces it. */
+const carry = (from, to, key) => {
+  for (const name of [LAYER, INSTANCE, OVERRIDES]) if (from.hasAttribute(name)) to.setAttribute(name, from.getAttribute(name)); else to.removeAttribute(name);
+  if (key == null) to.removeAttribute(OF); else to.setAttribute(OF, key);
+};
 
 /** Every element under a root by its key, as data-bk-of names it; not into an instance inside (it has keys of its own).
  *  then: the keys as they were before texts had ids (a text's id is not its key: only a layer by the design system's rule). */
@@ -64,66 +183,117 @@ function rekey(body) {
   return (key) => { if (now.has(key)) return key; then ||= keyed(body, true); return byEl.get(then.get(key)) ?? key; };
 }
 
+/** The element of a component (its body) that an instance's element of this key (data-bk-of) is, or null: what its link is
+ *  read against (component links spec, 2026-12-17, §3). */
+export const partByKey = (body, key) => keyed(body).get(rekey(body)(key)) || null;
+
 /** The overrides an instance carries: as recorded, or, given the component as it was when the instance was last
  *  written, everything the instance now differs from it in. */
 export function overridesOf(wrap, before) {
   let kept = {};
   try { const o = JSON.parse(wrap.getAttribute(OVERRIDES) || "{}"); if (o && typeof o === "object" && !Array.isArray(o)) kept = o; } catch {}
   if (!before) return kept;
-  const out = {}, then = keyed(before), named = rekey(before);
-  for (const el of wrap.querySelectorAll(`[${OF}]`)) {
-    if (ownerOf(el) !== wrap) continue; // a nested instance keeps its own
-    const id = named(el.getAttribute(OF)), was = then.get(id);
-    if (!was) { const k = el.getAttribute(OF); if (kept[k]) out[k] = kept[k]; continue; }
+  const out = {}, then = keyed(before), named = rekey(before), layer = formOf(wrap, before) === "layer";
+  // In the layer form the instance's own element is the component's top element: compared too, under that element's key (in
+  // another instance its data-bk-of is that instance's key, so the key is read from the component).
+  const rootKey = layer ? rootKeyOf(before) ?? wrap.getAttribute(OF) : null;
+  for (const el of [...(layer ? [wrap] : []), ...wrap.querySelectorAll(`[${OF}]`)]) {
+    if (el !== wrap && ownerOf(el) !== wrap) continue; // a nested instance keeps its own
+    const k = el === wrap ? rootKey : el.getAttribute(OF), id = named(k), was = then.get(id);
+    if (!was) { if (kept[k]) out[k] = kept[k]; continue; }
     const o = {};
     if (onlyText(el) && onlyText(was)) {
       const a = linesOf(el), b = linesOf(was);
       if (a.length !== b.length || a.some((l, i) => l !== b[i])) { if (a.length > 1) o.lines = a; else o.text = a[0]; }
     }
-    const attrs = {};
-    for (const a of el.attributes) if (ownAttr(a.name) && was.getAttribute(a.name) !== a.value) attrs[a.name] = a.value;
-    for (const a of was.attributes) if (ownAttr(a.name) && !el.hasAttribute(a.name)) attrs[a.name] = null;
+    const attrs = {}, perName = (n) => n === "style" || n === "class";
+    for (const a of el.attributes) if (ownAttr(a.name) && !perName(a.name) && was.getAttribute(a.name) !== a.value) attrs[a.name] = a.value;
+    for (const a of was.attributes) if (ownAttr(a.name) && !perName(a.name) && !el.hasAttribute(a.name)) attrs[a.name] = null;
     if (Object.keys(attrs).length) o.attrs = attrs;
+    // style by declaration and class by name (Q1): the instance's own element leaves out where it sits in its screen (ruling 2).
+    const style = styleDiff(el.getAttribute("style") || "", was.getAttribute("style") || "", el === wrap && layer);
+    if (Object.keys(style).length) o.style = style;
+    const classes = classDiff(el.getAttribute("class") || "", was.getAttribute("class") || "");
+    if (classes) o.classes = classes;
     if (Object.keys(o).length) out[id] = o;
   }
   return out;
 }
 
-/** Write an instance out from its component (its body), its overrides put back.
- *  Returns the component's layer ids an override was kept for that the component no longer has. */
-export function fillInstance(wrap, body, overrides = {}) {
-  const doc = wrap.ownerDocument, named = rekey(body);
+/** Write an instance out from its component (its body), its overrides put back, in the form asked: "layer" or "wrap"; by
+ *  default the form it is in, a placeholder wrapped. The layer form needs a component with one top element; with several it is
+ *  wrapped (Q-a). Returns { el, lost }: the instance's element (a new one when its tag had to change: the layer form takes the
+ *  top element's tag, and a wrap is a div), and the component's layer ids an override was kept for that the component no
+ *  longer has. */
+export function fillInstance(wrap, body, overrides = {}, { form = null } = {}) {
+  const doc = wrap.ownerDocument, named = rekey(body), was = formOf(wrap, body), nested = nestedIn(wrap);
+  let to = form || (was === "placeholder" ? "wrap" : was);
+  if (to === "layer" && !rootOf(body)) to = "wrap";
   overrides = Object.fromEntries(Object.entries(overrides).map(([id, o]) => [named(id), o]));
-  wrap.replaceChildren(...[...body.childNodes].filter((n) => !(n.nodeType === 1 && /^(script|noscript)$/i.test(n.localName))).map((n) => doc.importNode(n, true)));
+  // The component's body copied and keyed in a box: the same keys whichever form the instance takes.
+  const box = doc.createElement("div");
+  box.append(...[...body.childNodes].filter((n) => !(n.nodeType === 1 && /^(script|noscript)$/i.test(n.localName))).map((n) => doc.importNode(n, true)));
+  const parts = keyed(box);
+  for (const [id, el] of parts) { el.setAttribute(OF, id); el.removeAttribute(LAYER); }
+  let el = wrap, place = null;
+  if (to === "wrap") {
+    // From the layer form (its component now has several top elements): a div takes the tie, its key only inside another instance.
+    if (was === "layer") { el = doc.createElement("div"); carry(wrap, el, nested ? wrap.getAttribute(OF) : null); wrap.replaceWith(el); }
+    el.replaceChildren(...box.childNodes);
+  } else {
+    const top = box.firstElementChild, key = top.getAttribute(OF), own = nested ? wrap.getAttribute(OF) : key;
+    // Kept through the write-out: where the instance sits (ruling 2); and what a placeholder or a wrap carried of its own
+    // becomes an override of the top element (Q-e), under the overrides it already had.
+    place = placeOf(wrap);
+    if (was !== "layer") { const mine = ownAsOverride(wrap, top); if (Object.keys(mine).length) overrides[key] = merged(mine, overrides[key]); }
+    if (top.localName === wrap.localName && top.namespaceURI === wrap.namespaceURI) {
+      // Filled in place: the element (and what holds it) stays. Its attributes become the top element's, in the order a new
+      // element gets them below, then its tie: a fill of what is already filled writes the same bytes (C8).
+      const tie = wrap.cloneNode(false);
+      for (const a of [...wrap.attributes]) wrap.removeAttribute(a.name);
+      for (const a of [...top.attributes]) wrap.setAttribute(a.name, a.value);
+      carry(tie, wrap, own);
+      wrap.replaceChildren(...top.childNodes);
+    } else { el = top; carry(wrap, el, own); wrap.replaceWith(el); }
+    parts.set(key, el);
+  }
   const seen = new Set();
-  for (const [id, el] of keyed(wrap)) {
+  for (const [id, part] of parts) {
     seen.add(id);
-    el.setAttribute(OF, id); el.removeAttribute(LAYER);
     const o = overrides[id];
     if (!o) continue;
-    if (Array.isArray(o.lines) && o.lines.length <= LINES_MAX && o.lines.every((l) => typeof l === "string") && onlyText(el)) putLines(el, o.lines);
-    else if (typeof o.text === "string" && onlyText(el)) el.textContent = o.text;
+    if (Array.isArray(o.lines) && o.lines.length <= LINES_MAX && o.lines.every((l) => typeof l === "string") && onlyText(part)) putLines(part, o.lines);
+    else if (typeof o.text === "string" && onlyText(part)) part.textContent = o.text;
     for (const [name, value] of Object.entries(o.attrs || {})) {
       if (!ownAttr(name) || !safe(name, value)) continue;
-      try { value === null ? el.removeAttribute(name) : el.setAttribute(name, String(value)); } catch {} // a name no element can have
+      try { value === null ? part.removeAttribute(name) : part.setAttribute(name, String(value)); } catch {} // a name no element can have
     }
+    putStyle(part, o.style); putClasses(part, o.classes);
   }
+  if (place && Object.keys(place).length) putStyle(el, place);
   const kept = Object.fromEntries(Object.entries(overrides).filter(([id]) => seen.has(id)));
-  if (Object.keys(kept).length) wrap.setAttribute(OVERRIDES, JSON.stringify(kept)); else wrap.removeAttribute(OVERRIDES);
-  return Object.keys(overrides).filter((id) => !seen.has(id));
+  if (Object.keys(kept).length) el.setAttribute(OVERRIDES, JSON.stringify(kept)); else el.removeAttribute(OVERRIDES);
+  return { el, lost: Object.keys(overrides).filter((id) => !seen.has(id)) };
 }
 
 /** A component's markup as a model is shown it: each element with the key an instance gives it (data-bk-of), which is
  *  what an override names. */
 export function keyedMarkup(body) {
   const wrap = body.ownerDocument.createElement("div");
-  fillInstance(wrap, body);
+  fillInstance(wrap, body, {}, { form: "wrap" }); // what a model is shown stays as it was in both forms (sizing E4)
   return wrap.innerHTML;
 }
 
-/** An instance as plain markup: what it holds stays, its tie to the component goes. */
-export function detach(wrap) {
+/** An instance as plain markup: what it holds stays, its tie to the component goes. In the layer form nothing is left over: the
+ *  element is the component's own. An instance inside it keeps its tie, and a layer-form one takes its own key again (its
+ *  component's body from bodyOf(name)), so it still reads as that form. */
+export function detach(wrap, bodyOf = () => null) {
+  const inner = [...wrap.querySelectorAll(`[${INSTANCE}]`)].filter((el) => ownerOf(el) === wrap).map((el) => {
+    const body = bodyOf(el.getAttribute(INSTANCE));
+    return { el, key: body && formOf(el, body) === "layer" ? rootKeyOf(body) : null };
+  });
   for (const el of [wrap, ...wrap.querySelectorAll(`[${OF}]`)]) if (el === wrap || ownerOf(el) === wrap) { el.removeAttribute(OF); }
+  for (const { el, key } of inner) if (key != null) el.setAttribute(OF, key);
   wrap.removeAttribute(INSTANCE); wrap.removeAttribute(OVERRIDES);
 }
 

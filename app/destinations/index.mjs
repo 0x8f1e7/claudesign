@@ -18,9 +18,6 @@
 //   forget(flow)            optional: Baker forgets what it holds of the file (the destination keeps it)
 //   connect(who)            optional: starts the destination's own sign-in
 //   timeoutMs, timedOut     how long a sync is watched, and what is said when it ends with no word
-//   run(job)                optional: the program a sync runs, for the record of runs: { kind, type, model } (model-runs.mjs).
-//                           A sync sets job.ran once its program has started (a refusal before that is not a run); when
-//                           the job ends, one line goes to ctx.ran with how it ended and, if the end carries it, its cost
 //   words(flow)             optional: Share's words for it (its ids' prefix, glyph, description, buttons, progress, and a
 //                           way on and the words for each reason it cannot be used); what is left out, Share says in its
 //                           own plain words
@@ -67,14 +64,6 @@ function makeRegistry(list, ctx) {
     job.state = state; job.endedAt = Date.now(); job.said = false;
     job.reason = state === "done" ? null : out?.reason || "failed";
     job.message = String(out?.message || (state === "done" ? "" : "It was not published: something went wrong in Claudesign.")).replace(/[\u0000-\u001f<>]/g, " ").slice(0, 400);
-    // One run in the record per sync that started its program, at its first end (a sync that timed out and reports later is
-    // not counted twice). No name of the file, the destination's account or the person: only what the record keeps.
-    const dest = get(job.destination);
-    if (job.ran && !job.recorded && typeof dest?.run === "function" && typeof ctx.ran === "function") {
-      job.recorded = true;
-      const outcome = state === "done" ? "done" : state === "timed-out" ? "timed-out" : job.reason === "stopped" ? "stopped" : "failed";
-      try { ctx.ran({ ...dest.run(job), outcome, costUsd: typeof out?.costUsd === "number" ? out.costUsd : null, ms: job.endedAt - job.startedAt }); } catch {}
-    }
   };
   /** A waiting job may have ended outside Baker's sight (a window's sync recorded, a window closed), or run out of time. */
   async function settle(dest, job) {
@@ -182,11 +171,21 @@ export const folderOf = (ctx, id, flow) => path.join(rootOf(ctx, id), flow.repla
 /** A word for a shell, quoted only if it needs it. */
 export const shellWord = (p) => (/^[A-Za-z0-9_\/.@:+,=-]+$/.test(p) ? p : `'${String(p).replace(/'/g, "'\\''")}'`);
 
-/** Open a command file in a Terminal window (macOS); behind what the person is doing when `behind`. */
+/** Open a command file in a Terminal window (macOS); behind what the person is doing when `behind`. `open` is waited on (3 s at
+ *  most; still handing over by then reads as opened): resolves false when Terminal couldn't be opened, so the caller says so
+ *  (F6, "no-terminal") rather than waiting on a window that never came. True with BAKER_NO_TERMINAL: nothing is opened and
+ *  the caller goes on as before. BAKER_OPEN, an absolute path, stands in for /usr/bin/open (the checks). Every Terminal
+ *  window Baker opens goes through this one (#46a and its follow-ups, 2026-12-16). */
 export function openTerminal(file, behind = false) {
-  if (process.env.BAKER_NO_TERMINAL) return;
-  const child = spawn("/usr/bin/open", [...(behind ? ["-g"] : []), "-a", "Terminal", file], { stdio: "ignore", detached: true });
-  child.on("error", () => {}); child.unref();
+  if (process.env.BAKER_NO_TERMINAL) return Promise.resolve(true);
+  const bin = /^\/[A-Za-z0-9._\/-]+$/.test(process.env.BAKER_OPEN || "") ? process.env.BAKER_OPEN : "/usr/bin/open";
+  return new Promise((resolve) => {
+    let child;
+    try { child = spawn(bin, [...(behind ? ["-g"] : []), "-a", "Terminal", file], { stdio: "ignore", detached: true }); } catch { return resolve(false); }
+    const timer = setTimeout(() => { child.unref(); resolve(true); }, 3000); // still handing over: the window is on its way
+    child.on("error", () => { clearTimeout(timer); resolve(false); });
+    child.on("close", (code) => { clearTimeout(timer); resolve(code === 0); });
+  });
 }
 /** End a window's program and close only that window: the one on the terminal its command noted (sync.tty, sync.pid). */
 export async function closeTerminal(dir) {

@@ -28,7 +28,7 @@ button, select { font: inherit; color: inherit; }
 #toolbar .spacer { flex: 1; }
 #toolbar select { height: 24px; padding: 0 6px; background: var(--field); border: 1px solid transparent; border-radius: 4px; }
 .tool { height: 24px; padding: 0 8px; background: none; border: 0; border-radius: 4px; cursor: default; }
-.tool:hover:not(:disabled) { background: var(--field); }
+.tool:hover:not(:disabled, [aria-busy="true"]) { background: var(--field); }
 .tool:disabled { color: var(--text-3); }
 #edits { color: var(--accent-text); }
 .row select, .row input[type="text"] { width: 100%; height: 24px; margin: -4px 0; padding: 0 6px; background: var(--field); border: 1px solid transparent; border-radius: 4px; font: inherit; color: inherit; user-select: text; -webkit-user-select: text; }
@@ -45,27 +45,27 @@ button, select { font: inherit; color: inherit; }
 .pair input:focus { outline: none; border-color: var(--accent); }
 .pair.invalid input { color: var(--proto); text-decoration: line-through; }
 .pair button, .classes code button { all: unset; display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 3px; color: var(--text-3); cursor: default; }
-.pair button:hover, .classes code button:hover { background: var(--field); color: var(--text); }
+.pair button:hover:not([aria-busy="true"]), .classes code button:hover:not([aria-busy="true"]) { background: var(--field); color: var(--text); }
 .classes code { display: inline-flex; align-items: center; gap: 2px; }
 .asset { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 2px 16px; }
 .asset > img { flex: none; width: 24px; height: 24px; object-fit: contain; }
 .asset > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .asset > button { flex: none; height: 22px; padding: 0 8px; background: var(--field); border: 1px solid transparent; border-radius: 4px; cursor: default; }
-.asset > button:hover, .asset-grid button:hover { border-color: var(--line); }
+.asset > button:hover:not([aria-busy="true"]), .asset-grid button:hover:not([aria-busy="true"]) { border-color: var(--line); }
 .asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(36px, 1fr)); gap: 4px; padding: 4px 16px 8px; max-height: 220px; overflow-y: auto; }
 .asset-grid button { display: grid; place-items: center; aspect-ratio: 1; padding: 4px; background: var(--field); border: 1px solid transparent; border-radius: 4px; cursor: default; }
 .asset-grid img { width: 100%; height: 100%; object-fit: contain; }
 .asset-grid[data-kind="image"] { grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); }
 .revision { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; padding: 2px 16px; font-variant-numeric: tabular-nums; }
 .revision button { height: 22px; padding: 0 8px; background: var(--field); border: 1px solid transparent; border-radius: 4px; cursor: default; }
-.revision button:hover { border-color: var(--line); }
+.revision button:hover:not([aria-busy="true"]) { border-color: var(--line); }
 .note-inline { color: var(--text-3); }
 .note { margin: 0; padding: 4px 16px; color: var(--text-2); overflow-wrap: anywhere; }
 .note.warn { color: var(--proto); }
 .actions { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 16px; }
 .actions button { height: 24px; padding: 0 8px; background: var(--field); border: 1px solid transparent; border-radius: 4px; cursor: default; }
 .actions button:disabled { color: var(--text-3); }
-.actions button:hover:not(:disabled) { border-color: var(--line); }
+.actions button:hover:not(:disabled, [aria-busy="true"]) { border-color: var(--line); }
 .item .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 #device { height: 24px; padding: 0 6px; background: var(--field); border: 1px solid transparent; border-radius: 4px; }
 body[data-view="dashboard"] #device { display: none; }
@@ -75,6 +75,7 @@ body[data-view="dashboard"] #device { display: none; }
 .segmented button { all: unset; padding: 2px 10px; border-radius: 4px; color: var(--text-2); cursor: default; }
 .segmented button[aria-checked="true"] { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+dialog:focus-visible { outline: none; } /* WebKit's plain Tab gives the focus to the dialog itself: no ring on it (F2, L3) */
 
 aside { background: var(--panel); overflow-y: auto; }
 #left { grid-area: left; border-right: 1px solid var(--line); display: flex; flex-direction: column; overflow: hidden; }
@@ -128,7 +129,9 @@ dialog::backdrop { background: #00000066; }
 dialog form { display: flex; flex-direction: column; gap: 12px; padding: 20px; }
 dialog h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
 dialog h3 { margin: 4px 0 0; font-size: 11px; font-weight: 600; }
-dialog p { margin: 0; }
+dialog p, #checklist p { margin: 0; }
+dialog :is(h2, h3, summary, th, label > span, .buttons) { user-select: none; -webkit-user-select: none; } /* Baker's own titles and labels (L3); what can be copied stays selectable */
+#delete-system .field strong { user-select: text; -webkit-user-select: text; } /* the name to type, which can be copied */
 dialog .hint { color: var(--text-2); } dialog .error { color: var(--proto); }
 dialog textarea, dialog input[type="text"] { width: 100%; padding: 8px 10px; background: var(--field); border: 1px solid transparent; border-radius: 6px; color: inherit; font: 12px/18px Inter, -apple-system, system-ui, sans-serif; resize: vertical; }
 dialog textarea:focus, dialog input[type="text"]:focus { outline: none; border-color: var(--accent); }
@@ -142,10 +145,10 @@ dialog select { height: 28px; padding: 0 8px; background: var(--field); border: 
 dialog .field { display: flex; align-items: center; gap: 8px; } dialog .field > span { flex: none; color: var(--text-2); } dialog .field > input, dialog .field > select { flex: 1; }
 dialog .question { display: flex; flex-direction: column; gap: 4px; }
 dialog details summary { color: var(--text-2); cursor: default; margin-bottom: 8px; }
-dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
-dialog .buttons button { height: 28px; padding: 0 12px; background: var(--field); border: 0; border-radius: 6px; cursor: default; }
+dialog .buttons, #checklist .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+dialog .buttons button, #checklist .buttons button { height: 28px; padding: 0 12px; background: var(--field); border: 0; border-radius: 6px; cursor: default; }
 dialog .buttons button.primary { background: var(--accent-fill); color: #ffffff; }
-dialog .buttons button:disabled { color: var(--text-3); }
+dialog .buttons button:disabled, #checklist .buttons button:disabled { color: var(--text-3); }
 .item.pending { color: var(--text-3); pointer-events: none; }
 /* Dashboard or editor: one shows at a time under the tab strip. */
 body[data-view="dashboard"] #left, body[data-view="dashboard"] #stage, body[data-view="dashboard"] #right, body[data-view="dashboard"] #theme, body[data-view="dashboard"] #edits, body[data-view="dashboard"] #status { display: none; }
@@ -154,6 +157,12 @@ body[data-view="editor"] #dashboard { display: none; }
 .dash-side { display: flex; flex-direction: column; gap: 2px; padding: 12px; border-right: 1px solid var(--line); background: var(--panel); }
 .dash-side input { height: 30px; margin-bottom: 10px; padding: 0 10px; background: var(--field); border: 1px solid transparent; border-radius: 6px; color: inherit; font: 12px/18px Inter, -apple-system, system-ui, sans-serif; user-select: text; -webkit-user-select: text; }
 .dash-side input:focus { outline: none; border-color: var(--accent); }
+/* Search keeps its room for Baker's own clear at all times (L1), and the system's cancel and decoration are hidden (F4). */
+.dash-search { position: relative; margin-bottom: 10px; }
+.dash-search input { display: block; width: 100%; margin: 0; padding-right: 30px; }
+.dash-side input::-webkit-search-cancel-button, .dash-side input::-webkit-search-decoration { -webkit-appearance: none; display: none; }
+.dash-search .clear { all: unset; box-sizing: border-box; position: absolute; top: 5px; right: 5px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 5px; color: var(--text-3); cursor: default; } /* 5 = the field's 10 − 5 (L4) */
+.dash-search .clear[hidden] { display: none; }
 .dash-side .nav { all: unset; padding: 6px 10px; border-radius: 6px; font-size: 12px; line-height: 18px; color: var(--text-2); cursor: default; }
 .dash-side .nav:hover { background: var(--hover); }
 .dash-side .nav[aria-current="page"] { background: var(--field); color: var(--text); }
@@ -163,11 +172,29 @@ body[data-view="editor"] #dashboard { display: none; }
 .dash-main h1 { display: flex; align-items: baseline; gap: 12px; margin: 0; font-size: 24px; line-height: 32px; font-weight: 500; }
 .dash-main h1 button { all: unset; color: var(--text-3); cursor: default; } .dash-main h1 button:hover { color: var(--text); }
 .dash-main h1 .sep { color: var(--text-3); }
-.dash-main header > button { height: 30px; padding: 0 12px; background: var(--field); border: 1px solid var(--line); border-radius: 6px; font-size: 12px; cursor: default; }
-.dash-main header > button.primary { background: var(--text); color: var(--panel); border-color: transparent; font-weight: 500; }
-.dash-main .segmented { margin-left: 4px; }
+.dash-main header > button, .dash-main .dash-empty > button { height: 30px; padding: 0 12px; background: var(--field); border: 1px solid var(--line); border-radius: 6px; font-size: 12px; cursor: default; }
+.dash-main header > button.primary, .dash-main .dash-empty > button.primary { background: var(--text); color: var(--panel); border-color: transparent; font-weight: 500; }
+.dash-main .segmented { border-radius: 10px; } .dash-main .segmented.icons button { width: 26px; height: 26px; border-radius: 8px; } /* 2 + 26 + 2 = 30, the header buttons' height; 8 = 10 − 2 (L4) */
 .dash-main .segmented button { padding: 4px 10px; }
 .dash-main .empty { padding: 0; font-size: 12px; }
+/* An empty view (P13, shell-first-run-spec.md §6): a centred block under the header that leads with the view's New action.
+   Its button is the header's own (the rules above and states.css are widened to it). */
+.dash-empty { display: flex; flex-direction: column; align-items: center; text-align: center; max-width: min(320px, 100%); margin: 64px auto 0; user-select: none; -webkit-user-select: none; }
+.dash-empty .tile { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 12px; background: var(--field); color: var(--text-2); }
+.dash-empty .title { display: flex; justify-content: center; max-width: 100%; margin: 12px 0 0; font-size: 13px; line-height: 18px; font-weight: 600; color: var(--text); white-space: nowrap; }
+.dash-empty .title .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; } /* a folder's name gives way, its quotes stay (V2) */
+.dash-empty .line { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 4px 0 0; font-size: 12px; line-height: 17px; color: var(--text-2); }
+.dash-empty .line:first-child { margin-top: 0; } /* Loading… and a list that couldn't be read: the line alone */
+.dash-empty > button { margin-top: 16px; }
+/* With the first-run checklist open on the dashboard (§6, the ruling of 2026-12-19): the block is centred in the room left of
+   the panel, its right edge 8 px short of it (L4): 464 + .dash-main's 48 = 512 = the panel's 480 + 24 + 8, in the dashboard's
+   CSS px (both share --ui). It gives way down to 240 px, its line on up to three lines. Cards keep their grid. Below a 1040 px
+   dashboard the panel lies over the block's right edge, a named limit: New file stays in the header and in the panel. Its
+   change of place is a move (checklist.js, slideEmpty: FLIP, 180 ms, --ease-in-out), at once under reduced motion. */
+body[data-view="dashboard"]:has(> #checklist[data-open]) .dash-empty-room { margin-right: 464px; }
+body[data-view="dashboard"]:has(> #checklist[data-open]) .dash-empty { min-width: 240px; }
+body[data-view="dashboard"]:has(> #checklist[data-open]) .dash-empty .line { -webkit-line-clamp: 3; }
+.dash-empty.sliding { transition: transform 180ms var(--ease-in-out); }
 .file-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 24px; }
 .file-card { all: unset; display: flex; flex-direction: column; min-height: 68px; padding: 14px 14px 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; cursor: default; overflow: hidden; }
 .file-card:hover, .file-row:hover { border-color: var(--text-3); }
@@ -188,8 +215,8 @@ body[data-view="editor"] #dashboard { display: none; }
 .menu kbd { font: inherit; color: var(--text-3); }
 .file-row.trash { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) 140px 20px; } /* Name, Was in, Deleted, the ⋯ (S4a §3.1) */
 /* A destructive menu item, red in every state (F13): Delete forever. Disabled, it is grey as any other. */
-.menu button.danger:not(:disabled) { color: var(--danger-text); } .menu button.danger:not(:disabled) .icon { color: inherit; }
-.menu button.danger:hover:not(:disabled) { color: var(--danger-text-hover); } .menu button.danger:active:not(:disabled) { color: var(--danger-text-pressed); }
+.menu button.danger:not(:disabled, [aria-busy="true"]) { color: var(--danger-text); } .menu button.danger:not(:disabled, [aria-busy="true"]) .icon { color: inherit; }
+.menu button.danger:hover:not(:disabled, [aria-busy="true"]) { color: var(--danger-text-hover); } .menu button.danger:active:not(:disabled, [aria-busy="true"]) { color: var(--danger-text-pressed); }
 /* The tab strip. */
 #tabs { display: flex; align-items: center; gap: 2px; min-width: 0; margin-left: -4px; }
 #tabs .tab { display: flex; align-items: center; gap: 6px; max-width: 220px; height: 28px; padding: 0 10px; border-radius: 6px; color: var(--text-2); cursor: default; }
@@ -235,7 +262,7 @@ body[data-ui="chat"] #right, body[data-ui="chat"] #edit-pane, body[data-ui="edit
 .finding-row.stale .mark.disc { background: none; box-shadow: inset 0 0 0 1px var(--text-3); color: var(--text-3); }
 .finding-row.gone .layer, .finding-row.gone .what { color: var(--text-3); } .finding-row.gone .mark { opacity: 0.4; }
 button.quiet { all: unset; margin-top: 6px; color: var(--accent-text); font-size: 11px; line-height: 16px; cursor: default; }
-button.quiet:hover:not(:disabled) { text-decoration: underline; }
+button.quiet:hover:not(:disabled, [aria-busy="true"]) { text-decoration: underline; }
 button.quiet:disabled:not([aria-busy="true"]) { color: var(--text-3); } /* busy keeps its look (busy.js) */
 #prompt { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px 12px; border-top: 1px solid var(--line); }
 #prompt .bar { display: flex; align-items: flex-end; gap: 8px; padding: 6px 6px 6px 10px; background: var(--field); border: 1px solid transparent; border-radius: 10px; }
@@ -268,7 +295,7 @@ kbd { display: inline-block; min-width: 20px; padding: 1px 6px; border-radius: 4
 .dash-main .segmented.icons button { padding: 5px 9px; }
 #mode button { display: flex; align-items: center; justify-content: center; gap: 6px; }
 #tabs .tab button.close, #tabs .add, .tool { display: grid; place-items: center; }
-.dash-main header > button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.dash-main header > button, .dash-main .dash-empty > button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 #device-icon { display: grid; place-items: center; margin-right: -8px; color: var(--text-2); }
 #device-icon:has(+ #device[hidden]), body[data-view="dashboard"] #device-icon { display: none; }
 /* Inspector: a glyph beside a field's name, and toggles where a property has a few common values. */
@@ -303,6 +330,14 @@ aside section.folded { padding-bottom: 0; } aside section.folded > :not(h2) { di
 #toast[hidden] { display: none; }
 #toast kbd { background: color-mix(in srgb, var(--panel) 18%, transparent); color: inherit; }
 #toast .hint { flex: none; opacity: 0.75; white-space: nowrap; }
+/* The toast's one action (notify's action, P7; Figma's Undo after a delete). A word on the toast's fill, 28px tall and 4px in
+   from the toast's edge, so the toast keeps its 36px height with or without it (L1, L4: inner radius 8 − 4). Hover and press
+   are states.css's two steps for a control on the inverted fill (the dashboard's primary: --text 86% and 72% toward --panel);
+   its ring and disabled are states.css's own. Its label isn't selectable (L3), the message still is. */
+#toast .action { flex: none; display: inline-flex; align-items: center; height: 28px; margin: -5px -10px -5px 0; padding: 0 10px; border: 0; border-radius: 4px;
+  background: none; color: inherit; font: inherit; font-weight: 500; white-space: nowrap; cursor: default; user-select: none; -webkit-user-select: none; }
+#toast .action:hover:not(:disabled, [aria-busy="true"]) { background: color-mix(in srgb, var(--text) 86%, var(--panel)); }
+#toast .action:active:not(:disabled, [aria-busy="true"]) { background: color-mix(in srgb, var(--text) 72%, var(--panel)); }
 /* Inside an open modal dialog (notify, Shell 3.4) the toast is as it is outside: the dialog's zoom is its own, and the
    dialog's hint colour is not its. */
 dialog > #toast { zoom: 1; } dialog > #toast .hint { color: inherit; }
@@ -316,10 +351,10 @@ body[data-view="dashboard"]:has(#dashboard .pick-bar) > #toast { translate: 0 -4
 /* Dashboard polish (UX-7). */
 /* "More" on a card: shown when the card is pointed at or has the keyboard. It opens the card's menu. */
 .file-card, .file-row { position: relative; }
-.file-card .more, .file-row .more { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; background: var(--panel); color: var(--text-2); opacity: 0; transition: opacity 100ms ease-out; }
+.file-card .more, .file-row .more { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; background: var(--panel); color: var(--text-2); opacity: 0; transition: opacity 120ms var(--ease-fade); }
 .file-row .more { top: 50%; margin-top: -12px; }
 .file-card:hover .more, .file-card:focus-visible .more, .file-row:hover .more, .file-row:focus-visible .more { opacity: 1; }
-.file-card .more:hover, .file-row .more:hover { background: var(--field-hover); color: var(--text); }
+.file-card .more:hover:not([aria-busy="true"]), .file-row .more:hover:not([aria-busy="true"]) { background: var(--field-hover); color: var(--text); }
 .file-row .where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Where a dragged file can be dropped. */
 .file-card.drop, .file-row.drop { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
@@ -340,7 +375,7 @@ body[data-view="dashboard"]:has(#dashboard .pick-bar) > #toast { translate: 0 -4
    Its centre is on the name line's (16 + 10 = 14 + 12) and the name ends 4 px before it (16 + 22 = 10 + 24 + 4). A folder in
    .folder-grid already has it, in its 40 px right padding, with the ⋯ centred on its one line. */
 .file-grid .file-card .name { padding-right: 22px; } .file-grid .file-card .more { top: 14px; right: 10px; }
-dialog .buttons button { display: inline-flex; align-items: center; gap: 6px; }
+dialog .buttons button, #checklist .buttons button { display: inline-flex; align-items: center; gap: 6px; }
 dialog input[type="file"]:not([hidden]) { flex: 1; min-width: 0; font: inherit; color: var(--text-2); }
 dialog th { white-space: nowrap; padding-right: 16px; }
 dialog .field input[type="checkbox"] { flex: none; }
@@ -359,7 +394,7 @@ dialog .field input[type="checkbox"] { flex: none; }
 .sys-section h2, .comp-edit h2 { margin: 0; font-size: 13px; line-height: 20px; font-weight: 600; } .comp-edit h3 { margin: 8px 0 0; font-size: 11px; font-weight: 600; }
 .sys .hint { margin: 0; color: var(--text-2); font-size: 12px; line-height: 18px; } .sys .empty { margin: 0; padding: 0; color: var(--text-3); font-size: 12px; }
 .sys input[type="text"], .sys textarea { min-width: 0; padding: 0 8px; height: 28px; background: var(--field); border: 1px solid transparent; border-radius: 4px; color: inherit; font: 12px/18px Inter, -apple-system, system-ui, sans-serif; user-select: text; -webkit-user-select: text; }
-.sys input[type="text"]:hover:not(:focus):not(:disabled), .sys textarea:hover:not(:focus):not(:disabled) { border-color: var(--line); }
+.sys input[type="text"]:hover:not(:focus):not(:disabled, [aria-busy="true"]), .sys textarea:hover:not(:focus):not(:disabled, [aria-busy="true"]) { border-color: var(--line); }
 .sys input[type="text"]:focus, .sys textarea:focus { outline: none; border-color: var(--accent); } .sys input:disabled, .sys textarea:disabled { color: var(--text-2); }
 .sys textarea { width: 100%; height: auto; padding: 8px 10px; resize: vertical; } .sys textarea.code, .sys code { font: 11px/16px ui-monospace, Menlo, monospace; } .sys textarea.doc { line-height: 20px; }
 .tok-table { display: flex; flex-direction: column; gap: 4px; }
@@ -371,7 +406,7 @@ dialog .field input[type="checkbox"] { flex: none; }
 .sample { flex: none; display: block; background: var(--accent); } .sample.space { height: 12px; max-width: 96px; border-radius: 2px; } .sample.radius { width: 28px; height: 28px; background: var(--accent-bg); border: 1px solid var(--accent); }
 .type-sample { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-height: 40px; }
 .drop-row { all: unset; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 4px; color: var(--text-3); } .drop-row:hover { background: var(--tint-hover); color: var(--text); }
-.add-row { all: unset; align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; background: var(--field); color: var(--text); font-size: 12px; } .add-row:hover { background: var(--field-hover); }
+.add-row { all: unset; align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; background: var(--field); color: var(--text); font-size: 12px; } .add-row:hover:not([aria-busy="true"]) { background: var(--field-hover); }
 .sys .inline { display: flex; align-items: center; gap: 6px; } .sys .inline input { width: 180px; }
 .facts { border-collapse: collapse; } .facts th { padding: 4px 16px 4px 0; color: var(--text-3); font-weight: 400; text-align: left; white-space: nowrap; } .facts td { padding: 4px 0; }
 .comp { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -511,8 +546,8 @@ body[data-view="dashboard"] #mode, body[data-view="system"] #mode, body[data-vie
 .sys-prompt #model { align-self: flex-end; height: 28px; }
 #share { all: unset; height: 26px; padding: 0 12px; border-radius: 6px; background: var(--accent-fill); color: #ffffff; font-size: 12px; font-weight: 500; cursor: default; }
 #share:hover { background: var(--accent-fill-hover); } #share:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-dialog .buttons a.button, dialog .report a.button { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; background: var(--field); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font-size: 12px; text-decoration: none; cursor: default; margin-right: auto; }
-dialog .buttons a.button:hover, dialog .report a.button:hover { background: var(--field-hover); } dialog .buttons a.button:focus-visible, dialog .report a.button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+dialog .buttons a.button, dialog .report a.button, #checklist .buttons a.button { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; background: var(--field); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font-size: 12px; text-decoration: none; cursor: default; margin-right: auto; }
+dialog .buttons a.button:hover, dialog .report a.button:hover, #checklist .buttons a.button:hover { background: var(--field-hover); } dialog .buttons a.button:focus-visible, dialog .report a.button:focus-visible, #checklist .buttons a.button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* The help dialog's report: something to send when Baker misbehaves. */
 dialog .report { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
 dialog .report h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
@@ -587,7 +622,7 @@ body[data-role="viewer"] #side, body[data-access="viewer"] #side { width: 320px;
 #prompt #model:hover, .sys-prompt #model:hover { background-color: var(--hover); color: var(--text); } /* the colour only: the shorthand took the chevron away */
 #prompt #review { height: 28px; padding: 0 8px; border-radius: 8px; color: var(--text-2); font-size: 12px; }
 #prompt-send, #sys-send { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: #ffffff; cursor: default; }
-#prompt-send:hover:not(:disabled), #sys-send:hover:not(:disabled) { background: var(--accent-hover); }
+#prompt-send:hover:not(:disabled, [aria-busy="true"]), #sys-send:hover:not(:disabled, [aria-busy="true"]) { background: var(--accent-hover); }
 #prompt-send:disabled, #sys-send:disabled { background: var(--field); color: var(--text-3); }
 #prompt-files { display: flex; flex-wrap: wrap; gap: 6px; } #prompt-files:empty { display: none; }
 .file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; height: 28px; padding: 0 4px 0 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--text-2); font-size: 11px; }
@@ -688,7 +723,9 @@ body[data-ui="comments"] #side #edit-pane, body[data-ui="comments"] #side #right
 }
 body { letter-spacing: -0.003em; -webkit-font-smoothing: antialiased; }
 * { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-button, .nav, .file-card, .file-row, .tab, .starter, .comp-card, .swatch-card, select { transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out, box-shadow 160ms ease-out, transform 160ms ease-out; }
+/* Only what moves is animated (F8, P8 of 2026-12-16): a card's lift on hover, 120 ms on --ease-in-out. Colours, edges and shadows
+   change at once here; a button's and a select's colours fade with states.css's own rule. */
+button, .nav, .file-card, .file-row, .tab, .starter, .comp-card, .swatch-card, select { transition: transform 120ms var(--ease-in-out); }
 
 /* The canvas: a dotted ground. */
 #stage { background-color: var(--canvas); background-image: radial-gradient(var(--dot) 1px, transparent 1.5px); background-size: 22px 22px; }
@@ -710,7 +747,7 @@ body[data-view="editor"] #left, body[data-view="system"] #sys-side { margin: 0 0
 
 /* Sending is the one branded action. */
 #prompt-send, #sys-send, #start-send { background: linear-gradient(135deg, var(--brand-2), var(--brand)); box-shadow: 0 2px 10px #0f9ba047; }
-#prompt-send:hover:not(:disabled), #sys-send:hover:not(:disabled), #start-send:hover:not(:disabled) { background: linear-gradient(135deg, var(--brand), var(--brand)); transform: translateY(-1px); }
+#prompt-send:hover:not(:disabled, [aria-busy="true"]), #sys-send:hover:not(:disabled, [aria-busy="true"]), #start-send:hover:not(:disabled, [aria-busy="true"]) { background: linear-gradient(135deg, var(--brand), var(--brand)); transform: translateY(-1px); }
 #prompt-send:disabled, #sys-send:disabled, #start-send:disabled { background: var(--field); box-shadow: none; }
 #prompt .bar, .sys-prompt .bar { background: var(--field); border-color: transparent; border-radius: 16px; box-shadow: none; }
 #prompt .bar:focus-within, .sys-prompt .bar:focus-within, .start .bar:focus-within { border-color: var(--brand); box-shadow: 0 0 0 3px #0f9ba02e; }
@@ -730,7 +767,7 @@ body[data-view="editor"] #left, body[data-view="system"] #sys-side { margin: 0 0
 .start textarea { font-size: 15px; line-height: 23px; }
 .starter { border-radius: 999px; padding: 6px 12px; background: var(--panel); }
 .dash-main h1 { font-weight: 600; letter-spacing: -0.02em; }
-.dash-main header > button { border-radius: 10px; }
+.dash-main header > button, .dash-main .dash-empty > button { border-radius: 10px; }
 .file-grid { gap: 20px; }
 .file-card { border-radius: 16px; padding: 16px 16px 6px; } .file-card .thumb { margin: 0 -8px; border-radius: 10px; }
 .file-card:hover { border-color: var(--line); box-shadow: var(--lift); transform: translateY(-2px); }
@@ -742,13 +779,16 @@ body[data-view="editor"] #left, body[data-view="system"] #sys-side { margin: 0 0
 .sys-bar .segmented { border-radius: 11px; } .sys-bar .segmented button { border-radius: 8px; }
 dialog { border-radius: 18px; box-shadow: 0 24px 80px #00000073; }
 dialog::backdrop { background: #0000007a; backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
-dialog .buttons button { border-radius: 9px; } .add-row { border-radius: 9px; }
+dialog .buttons button, #checklist .buttons button { border-radius: 9px; } .add-row { border-radius: 9px; }
 input[type="text"], textarea, select { border-radius: 8px; }
 
 /* Motion: things arrive, they do not pop. Off for whoever asks for less. */
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } } @keyframes slide { from { opacity: 0; transform: translateX(10px); } } @keyframes pop { from { opacity: 0; transform: scale(0.97); } }
-#side { animation: slide 180ms cubic-bezier(0.2, 0.8, 0.2, 1); } dialog[open] { animation: pop 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
-.msg, .file-card, .start { animation: rise 220ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+#side { animation: slide 180ms cubic-bezier(0.2, 0.8, 0.2, 1); } dialog[open] { animation: pop 180ms var(--ease-out); } /* a view arrives (F8) */
+.file-card, .start { animation: rise 220ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+.msg { animation: rise 180ms var(--ease-out) backwards; } /* a message arrives as a view does (F8, P8) */
+.file-card { animation: rise 180ms var(--ease-out) backwards; } /* the dashboard's cards only (F8); the shared line above is Canvas's */
+.file-card.still { animation: none; } /* a card kept across a redraw, back from a search, or that has risen once: it never rises again (F8, L1; dashboard.js, keepCards) */
 @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
 #tabs { flex: 0 1 auto; overflow: hidden; } #tabs .tab { flex: 0 1 auto; min-width: 44px; } #toolbar > * { flex-shrink: 0; } #toolbar > #tabs, #toolbar > #status { flex-shrink: 1; min-width: 0; } #status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #prompt .chip { align-items: center; height: 22px; padding: 0 4px 0 0; border-radius: 999px; background: var(--accent-bg); overflow: hidden; } #prompt-scope { align-self: center; background: none; padding: 0 2px 0 10px; }
@@ -763,7 +803,7 @@ html[data-shell="mac"] #toolbar { cursor: default; }
 :root { --ui: 1.14; --bar: 46px; }
 html[data-shell="mac"] { --bar: 48px; }
 body { grid-template-rows: var(--bar) minmax(0, 1fr); }
-#toolbar, #left, #dashboard, #sys-side, #system, dialog, #side > *, #toast { zoom: var(--ui); }
+#toolbar, #left, #dashboard, #sys-side, #system, dialog, #side > *, #toast, #checklist { zoom: var(--ui); }
 #chat-resize { top: var(--bar); }
 #side { top: calc(var(--bar) + 8px); width: 344px; }
 body[data-role="viewer"] #side, body[data-access="viewer"] #side { width: 364px; }
@@ -875,7 +915,7 @@ select:hover { background-color: var(--hover); } select:focus-visible { outline:
    shorthand takes away, as in the composer (below, "The model's has one too"). */
 .start #model { height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background-color: transparent; color: var(--text-2); font-size: 12px; background-repeat: no-repeat; background-position: right 8px center; background-size: 10px 10px;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10' fill='none' stroke='%238a8a8a' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 3.75 5 6.75 8 3.75'/%3E%3C/svg%3E"); }
-.start #model:hover:not(:disabled) { background-color: var(--hover); }
+.start #model:hover:not(:disabled, [aria-busy="true"]) { background-color: var(--hover); }
 #start-way { box-sizing: border-box; height: 30px; } #start-way button { display: inline-flex; align-items: center; }
 
 /* Files: what is selected, and what can be done to all of it */
@@ -883,12 +923,12 @@ select:hover { background-color: var(--hover); } select:focus-visible { outline:
 .pick-bar { position: fixed; z-index: 6; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 6px 6px 6px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18); font-size: 12px; }
 .pick-bar .count { margin-right: 8px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pick-bar button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: inherit; cursor: default; white-space: nowrap; }
-.pick-bar button:hover:not(:disabled) { background: var(--field); } .pick-bar button:disabled { color: var(--text-3); }
+.pick-bar button:hover:not(:disabled, [aria-busy="true"]) { background: var(--field); } .pick-bar button:disabled { color: var(--text-3); }
 .pick-bar button:focus-visible { outline: 2px solid var(--accent); }
 /* Delete, Delete forever and Empty Trash: red in every state (F13), on their own grounds. */
-.pick-bar #pick-delete:not(:disabled), .pick-bar #pick-forever:not(:disabled), .dash-main header > #empty-trash:not(:disabled), dialog .buttons #remove-system:not(:disabled) { color: var(--danger-text); }
-.pick-bar #pick-delete:hover:not(:disabled), .pick-bar #pick-forever:hover:not(:disabled), .dash-main header > #empty-trash:hover:not(:disabled), dialog .buttons #remove-system:hover:not(:disabled) { color: var(--danger-text-hover); }
-.pick-bar #pick-delete:active:not(:disabled), .pick-bar #pick-forever:active:not(:disabled), .dash-main header > #empty-trash:active:not(:disabled), dialog .buttons #remove-system:active:not(:disabled) { color: var(--danger-text-pressed); }
+.pick-bar #pick-delete:not(:disabled, [aria-busy="true"]), .pick-bar #pick-forever:not(:disabled, [aria-busy="true"]), .dash-main header > #empty-trash:not(:disabled, [aria-busy="true"]), dialog .buttons #remove-system:not(:disabled, [aria-busy="true"]) { color: var(--danger-text); }
+.pick-bar #pick-delete:hover:not(:disabled, [aria-busy="true"]), .pick-bar #pick-forever:hover:not(:disabled, [aria-busy="true"]), .dash-main header > #empty-trash:hover:not(:disabled, [aria-busy="true"]), dialog .buttons #remove-system:hover:not(:disabled, [aria-busy="true"]) { color: var(--danger-text-hover); }
+.pick-bar #pick-delete:active:not(:disabled, [aria-busy="true"]), .pick-bar #pick-forever:active:not(:disabled, [aria-busy="true"]), .dash-main header > #empty-trash:active:not(:disabled, [aria-busy="true"]), dialog .buttons #remove-system:active:not(:disabled, [aria-busy="true"]) { color: var(--danger-text-pressed); }
 .pick-bar #pick-clear { width: 28px; padding: 0; justify-content: center; font-size: 15px; color: var(--text-3); }
 
 /* ── The chat, redrawn (2026-12-01): bubbles for what you said, plain formatted text for what the model said ── */
@@ -914,13 +954,7 @@ select:hover { background-color: var(--hover); } select:focus-visible { outline:
 .msg .md.said p, .msg .md.said ul, .msg .md.said ol { margin-bottom: 8px; color: var(--text); } .msg .md.said li { margin: 3px 0; }
 .msg .md.said h2, .msg .md.said h3, .msg .md.said h4 { margin: 12px 0 4px; font-size: 13px; line-height: 20px; font-weight: 600; letter-spacing: 0; }
 .msg.error .said { color: var(--proto); white-space: pre-wrap; }
-.msg .working { display: flex; align-items: center; gap: 8px; min-height: 24px; color: var(--text-2); }
-.msg .working p { flex: 1; min-width: 0; margin: 0; color: var(--text-2); font-size: 12px; line-height: 18px; }
-.msg .working button.quiet { display: inline-flex; flex: none; }
-.msg .dots { flex: none; display: inline-flex; gap: 3px; } .msg .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--text-3); animation: chat-dot 1.2s ease-in-out infinite; }
-.msg .dots i:nth-child(2) { animation-delay: 0.15s; } .msg .dots i:nth-child(3) { animation-delay: 0.3s; }
-@keyframes chat-dot { 0%, 60%, 100% { opacity: 0.25; transform: none; } 30% { opacity: 1; transform: translateY(-2px); } }
-@media (prefers-reduced-motion: reduce) { .msg .dots i { animation: none; opacity: 0.6; } #chat, .sys-thread { scroll-behavior: auto; } }
+@media (prefers-reduced-motion: reduce) { #chat, .sys-thread { scroll-behavior: auto; } }
 .msg .screens { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .msg .findings { margin: 0; padding: 4px 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; } .msg .findings .finding-go { padding: 0 10px; } /* boxed as a build's screens, the screen note's 10 px edge */
 .screen-note + .screen-note { border-top: 1px solid var(--line); }
@@ -989,10 +1023,9 @@ body[data-left="layers"] #chat, body[data-left="layers"] #chat-jump { display: n
 #asset-find { height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: inherit; font: inherit; outline: 0; } #asset-find:focus { border-color: var(--accent); }
 /* Review is about the selected screen: it sits by the chip that names it, not in the row of the model and send */
 #prompt .bar { position: relative; }
-/* With its estimate, in one group (C2 step 2, §1): top and right are the bar's padding in the editor, so its 22 px is #prompt-top's. */
+/* Review's group (C2 step 2, §1): top and right are the bar's padding in the editor, so its 22 px is #prompt-top's. */
 #prompt #review-start { position: absolute; top: 10px; right: 8px; display: flex; align-items: center; gap: 4px; height: 22px; }
 #prompt #review { position: static; height: 22px; padding: 0 8px; font-size: 11px; }
-#prompt .chip { max-width: calc(100% - 132px); }
 
 /* ── Round of 2026-12-01 (3) ── */
 /* A dropdown's list is Baker's menu: the same as a right click's */
@@ -1044,7 +1077,7 @@ body[data-view="system"] #chat-resize { display: block; }
 
 /* The small quiet button, everywhere a text link stood: Baker's own button at its smallest, not a blue link. */
 button.quiet { display: inline-flex; align-items: center; gap: 5px; box-sizing: border-box; height: 24px; padding: 0 8px; margin-top: 0; border-radius: 7px; color: var(--text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
-button.quiet:hover:not(:disabled) { background: var(--hover); color: var(--text); text-decoration: none; }
+button.quiet:hover:not(:disabled, [aria-busy="true"]) { background: var(--hover); color: var(--text); text-decoration: none; }
 button.quiet:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .show-head .quiet { margin-right: -8px; }
 .md li > ul, .md li > ol { margin: 4px 0 2px; }
@@ -1141,12 +1174,12 @@ dialog form.system-new .status.wait { color: var(--text-2); }
 /* Baker starting: its mark settles in, a line moves under it, and the whole leaves when the page is ready. */
 #splash { position: fixed; inset: 0; z-index: 100; display: grid; place-content: center; justify-items: center; gap: 28px; background: var(--canvas); transition: opacity 260ms var(--ease-out); }
 #splash.gone { opacity: 0; pointer-events: none; }
-#splash .mark { width: 72px; height: 72px; animation: splash-mark 520ms var(--ease-out) backwards; } #splash .mark img { display: block; }
+#splash .mark { width: 72px; height: 72px; animation: splash-mark 520ms var(--ease-out) backwards; } #splash .mark svg { display: block; width: 72px; height: 72px; }
 #splash.gone .mark { transform: scale(1.04); transition: transform 260ms var(--ease-out); }
 #splash .track, #busy { overflow: hidden; background: var(--line); } #splash .track { width: 120px; height: 3px; border-radius: 2px; animation: splash-fade 300ms 200ms ease-out backwards; }
-#splash { --splash-accent: #E14B09; } /* the logo's orange (owner's splash.css), for the splash only */
+#splash { --splash-accent: #FF602D; } /* the mark's orange (owner's splash.css, 2026-12-17), for the splash only */
 #splash .track i, #busy i { display: block; width: 40%; height: 100%; border-radius: inherit; background: var(--brand); /* both bars at 3:1 or more on their track, light and dark (4a.3, ux ruling 2026-12-15) */ animation: moving-bar 1.1s var(--ease-in-out) infinite; }
-#splash .track i { background: var(--splash-accent); }
+#splash .track i { background: var(--splash-accent); animation-duration: 1.32s; } /* one period with the loading mark (owner, 2026-12-17); #busy keeps 1.1s */
 @keyframes splash-mark { from { opacity: 0; transform: scale(0.92); } } @keyframes splash-fade { from { opacity: 0; } }
 @keyframes moving-bar { from { transform: translateX(-110%); } to { transform: translateX(260%); } }
 
@@ -1157,8 +1190,10 @@ body[data-busy-shown] #busy { opacity: 1; } body:not([data-busy-shown]) #busy i 
 /* A place that is still being drawn (a screen, a thumbnail, a page): a sheen crosses it, and what arrives fades in. */
 .frame:not(.ready), .file-card .thumb:not(.ready), .comp-card .thumb-box:not(.ready) { overflow: hidden; }
 .frame:not(.ready)::before, .file-card .thumb:not(.ready)::before, .comp-card .thumb-box:not(.ready)::before, .sk::before { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 25%, var(--sheen) 50%, transparent 75%); transform: translateX(-100%); animation: sheen 1.3s linear infinite; }
+.file-card .thumb.none::before { content: none; } /* no screens, or a held first screen: a still --placeholder, no sheen (F5, F6) */
 @keyframes sheen { to { transform: translateX(100%); } }
 .frame iframe, .file-card .thumb iframe, .comp-card .thumb { opacity: 0; transition: opacity 220ms ease-out; }
+.file-card .thumb iframe { transition: opacity 220ms var(--ease-fade); } /* a fade (F8); the shared line above is Canvas's */
 .frame.ready iframe, .file-card .thumb.ready iframe, .comp-card .thumb-box.ready .thumb { opacity: 1; }
 .comp-card .thumb-box:not(.ready) { background: var(--placeholder); }
 .skeleton-page { display: flex; flex-direction: column; gap: 16px; } .sk { position: relative; display: block; overflow: hidden; border-radius: 12px; background: var(--field); }
@@ -1167,7 +1202,10 @@ body[data-busy-shown] #busy { opacity: 1; } body:not([data-busy-shown]) #busy i 
 /* A menu opens from where it was asked for; a notice rises; a view arrives. All brief: these are seen many times a day. */
 .menu { animation: menu-in 140ms var(--ease-out); transform-origin: top left; } #zoom-menu { transform-origin: bottom right; }
 @keyframes menu-in { from { opacity: 0; transform: scale(0.97); } }
-#toast:not([hidden]) { animation: rise 200ms var(--ease-out); }
+/* The toast rises 6px with its centring in every frame: rise's own transform replaced translateX(-50%) while it ran, so the toast
+   entered half its width to the right and jumped left at the end (L1; found by P7's proof, 2026-12-16). 180 ms, a view's (F8). */
+#toast:not([hidden]) { animation: toast-in 180ms var(--ease-out); }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 6px); } to { transform: translate(-50%, 0); } }
 body[data-view="dashboard"] #dashboard, body[data-view="system"] #system, body[data-view="system"] #sys-side, body[data-view="editor"] #left { animation: view-in 180ms var(--ease-out); }
 @keyframes view-in { from { opacity: 0; } }
 body[data-left="layers"] #left #edit-pane, body:not([data-left="layers"]) #chat { animation: view-in 140ms ease-out; }
@@ -1178,7 +1216,7 @@ body[data-left="layers"] #left #edit-pane, body:not([data-left="layers"]) #chat 
 body[data-ui="edit"] #zoom, body[data-ui="comments"] #zoom { transform: translateX(-352px); } /* the sidebar's 344 and 8 between */
 body[data-role="viewer"] #zoom, body[data-access="viewer"] #zoom { transform: translateX(-372px); }
 /* A press is felt. */
-#share:active, .primary:active, #mode button:active, #zoom button:active, .pick-bar button:active, .sys-actions button:active, dialog .buttons button:active { transform: scale(0.97); }
+#share:active, .primary:active, #mode button:active, #zoom button:active, .pick-bar button:active, .sys-actions button:active, dialog .buttons button:active, #checklist .buttons button:active { transform: scale(0.97); }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .frame iframe, .file-card .thumb iframe, .comp-card .thumb { opacity: 1; } }
 
 /* Who a comment is from: said, not typed. */
@@ -1231,13 +1269,12 @@ body:has(#theme[hidden]):has(#device[hidden]) #side, body:has(#theme[hidden]):is
    the fields to its right until the next resize (spec §1). */
 :is(#prompt, .sys-prompt) :is(#model, #model-variant, #model-effort):is([data-fit="3"], [data-fit="4"]) { padding: 0 5px !important; background-image: none; }
 :is(#prompt, .sys-prompt) :is(#model-slot, #model-more):is([data-fit="3"], [data-fit="4"]) { gap: 2px; }
-:is(#prompt, .sys-prompt) #model-effort[data-fit]:not([data-fit="0"]) { color: transparent !important; transition-property: background-color, box-shadow !important; } /* at once, never a fade over the bars */
-:is(#prompt, .sys-prompt) #model-effort[data-still] { transition: none !important; } /* the frame its step changes: the words come back at once too (F8); hover keeps its 100 ms */
+:is(#prompt, .sys-prompt) #model-effort[data-fit]:not([data-fit="0"]) { color: transparent !important; } /* at once, never a fade over the bars (states.css animates no colour, F8) */
+:is(#prompt, .sys-prompt) #model-effort[data-still] { transition: none !important; } /* the frame its step changes: the words come back at once too (F8); no colour fades (states.css) */
 #model-more { position: relative; }
-#effort-glyph { display: none; position: absolute; top: 50%; right: 20px; width: 16px; height: 16px; margin-top: -8px; color: var(--text-2); pointer-events: none; transition: color 100ms ease-out; } #effort-glyph svg { display: block; }
+#effort-glyph { display: none; position: absolute; top: 50%; right: 20px; width: 16px; height: 16px; margin-top: -8px; color: var(--text-2); pointer-events: none; } #effort-glyph svg { display: block; }
 :is(#prompt, .sys-prompt) #model-effort[data-fit]:not([data-fit="0"]) + #effort-glyph { display: block; } :is(#prompt, .sys-prompt) #model-effort:is([data-fit="3"], [data-fit="4"]) + #effort-glyph { right: 5px; }
-#model-effort:not(:disabled):is(:hover, :active, [aria-expanded="true"]) + #effort-glyph { color: var(--text); } #model-effort:disabled + #effort-glyph { color: var(--text-3); }
-@media (prefers-reduced-motion: reduce) { #effort-glyph { transition: none; } }
+#model-effort:not(:disabled, [aria-busy="true"]):is(:hover, :active, [aria-expanded="true"]) + #effort-glyph { color: var(--text); } #model-effort:disabled + #effort-glyph { color: var(--text-3); }
 /* Its menu open: the field stays lit while the menu is, as Figma keeps a dropdown. */
 :is(#prompt, .sys-prompt) :is(#model, #model-variant, #model-effort)[aria-expanded="true"] { background-color: var(--hover); color: var(--text); }
 /* The layers a state changes: rows to press, not bare buttons. */
@@ -1272,10 +1309,10 @@ body:has(#theme[hidden]):has(#device[hidden]) #side, body:has(#theme[hidden]):is
 .msg .note-sum { position: relative; display: inline-flex; align-items: center; gap: 4px; margin: 0; padding: 2px 6px 2px 0; border-radius: 6px; color: var(--text-3); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; cursor: default; outline: none; }
 .msg .note-sum > svg { color: var(--text-3); transition: transform 120ms var(--ease-out); }
 .msg .note-sum:hover, .msg .note-sum:focus-visible { color: var(--text-2); } .msg .note-sum:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
-.msg .note-card, .cost-est .note-card { position: absolute; z-index: 20; left: 0; bottom: calc(100% + 6px); width: 248px; padding: 10px; display: none; flex-direction: column; gap: 8px;
+.msg .note-card { position: absolute; z-index: 20; left: 0; bottom: calc(100% + 6px); width: 248px; padding: 10px; display: none; flex-direction: column; gap: 8px;
   border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: var(--lift); color: var(--text-2); font-size: 11px; line-height: 16px; white-space: normal; cursor: default; }
-.msg .note-sum.below .note-card, .cost-est.below .note-card { bottom: auto; top: calc(100% + 6px); }
-.msg .note-sum:hover .note-card, .msg .note-sum:focus .note-card, .cost-est:hover .note-card, .cost-est:focus .note-card { display: flex; animation: menu-in 140ms var(--ease-out); }
+.msg .note-sum.below .note-card { bottom: auto; top: calc(100% + 6px); }
+.msg .note-sum:hover .note-card, .msg .note-sum:focus .note-card { display: flex; animation: menu-in 140ms var(--ease-out); }
 .msg .note-sum:hover > svg, .msg .note-sum:focus > svg { transform: rotate(180deg); }
 .note-card .nrow { display: grid; grid-template-columns: 84px 1fr; gap: 8px; align-items: start; } .note-card .nrow.wide { grid-template-columns: 1fr; }
 .note-card .nlabel { color: var(--text-3); } .note-card p { margin: 0; } .note-card strong { color: var(--text); font-weight: 600; }
@@ -1286,7 +1323,7 @@ body:has(#theme[hidden]):has(#device[hidden]) #side, body:has(#theme[hidden]):is
 #prompt .bar, .sys-prompt .bar, #comment-form .bar { padding: 12px; }
 .comment { padding: 12px; } .comp-card { padding: 12px; } #sys-show { padding: 16px; }
 .start .bar { padding: 16px; border-radius: 24px; } /* its controls 16 in: 24 − 16 = 8, their corner */
-.msg .note-card, .cost-est .note-card { padding: 12px; gap: 8px; } .note-card .nrow { grid-template-columns: max-content 1fr; gap: 12px; }
+.msg .note-card { padding: 12px; gap: 8px; } .note-card .nrow { grid-template-columns: max-content 1fr; gap: 12px; }
 /* An icon-only button's icon sits in its middle: no side padding to push it (a 16px icon is wider than what padding leaves of 30px). */
 .dash-main .segmented.icons button, .sys-bar #sys-theme button, #view-box #theme button { padding: 0; }
 .start .bar { border-radius: 27px; } /* its controls sit 19px in: 27 − 19 = 8, their corner */
@@ -1296,8 +1333,6 @@ body:has(#theme[hidden]):has(#device[hidden]) #side, body:has(#theme[hidden]):is
 #sys-save-dialog .save-changes > span { display: block; margin-bottom: 2px; color: var(--text-3); } #sys-save-dialog .save-changes p { margin: 0; color: var(--text-2); }
 #sys-save-dialog textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 64px; }
 #sys-save-dialog .buttons .spacer { flex: 1; }
-#sys-save-dialog .buttons button.danger.quiet { background: none; border-color: transparent; color: var(--danger-text); } #sys-save-dialog .buttons button.danger.quiet:hover { background: var(--hover); color: var(--danger-text-hover); }
-#sys-save-dialog .buttons button.danger.quiet:active:not(:disabled) { background: var(--field-pressed); color: var(--danger-text-pressed); } /* its id outranks the shared pressed rule */
 /* Pages in the layer bar (owner, 2026-12-02): the page shown marked, a ⋯ menu on each (on hover), New page last. */
 #edit-pane .page-row { display: flex; align-items: center; gap: 8px; cursor: default; }
 #edit-pane .page-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1309,7 +1344,7 @@ body:has(#theme[hidden]):has(#device[hidden]) #side, body:has(#theme[hidden]):is
 #edit-pane .new-page:hover { background: var(--hover); color: var(--text); }
 #edit-pane .page-name { flex: 1; min-width: 0; height: 22px; padding: 0 6px; border: 1px solid var(--accent); border-radius: 4px; background: var(--field); color: var(--text); font: inherit; }
 .page-menu { position: fixed; z-index: 60; min-width: 160px; } .page-menu button.danger { color: var(--danger-text); }
-.page-menu button.danger:hover:not(:disabled) { color: var(--danger-text-hover); } .page-menu button.danger:active:not(:disabled) { color: var(--danger-text-pressed); }
+.page-menu button.danger:hover:not(:disabled, [aria-busy="true"]) { color: var(--danger-text-hover); } .page-menu button.danger:active:not(:disabled, [aria-busy="true"]) { color: var(--danger-text-pressed); }
 /* One left edge in the layer bar and its composer (owner, 2026-12-02): headings, page rows, New page, the composer's content. */
 #edit-pane .page-row { margin: 0 6px; padding: 4px 10px; }
 #prompt .bar, .sys-prompt .bar, #comment-form .bar { padding-left: 8px; padding-right: 8px; } /* 7 + 1 + 8 = 16 in, as a heading's text */
@@ -1333,7 +1368,7 @@ body[data-view="editor"] #prompt.drop { border-color: var(--accent); border-styl
 #focus .focus-back { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 8px; color: var(--text); font-size: 12.5px; cursor: default; }
 #focus .focus-back { max-width: 50%; min-width: 0; } /* the name ends in "…" past half the bar; whole in the button's tooltip */
 #focus .focus-back > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#focus .focus-back:hover, #focus .focus-act:hover { background: var(--hover); }
+#focus .focus-back:hover, #focus .focus-act:hover:not([aria-busy="true"]) { background: var(--hover); }
 #focus .focus-act { all: unset; box-sizing: border-box; width: 28px; height: 28px; display: inline-grid; place-items: center; border-radius: 8px; color: var(--text-2); cursor: default; }
 #focus .focus-back:focus-visible, #focus .focus-act:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 #focus .focus-size button { padding: 2px 10px; }
@@ -1352,6 +1387,7 @@ body[data-view="editor"] #prompt.drop { border-color: var(--accent); border-styl
 #focus .focus-hints > div { position: absolute; border-radius: 0; background: color-mix(in srgb, var(--accent) 50%, transparent); box-shadow: inset 0 0 0 1px var(--accent); pointer-events: none; }
 #focus .focus-hints.fading { opacity: 0; transition: opacity 1000ms var(--ease-fade); }
 #focus:focus { outline: none; } /* focus mode holds the keyboard without a ring (F2) */
+#newflow .hint[tabindex="-1"]:focus { outline: none; } /* the brief's status line holds the focus while it is written, without a ring (F2, L3) */
 body[data-view="system"] .sys-chat { gap: 0; }
 body[data-view="system"] .sys-thread { border: 0; border-radius: 0; background: none; box-shadow: none; }
 body[data-view="system"] .sys-prompt.drop { border-color: var(--accent); border-style: dashed; }
@@ -1374,7 +1410,7 @@ body[data-view="system"] .sys-prompt.drop { border-color: var(--accent); border-
 .frame-props .frame-wh { display: inline-flex; align-items: center; gap: 6px; } .frame-props .frame-wh input { width: 64px; }
 .frame-props .actions { padding: 8px 16px 0; } .frame-props button.danger { color: var(--danger-text); }
 /* Delete frame is a quiet button: button.quiet:hover (above) would turn it --text. Its grounds stay the .actions ones (states.css). */
-.frame-props button.danger:hover:not(:disabled) { color: var(--danger-text-hover); } .frame-props button.danger:active:not(:disabled) { color: var(--danger-text-pressed); }
+.frame-props button.danger:hover:not(:disabled, [aria-busy="true"]) { color: var(--danger-text-hover); } .frame-props button.danger:active:not(:disabled, [aria-busy="true"]) { color: var(--danger-text-pressed); }
 
 /* Setting up Claude: three steps, each marked done or numbered, the next one's button under its words. */
 dialog .setup { list-style: none; margin: 14px 0 12px; padding: 0; display: grid; gap: 12px; }
@@ -1388,9 +1424,7 @@ dialog .setup .buttons { justify-content: flex-start; margin-top: 0; }
 dialog .ready { margin: 0 0 10px; color: var(--text); font-weight: 500; }
 
 /* A request at work, and what stays of it (chat-kit.js): the same in the file's chat and a design system's (owner, 2026-12-03). */
-.working-run, .run-trail { display: flex; flex-direction: column; gap: 6px; }
-.run-steps { list-style: none; margin: 0; padding: 6px 10px; display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--line); border-radius: 12px; }
-.run-steps .step { display: flex; align-items: center; gap: 8px; min-height: 24px; color: var(--text-2); font-size: 12px; line-height: 18px; }
+.run-steps .step { color: var(--text-2); font-size: 12px; line-height: 18px; }
 .run-steps .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-steps .mark { flex: none; box-sizing: border-box; display: grid; place-items: center; width: 14px; height: 14px; border: 1.5px dashed var(--text-3); border-radius: 50%; color: var(--panel); }
 .run-steps .done .mark { border: 0; background: var(--text-3); }
@@ -1399,19 +1433,6 @@ dialog .ready { margin: 0 0 10px; color: var(--text); font-weight: 500; }
 .run-steps .active .mark { border: 1.5px solid var(--line); border-top-color: var(--text-2); animation: run-spin 0.9s linear infinite; }
 @keyframes run-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .run-steps .active .mark { animation: none; border-color: var(--text-2); } }
-.run-reads, .run-plan { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-.run-reads summary, .run-plan summary { display: flex; align-items: center; gap: 8px; padding: 6px 10px; color: var(--text-2); font-size: 12px; line-height: 18px; list-style: none; cursor: default; }
-.run-reads summary::-webkit-details-marker, .run-plan summary::-webkit-details-marker { display: none; }
-.run-reads summary:hover, .run-plan summary:hover { background: var(--hover); }
-.run-reads summary:focus-visible, .run-plan summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.run-reads summary .icon, .run-plan summary .icon { flex: none; color: var(--text-3); }
-.run-reads summary .icon:last-child, .run-plan summary .icon:last-child { transition: transform 140ms ease-out; }
-.run-reads[open] summary .icon:last-child, .run-plan[open] summary .icon:last-child { transform: rotate(90deg); }
-.run-reads .what, .run-plan .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.run-reads ul { margin: 0; padding: 0 10px 8px 32px; list-style: none; display: flex; flex-direction: column; gap: 2px; color: var(--text-2); font-size: 11px; line-height: 16px; }
-.run-reads li { display: flex; gap: 6px; min-width: 0; } .run-reads .verb { flex: none; color: var(--text-3); }
-.run-reads .target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.run-plan .run-steps { padding: 0 10px 8px; border: 0; border-radius: 0; }
 
 /* Copy, right under what it copies (owner, 2026-12-03): under an answer from its start, under what you said from its end.
    It shows while the message is pointed at or holds the focus; its place is kept, so nothing moves when it shows. */
@@ -1449,7 +1470,7 @@ dialog .ready { margin: 0 0 10px; color: var(--text); font-weight: 500; }
 .t-entry .from, .comment .from { flex: none; padding: 0 4px; border-radius: 3px; background: var(--field); color: var(--text-2); font-size: 10px; line-height: 14px; }
 .avatar { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; color: #ffffff; font-size: 11px; font-weight: 600; line-height: 1; }
 .pin-card button.quiet, .comment .resolve { all: unset; box-sizing: border-box; width: 24px; height: 24px; display: inline-grid; place-items: center; border-radius: 6px; color: var(--text-2); cursor: default; }
-.pin-card button.quiet:hover, .comment .resolve:hover { background: var(--hover); color: var(--text); }
+.pin-card button.quiet:hover, .comment .resolve:hover:not([aria-busy="true"]) { background: var(--hover); color: var(--text); }
 .pin-card button.quiet:focus-visible, .comment .resolve:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .resolve[aria-pressed="true"] { color: var(--accent-text); }
 /* The list: one row a comment, no boxes; the open one marked. */
@@ -1537,12 +1558,12 @@ dialog .ready { margin: 0 0 10px; color: var(--text); font-weight: 500; }
 #right .fig .fld input.alpha { flex: none; width: 36px; text-align: right; }
 #right .fig .seg { display: flex; height: 28px; background: var(--field); border-radius: 6px; }
 #right .fig .seg button { all: unset; flex: 1; display: grid; place-items: center; border-radius: 6px; color: var(--text-2); cursor: default; }
-#right .fig .seg button:hover:not(:disabled) { color: var(--text); }
+#right .fig .seg button:hover:not(:disabled, [aria-busy="true"]) { color: var(--text); }
 #right .fig .seg button[aria-pressed="true"] { background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); }
 #right .fig .seg button:disabled { color: var(--text-3); opacity: 0.55; }
 #right .fig .seg button:focus-visible, #right .fig .ico:focus-visible, #right .fig .grid9 button:focus-visible, #check .ico:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 #right .fig .ico, #check .ico { all: unset; flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--text-2); cursor: default; }
-#right .fig .ico:hover:not(:disabled), #check .ico:hover:not(:disabled) { background: var(--hover); color: var(--text); } /* a disabled one takes no hover (F1; ux review of step 5) */
+#right .fig .ico:hover:not(:disabled, [aria-busy="true"]), #check .ico:hover:not(:disabled, [aria-busy="true"]) { background: var(--hover); color: var(--text); } /* a disabled one takes no hover (F1; ux review of step 5) */
 #right .fig .ico[aria-pressed="true"] { background: var(--field); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
 #right .fig .ico:disabled { color: var(--text-3); }
 #right .fig .grid9 { display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 22px); padding: 4px; background: var(--field); border-radius: 6px; }
@@ -1648,8 +1669,8 @@ dialog .share-card .share-link { margin: 0; }
 dialog .share-card .share-link input { height: 32px; border-radius: 8px; color: var(--text-2); font-size: 12px; }
 dialog .share-card .share-link input:focus { color: var(--text); }
 dialog .share-link button, dialog .share-row > button.primary { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 32px; padding: 0 14px; border: 0; border-radius: 8px; background: var(--accent-fill); color: #ffffff; font-size: 12px; font-weight: 500; white-space: nowrap; cursor: default; }
-dialog .share-link button:hover:not(:disabled), dialog .share-row > button.primary:hover { background: var(--accent-fill-hover); }
-dialog .share-link button:not(.primary) { background: var(--field); color: var(--text); } dialog .share-link button:not(.primary):hover:not(:disabled) { background: var(--hover); }
+dialog .share-link button:hover:not(:disabled, [aria-busy="true"]), dialog .share-row > button.primary:hover { background: var(--accent-fill-hover); }
+dialog .share-link button:not(.primary) { background: var(--field); color: var(--text); } dialog .share-link button:not(.primary):hover:not(:disabled, [aria-busy="true"]) { background: var(--hover); }
 dialog .share-link button:disabled { opacity: 0.5; }
 dialog #artifact-row input { font: 12px/18px Inter, -apple-system, system-ui, sans-serif; }
 dialog .share-sel { display: flex; align-items: center; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 12px; line-height: 18px; color: var(--text); cursor: default; }
@@ -1668,7 +1689,7 @@ dialog .share-dialog #share-said { font-size: 12px; line-height: 18px; } dialog 
 dialog .share-foot { display: flex; align-items: center; gap: 4px; margin-top: 2px; padding-top: 14px; border-top: 1px solid var(--line); }
 dialog .share-foot .label { margin-right: auto; color: var(--text-3); font-size: 12px; }
 dialog .share-foot button { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 8px; color: var(--text-2); font-size: 12px; cursor: default; }
-dialog .share-foot button:hover { background: var(--hover); color: var(--text); } dialog .share-foot button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+dialog .share-foot button:hover:not([aria-busy="true"]) { background: var(--hover); color: var(--text); } dialog .share-foot button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* ⌘\ hides the side bars, both, as Figma's ⌘\ hides its UI: the canvas takes the window. The tools stay at hand, by their
    keys and on the canvas's right-click; comments are written and read at their pins (owner, 2026-12-03). */
@@ -1763,7 +1784,7 @@ dialog .share-dialog .share-dest .share-link input { font: 12px/18px Inter, -app
 dialog .share-dialog .share-dest-said:empty { display: none; }
 dialog .share-dialog .share-dest-said .share-since { color: var(--text-3); font-variant-numeric: tabular-nums; }
 /* Busy keeps its look (states.css): not dimmed as a disabled button of a link row is. */
-dialog .share-dialog button[aria-busy="true"]:disabled { opacity: 1; }
+dialog .share-dialog button[aria-busy="true"] { opacity: 1; }
 
 /* ── Tokens as Figma's variables (owner, 2026-12-05; ux spec items 2 and 3) ──
    A bound field shows its token as a chip, a button that opens the token list: it is never typed into. Its input, the path a
@@ -1849,41 +1870,19 @@ input.rename-field:focus, input.rename-field:focus-visible { outline: none; box-
 /* "Reset to <state>" on one line; past the panel's width it ends in "…", the whole in its title (names review, 2026-12-06). */
 #own-layer .quiet { box-sizing: border-box; max-width: calc(100% - 24px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The composer chip runs up to 8 px short of Review, which sits on its row: --review-room is Review's own width plus 8, measured
-   by the page (renderPrompt), where 132 px was a guess that cut names with room to spare (names review D, 2026-12-06). */
-#prompt .chip { max-width: calc(100% - var(--review-room, 132px)); }
+   by the page (renderPrompt), where 132 px was a guess that cut names with room to spare (names review D, 2026-12-06). Before
+   the first measure, Review's width (52.98 px in Inter) rounded up, plus 8 (ux, 2026-12-16). */
+#prompt .chip { max-width: calc(100% - var(--review-room, 61px)); }
 
-/* Cost before sending (owner, 2026-12-07; ux spec-cost-estimate.md §1–5): one quiet line and the run note's card, in the
-   composer (#prompt-cost), on the new-file page (#start-cost) and in the brief dialog (.brief-cost). Tokens only. */
-.cost-est { position: relative; display: inline-flex; align-items: center; gap: 4px; padding: 0 4px 0 6px; border-radius: 6px; color: var(--text-2); font-size: 11px; line-height: 22px; font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; outline: none; user-select: none; -webkit-user-select: none; }
-.cost-est:empty { display: none; }
-.cost-est .cost-part.use { color: var(--text); font-weight: 500; } /* the model in use; --text-3 would be 3.2:1 at 11 px */
-.cost-est > svg { flex: none; color: var(--text-3); transition: transform 120ms var(--ease-out); }
-.cost-est:hover > svg, .cost-est:focus > svg { transform: rotate(180deg); }
-.cost-est:hover { background: var(--hover); }
-.cost-est:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
-.cost-est .note-card { text-align: left; font-weight: 400; }
-.cost-est.right .note-card { left: auto; right: 0; transform-origin: bottom right; }
-.cost-est.left .note-card { left: 0; transform-origin: bottom left; }
-.cost-est.below .note-card { transform-origin: top right; } .cost-est.left.below .note-card { transform-origin: top left; }
-.cost-est .cost-use { display: block; color: var(--text-3); }
-/* A. On the chip's row, at its right; the row keeps its 22 px whenever the composer has something to talk to. */
+/* The chip's row keeps its 22 px whenever the composer has something to talk to. */
 #prompt-top { display: flex; align-items: center; gap: 8px; height: 22px; min-width: 0; }
 #prompt-top[hidden] { display: none; }
 #prompt-top .chip { flex: 0 1 auto; min-width: 0; }
-#prompt-cost { flex: none; margin-left: auto; }
-/* B. Under the new-file card, its right edge with Send's; its 16 px kept from the first frame. C. Over the brief's buttons. */
-/* B's padding: the card's border and padding (1 + 16, the later ".start .bar { padding: 16px }"), so the line's right edge is Send's. */
-.start #start-cost { align-self: flex-end; display: flex; justify-content: flex-end; height: 16px; margin-top: -4px; padding-right: 17px; line-height: 16px; }
-#start-cost .cost-est, .brief-cost .cost-est { font-size: 12px; line-height: 16px; }
-dialog p.hint.brief-cost { min-height: 16px; margin: 0; text-align: right; font-size: 12px; line-height: 16px; }
 
 /* ── C2 step 2: a review in the chat (canvas-c2-step2-ux.md) ── */
-/* §1. Review's estimate: Model's .cost-est as it is. At a narrow chat the prefix goes, then the line (fitReviewCost). */
-#review-cost.short .cost-words { display: none; }
-#review-cost.out { display: none; }
 /* §2, §5. Unavailable while another request runs, or a screen with no single top layer: dim, no fill, the tooltip says why (F7). */
 #prompt #review[aria-disabled="true"], .finding-fix[aria-disabled="true"] { color: var(--text-3); }
-#prompt #review[aria-disabled="true"]:hover, #prompt #review[aria-disabled="true"]:active, .finding-row button.finding-fix[aria-disabled="true"]:hover, .finding-row button.finding-fix[aria-disabled="true"]:active { background: none; color: var(--text-3); } /* over button.quiet's :hover:not(:disabled) and states.css's :active (ux review, fault 3) */
+#prompt #review[aria-disabled="true"]:hover, #prompt #review[aria-disabled="true"]:active, .finding-row button.finding-fix[aria-disabled="true"]:hover, .finding-row button.finding-fix[aria-disabled="true"]:active { background: none; color: var(--text-3); } /* over button.quiet's :hover:not(:disabled, [aria-busy="true"]) and states.css's :active (ux review, fault 3) */
 /* §5. Fix on a finding: button.quiet's look, at rest on every open row; fixed or gone, its room kept and out of the tab order. */
 .finding-row .finding-fix { flex: none; height: 24px; padding: 0 8px; margin-right: 4px; }
 .finding-row.fixed .finding-fix, .finding-row.gone .finding-fix { visibility: hidden; }
@@ -1924,8 +1923,8 @@ dialog .set-tabs { display: flex; gap: 2px; padding: 12px 16px 12px 8px; border-
 /* A tab: 500 in every state, so its width never changes (K6, L1). */
 dialog .set-tab { all: unset; box-sizing: border-box; padding: 4px 8px; border-radius: 6px; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--text-2); cursor: default; }
 dialog .set-tab[aria-selected="true"] { background: var(--field); color: var(--text); }
-dialog .set-tab:not([aria-selected="true"]):not(:disabled):hover { background: var(--tint-quiet); }
-dialog .set-tab:not([aria-selected="true"]):not(:disabled):active { background: var(--tint-pressed); }
+dialog .set-tab:not([aria-selected="true"]):not(:disabled, [aria-busy="true"]):hover { background: var(--tint-quiet); }
+dialog .set-tab:not([aria-selected="true"]):not(:disabled, [aria-busy="true"]):active { background: var(--tint-pressed); }
 dialog .set-tab:disabled { color: var(--text-3); }
 dialog .set-tab:focus-visible { outline-offset: -2px !important; }
 dialog[data-ring="key"] .set-tab:focus { outline: 2px solid var(--ring) !important; outline-offset: -2px !important; }
@@ -1936,27 +1935,27 @@ dialog .set-panel[hidden] { display: none; }
 dialog .set-group { display: flex; flex-direction: column; gap: 4px; }
 dialog .set-group h3 { margin: 0; font-size: 13px; line-height: 18px; font-weight: 600; color: var(--text); }
 dialog .set-group .hint { font-size: 12px; line-height: 17px; }
-dialog .set-cards { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+dialog .set-cards, #checklist .set-cards { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
 /* A card holds rows; the row has the 12 px padding, so a row arrived at is lit to the card's edge. */
-dialog .set-card { margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; }
-dialog .set-row { position: relative; isolation: isolate; display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 11px; }
-dialog .set-row + .set-row { border-top: 1px solid var(--line); border-radius: 0; }
-dialog .set-row::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--accent-bg); opacity: 0; pointer-events: none; }
-dialog .set-row.lit::before { opacity: 1; }
-dialog .set-row.lit.fading::before { opacity: 0; transition: opacity 1000ms var(--ease-fade); } /* §1.4: held 800 ms, then a fade */
-dialog .set-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-dialog .set-name { color: var(--text); font-size: 13px; line-height: 18px; font-weight: 600; }
+dialog .set-card, #checklist .set-card { margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; }
+dialog .set-row, #checklist .set-row { position: relative; isolation: isolate; display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 11px; }
+dialog .set-row + .set-row, #checklist .set-row + .set-row { border-top: 1px solid var(--line); border-radius: 0; }
+dialog .set-row::before, #checklist .set-row::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--accent-bg); opacity: 0; pointer-events: none; }
+dialog .set-row.lit::before, #checklist .set-row.lit::before { opacity: 1; }
+dialog .set-row.lit.fading::before, #checklist .set-row.lit.fading::before { opacity: 0; transition: opacity 1000ms var(--ease-fade); } /* §1.4: held 800 ms, then a fade */
+dialog .set-text, #checklist .set-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+dialog .set-name, #checklist .set-name { color: var(--text); font-size: 13px; line-height: 18px; font-weight: 600; }
 dialog .set-state { display: flex; min-width: 0; font-size: 12px; line-height: 17px; color: var(--text-2); white-space: nowrap; overflow: hidden; }
 dialog .set-state > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; } /* pre: the " · " keeps its space in a flex row */
 dialog .set-state > .word { flex: none; color: var(--text); }
 dialog .set-state > .path { flex: 1; text-overflow: clip; } /* cut at "/" by the script (fitPath) */
 /* The status line keeps two lines' room, so a result never moves the row (L1). */
-dialog .set-status { min-height: 34px; font-size: 12px; line-height: 17px; color: var(--text-2); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-dialog .set-row > .buttons { flex: none; margin: 0; }
-dialog .set-row > .buttons :is(button, a.button) { font-size: 12px; font-weight: 500; white-space: nowrap; }
-dialog .set-row > .buttons a.button { box-sizing: border-box; height: 28px; margin: 0; padding: 0 12px; border: 0; border-radius: 9px; background: var(--field); color: var(--text); }
-dialog .set-row > .buttons a.button:hover { background: var(--field-hover); } dialog .set-row > .buttons a.button:active { background: var(--field-pressed); }
-dialog .set-row > .buttons a.button:focus-visible { outline-offset: 1px; }
+dialog .set-status, #checklist .set-status { min-height: 34px; font-size: 12px; line-height: 17px; color: var(--text-2); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+dialog .set-row > .buttons, #checklist .set-row > .buttons { flex: none; margin: 0; }
+dialog .set-row > .buttons :is(button, a.button), #checklist .set-row > .buttons :is(button, a.button) { font-size: 12px; font-weight: 500; white-space: nowrap; }
+dialog .set-row > .buttons a.button, #checklist .set-row > .buttons a.button { box-sizing: border-box; height: 28px; margin: 0; padding: 0 12px; border: 0; border-radius: 9px; background: var(--field); color: var(--text); }
+dialog .set-row > .buttons a.button:hover, #checklist .set-row > .buttons a.button:hover { background: var(--field-hover); } dialog .set-row > .buttons a.button:active, #checklist .set-row > .buttons a.button:active { background: var(--field-pressed); }
+dialog .set-row > .buttons a.button:focus-visible, #checklist .set-row > .buttons a.button:focus-visible { outline-offset: 1px; }
 
 /* Settings ▸ Models (step 3.2; §3): the group's head holds Add model at the right of its title. A model's row: its name and
    "Used first", its one button, then ⋯ (28 square, a tint on hover and press, as the dialog's ×). Add a model is a form in
@@ -1967,9 +1966,23 @@ dialog .set-row[data-model] .set-name { display: flex; align-items: center; gap:
 dialog .set-row[data-model] .set-name > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 dialog .set-row[data-model] .set-name > .share-badge { flex: none; }
 dialog .set-row > .buttons button.set-more { all: unset; flex: none; box-sizing: border-box; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; color: var(--text-2); cursor: default; }
-dialog .set-row > .buttons button.set-more:hover:not(:disabled) { background: var(--tint-hover); }
-dialog .set-row > .buttons button.set-more:active:not(:disabled) { background: var(--tint-pressed); }
+dialog .set-row > .buttons button.set-more:hover:not(:disabled, [aria-busy="true"]) { background: var(--tint-hover); }
+dialog .set-row > .buttons button.set-more:active:not(:disabled, [aria-busy="true"]) { background: var(--tint-pressed); }
 dialog .set-row > .buttons button.set-more:focus-visible { outline-offset: 1px; }
+/* agentRows, "Connect your AI" (shell-connect-agent-spec.md §1): Accounts' card and a first run's. A 32px tile; the right column
+   a fixed 128px, so no state grows it or re-wraps the status (L1; "Install in Terminal" measures 125px in Chrome, 123 in WebKit);
+   the ready mark in text, no pill. A row of two keeps the card's inner radius 11 at its outer corners (L4). */
+dialog .agent-row > .agent-glyph, #checklist .agent-row > .agent-glyph { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px; background: var(--field); color: var(--text-2); }
+dialog .set-row.agent-row > .buttons, #checklist .set-row.agent-row > .buttons { width: 128px; justify-content: flex-end; align-items: center; }
+dialog .agent-card > .set-row:first-child:not(:last-child), #checklist .agent-card > .set-row:first-child:not(:last-child) { border-radius: 11px 11px 0 0; }
+dialog .agent-card > .set-row + .set-row:last-child, #checklist .agent-card > .set-row + .set-row:last-child { border-radius: 0 0 11px 11px; }
+dialog .agent-row > .buttons > .agent-wait, #checklist .agent-row > .buttons > .agent-wait { flex: 1; display: grid; place-items: center; height: 28px; }
+dialog .agent-wait > .spin, #checklist .agent-wait > .spin { width: 16px; height: 16px; }
+dialog .agent-ready, #checklist .agent-ready { display: inline-flex; align-items: center; gap: 6px; height: 28px; color: var(--text); font-size: 12px; line-height: 17px; font-weight: 500; user-select: none; -webkit-user-select: none; }
+dialog .agent-ready > .icon, #checklist .agent-ready > .icon { color: #14ae5c; }
+dialog .agent-rows, #checklist .agent-rows { display: flex; flex-direction: column; gap: 8px; }
+dialog .agent-rows > .agent-foot, #checklist .agent-rows > .agent-foot { margin: 0; }
+dialog .agent-foot button, #checklist .agent-foot button { font-size: 12px; font-weight: 500; white-space: nowrap; }
 dialog .set-note { padding: 12px; }
 dialog .set-note p { margin: 0; color: var(--text-2); font-size: 12px; line-height: 17px; }
 dialog .set-note strong { color: var(--text); font-size: 13px; line-height: 18px; font-weight: 600; }
@@ -1978,6 +1991,9 @@ dialog .set-add .set-back { margin: -4px 0 -8px -8px; } /* "← Models": its wor
 dialog .set-add .ways { margin-bottom: 0; }
 dialog .set-add .pane { display: flex; flex-direction: column; gap: 12px; } dialog .set-add .pane[hidden] { display: none; }
 dialog .set-add .error { margin: 0; }
+dialog .set-add .field > span { width: 80px; white-space: normal; overflow-wrap: anywhere; line-height: 18px; } /* one label column, 80 + 8 (V7, L4; .comp-edit :389, system-new :1126) */
+dialog .set-add .field > input[type="text"] { height: 28px; padding: 0 8px; } /* the dropdowns' height and inner padding (styles.css:144) */
+dialog .set-add .field > input[type="checkbox"] { margin: 0; } /* the browsers' own margin differs by engine: the box starts at the column, x 88 (L3, V7) */
 
 /* The sidebar foot's path (§2.3): a button that opens Settings ▸ General. */
 .dash-side button.place { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 10px; border-radius: 9px; color: var(--text-3); font-size: 11px; line-height: 16px; cursor: default; }
@@ -1991,14 +2007,12 @@ dialog .set-add .error { margin: 0; }
 /* Its rows: the review's chat rows (10 px edge), unboxed inside the screen's own box; its notes as the build's note. */
 .screen-note .findings { margin: 0; padding: 0 0 4px; border: 0; border-radius: 0; }
 .screen-note > .note { margin: 0; padding: 0 10px 6px 24px; border-radius: 0; background: none; color: var(--text-2); }
-/* §3. The bar: one line, the status cut with "…" (the whole in its tooltip), the cost line, Fix all at the far right in every state. */
+/* §3. The bar: one line, the status cut with "…" (the whole in its tooltip), Fix all at the far right in every state. */
 .fix-bar { display: flex; align-items: center; gap: 8px; min-height: 24px; margin: 0; }
 .fix-bar .fix-status { flex: 1 1 0; min-width: 0; margin: 0; overflow: hidden; color: var(--text-2); font-size: 12px; line-height: 18px; white-space: nowrap; text-overflow: ellipsis; user-select: none; -webkit-user-select: none; }
-.fix-bar .cost-est { flex: 0 1 auto; } .fix-bar .cost-est.short .cost-words { display: none; }
 .fix-bar .fix-ready { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--text-2); font-size: 11px; line-height: 22px; white-space: nowrap; text-overflow: ellipsis; } .fix-bar .fix-ready:empty { display: none; }
 .fix-bar .fix-all { flex: none; }
 .fix-bar .fix-all[aria-disabled="true"], .fix-bar .fix-all[aria-disabled="true"]:hover, .fix-bar .fix-all[aria-disabled="true"]:active { background: none; color: var(--text-3); } /* as Fix and Review off (step 2) */
-.fix-bar .cost-est.out { display: none; } /* a narrow chat: the status line keeps its room (ux review of part a, fault 1) */
 
 /* ── First run (Claudesign; claudesign-ux-spec.md B2–B3 and "Build", owner 2026-12-15; first-run.js) ─────────────────────
    Its own dialog, #first-run: 480 wide and a fixed 360 tall, so nothing moves between steps or states (L1). A step's content
@@ -2013,7 +2027,8 @@ dialog .set-add .error { margin: 0; }
 #first-run .fr-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); }
 #first-run .fr-dots i.on { background: var(--text); }
 #first-run .fr-text { color: var(--text-2); font-size: 12px; line-height: 18px; }
-#first-run .fr-status { min-height: 16px; color: var(--text-3); }
+/* Step 3's line under its title keeps two lines' room (12/18), so a result never moves the card under it (connect spec §3, L1). */
+#first-run .fr-line { min-height: 36px; }
 /* Step 2's two choices: filled cards (radius 8, the fields’ radius), the chosen one with the accent border. */
 #first-run .fr-cards { display: flex; flex-direction: column; gap: 6px; }
 #first-run .fr-card { all: unset; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; height: 56px; padding: 0 12px; border: 1px solid transparent; border-radius: 8px; background: var(--field); color: var(--text); cursor: default; }
@@ -2036,6 +2051,365 @@ dialog .set-add .error { margin: 0; }
 #first-run.leaving { animation: fr-leave 180ms var(--ease-out) forwards; }
 #first-run.leaving::backdrop { animation: fr-out 180ms var(--ease-out) forwards; }
 @keyframes fr-in { from { opacity: 0; } } @keyframes fr-out { to { opacity: 0; } } @keyframes fr-leave { to { opacity: 0; transform: scale(0.97); } }
+/* ── C3, works offline (Canvas) ── */
+/* canvas-c3-offline-ux.md. Off for a reason is aria-disabled, never disabled (the keyboard and the tooltip stay), so each
+   rule here draws what :disabled draws for it; states.css keys only on :disabled and is left alone. */
+/* 1. Send off: today's :disabled look, no hover, no press. */
+#prompt #prompt-send[aria-disabled="true"], #prompt #prompt-send[aria-disabled="true"]:hover, #prompt #prompt-send[aria-disabled="true"]:active,
+.sys-prompt #sys-send[aria-disabled="true"], .sys-prompt #sys-send[aria-disabled="true"]:hover, .sys-prompt #sys-send[aria-disabled="true"]:active { background: var(--line); color: var(--text-3); box-shadow: none; transform: none; }
+/* 2. The reason's line and its action: at the chip row's right, clear of Review (--review-room); in the
+   design system's chat, in the spacer's place, so Send keeps its x. The line cuts with "…"; the button is never cut. */
+#prompt-held { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; min-width: 0; margin-left: auto; margin-right: var(--review-room, 0px); }
+#prompt-held[hidden] { display: none; }
+#prompt-ready, .sys-prompt #sys-ready { min-width: 0; overflow: hidden; color: var(--text-2); font-size: 11px; line-height: 22px; white-space: nowrap; text-overflow: ellipsis; user-select: none; -webkit-user-select: none; }
+#prompt-ready { flex: 0 1 auto; } #prompt-ready:empty { display: none; }
+#prompt-ready.thin, .sys-prompt #sys-ready.thin { visibility: hidden; } /* under 48 px: hidden in its place, never a letter and "…" */
+.sys-prompt #sys-ready { text-align: right; } /* the spacer's own flex: the picker is fitted to the room it and the action leave (fitPicker) */
+#prompt button#prompt-act, .sys-prompt button#sys-act { flex: none; height: 22px; padding: 0 6px; border-radius: 6px; color: var(--text-2); font-size: 11px; line-height: 22px; }
+#prompt button#prompt-act[hidden], .sys-prompt button#sys-act[hidden] { display: none; }
+#prompt button#prompt-act:hover:not(:disabled, [aria-busy="true"]), .sys-prompt button#sys-act:hover:not(:disabled, [aria-busy="true"]) { background: var(--tint-hover); }
+#prompt button#prompt-act:active:not(:disabled, [aria-busy="true"]), .sys-prompt button#sys-act:active:not(:disabled, [aria-busy="true"]) { background: var(--tint-pressed); opacity: 1; }
+/* 3. Share's Sync, Pull from Claude and Get comments off: the field's fill, dim words, no hover, no press. */
+dialog .share-dialog .share-link button[aria-disabled="true"], dialog .share-dialog .share-link button[aria-disabled="true"]:hover, dialog .share-dialog .share-link button[aria-disabled="true"]:active { background: var(--field); color: var(--text-3); }
+/* 4. The entry's status line holds its 18 px once it has said a reason, until Share closes (L1); the reason's way on, inline. */
+dialog .share-dialog .share-dest-said.held { display: flex; align-items: center; column-gap: 4px; height: 18px; white-space: nowrap; } /* one line, with a reason or empty (ux review of C3) */
+dialog .share-dialog .share-dest-said.held .share-words { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+dialog .share-dialog .share-dest-said.held .share-act, dialog .share-dialog .share-dest-said.held .share-since { flex: none; }
+dialog .share-dialog .share-dest-said .share-act { all: unset; color: var(--accent); font-size: 12px; line-height: 18px; cursor: default; }
+dialog .share-dialog .share-dest-said .share-act:hover { text-decoration: underline; }
+/* 5. A design system with files from the internet: one quiet note in its top row; it cuts before the actions do. */
+.sys-top .sys-state.note { flex: 0 100 auto; min-width: 60px; overflow: hidden; user-select: none; -webkit-user-select: none; }
+.sys-state.note .icon { flex: none; color: var(--text-3); }
+.sys-state.note .note-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* ── #39, the save gate (Canvas) ── */
+/* canvas-39-save-gate-ux.md. §2: the status line names a refused screen; a long name is cut with "…" (the reason and the way out
+   are in its tooltip), so nothing to its right moves (L1). */
+#toolbar > #edits { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; user-select: none; -webkit-user-select: none; }
+/* §6: Pictures, Print and focus's download off while a screen of the file is held: aria-disabled, so the tooltip and the
+   keyboard stay (F7); the off look of Share's other controls (C3), no hover, no press. states.css keys only on :disabled. */
+dialog .share-foot button[aria-disabled="true"], dialog .share-foot button[aria-disabled="true"]:hover, dialog .share-foot button[aria-disabled="true"]:active { background: none; color: var(--text-3); }
+#focus .focus-act[aria-disabled="true"], #focus .focus-act[aria-disabled="true"]:hover, #focus .focus-act[aria-disabled="true"]:active { background: none; color: var(--text-3); }
+.revision button[aria-disabled="true"], .revision button[aria-disabled="true"]:hover, .revision button[aria-disabled="true"]:active { background-color: var(--field); border-color: transparent; color: var(--text-3); } /* a refused version's Restore: dimmed, no hover, no press (states.css) */
+
+/* ── #39, held screens (Canvas) ── */
+/* A held place (shell-39-spec.md §2): the canvas's overlay draws it (canvas.js), so its world element shows nothing of its own. */
+.frame.held, .frame.stuck { background: none; }
+.frame.stuck > iframe, .frame.stuck > img { visibility: hidden; } /* a screen that keeps trying to leave: hidden, not removed (put back, it would run again), its zoomed-out picture too; its card is over it (frame-block A3) */
+/* Its card: in screen space over the stage, centred on the place, not scaled with zoom; shown only while it fits (app.js
+   placeHeldCards). Hidden, it keeps its box so it can still be measured: [hidden] is visibility here, never display (L1). */
+#held-cards { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+#held-cards .held-card { position: absolute; pointer-events: auto; }
+#held-cards .held-card[hidden] { display: block; visibility: hidden; pointer-events: none; }
+.held-card { box-sizing: border-box; width: 280px; padding: 16px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); box-shadow: var(--lift); color: var(--text); text-align: start; user-select: none; -webkit-user-select: none; cursor: default; }
+.held-card .held-head { display: flex; align-items: center; gap: 8px; }
+.held-card .held-head svg { flex: none; color: var(--proto); }
+.held-card h3 { margin: 0; font-size: 13px; line-height: 18px; font-weight: 600; color: var(--text); }
+.held-card .held-body { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; font-size: 12px; line-height: 18px; color: var(--text-2); }
+.held-card .held-body p { margin: 0; }
+.held-card .held-take, #right > .held-take { display: inline-flex; align-items: center; height: 28px; margin-top: 12px; padding: 0 12px; background: var(--field); border: 0; border-radius: 6px; color: var(--text); font: inherit; font-size: 12px; cursor: default; }
+.held-card .held-take:hover:not([aria-disabled="true"], [aria-busy="true"]), #right > .held-take:hover:not([aria-disabled="true"], [aria-busy="true"]) { background-color: var(--field-hover); } /* states.css's tokens (F1) */
+.held-card .held-take:active:not([aria-disabled="true"], [aria-busy="true"]), #right > .held-take:active:not([aria-disabled="true"], [aria-busy="true"]) { background-color: var(--field-pressed); }
+.held-card .held-take[aria-disabled="true"], #right > .held-take[aria-disabled="true"] { color: var(--text-3); }
+/* In the right panel, in place of the properties; in focus and Play, centred on the stage (no button). */
+#right .held-panel { padding: 12px; }
+#right .held-panel .held-card { width: 100%; }
+#focus .focus-frame > .held-card { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+/* A held place's frame-menu items that wait for its code to be taken out (Rename, Set as start): kept, off, why in the tooltip (F7). */
+.frame-menu button[aria-disabled="true"], .frame-menu button[aria-disabled="true"]:hover, .frame-menu button[aria-disabled="true"]:active { color: var(--text-3); background: none; }
 /* ── Model squad ── */
 /* A line of what a model's answer lost to code, led by its layer (#39; §13.1): a finding's row, its dot quiet, never amber. */
 .finding-row.dropped .mark .dot { background: var(--text-3); }
+/* ── “Add a web page…” (spec-add-a-page.md §1–§9; web-pages.js; the ux-designer’s rulings of 2026-12-16) ── */
+/* §1. The “+”: off as Attach was, aria-disabled (never disabled), drawn --text-3 with no hover or press; open: --hover kept. */
+#prompt .under .tool[aria-disabled="true"], #prompt .under .tool[aria-disabled="true"]:hover, #prompt .under .tool[aria-disabled="true"]:active,
+.sys-prompt .under .tool[aria-disabled="true"], .sys-prompt .under .tool[aria-disabled="true"]:hover, .sys-prompt .under .tool[aria-disabled="true"]:active { color: var(--text-3); background: none; }
+#prompt .under .tool[aria-expanded="true"]:not([aria-disabled="true"]), .sys-prompt .under .tool[aria-expanded="true"]:not([aria-disabled="true"]) { background: var(--hover); color: var(--text); }
+/* The menu: a row off for a reason is aria-disabled, --text-3, its reason in its title; it keeps the keyboard's fill. “3 of 3” at its right. */
+.web-menu button[aria-disabled="true"], .web-menu button[aria-disabled="true"] .icon { color: var(--text-3); }
+.web-menu button[aria-disabled="true"]:hover:not(:focus-visible), .web-menu button[aria-disabled="true"]:active { background: none; }
+.web-menu .web-count { flex: none; color: var(--text-3); }
+/* §2. The field: a block of two rows, the 28 px box, 4 px, and its 16 px line (reserved, so a reason never moves anything: L1). */
+.files .web-field { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.web-box { display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: 28px; min-width: 0; padding: 0 4px 0 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.web-box > .icon { flex: none; color: var(--text-3); }
+.web-box input { all: unset; flex: 1; min-width: 0; height: 100%; color: var(--text); font: inherit; font-size: 12px; cursor: text; user-select: text; -webkit-user-select: text; }
+.web-box input::placeholder { color: var(--text-3); }
+.web-box:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; } /* one ring, on the box, never the input (F2) */
+.web-box.invalid { border-color: var(--warn); } /* decoration only: the line under it carries the reason */
+.web-box .web-cancel { all: unset; flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; color: var(--text-2); cursor: default; }
+.web-box .web-cancel:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.web-hint { display: flex; align-items: center; gap: 4px; height: 16px; min-width: 0; color: var(--text-2); font-size: 11px; line-height: 16px; white-space: nowrap; user-select: none; -webkit-user-select: none; }
+.web-hint .icon { flex: none; } .web-hint .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* §3. A page chip: the attachment chip, its name a button with no chrome (… at 160 px), its meta never shrinking (V7).
+   Hover and press of the name, the field's Cancel and the card's Close are states.css's quiet controls (F1). */
+.files .file.web-chip { flex: 0 1 auto; min-width: 0; }
+.files .file.web-chip button.name { all: unset; flex: 0 1 auto; min-width: 0; max-width: 160px; width: auto; height: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 4px; line-height: 16px; text-align: left; cursor: default; user-select: none; -webkit-user-select: none; }
+.files .file.web-chip button.name:hover { background: none; color: inherit; } /* the attachment ×'s hover (.file button) never reaches the name: its own is states.css's */
+.files .file.web-chip button.name:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.files .file.web-chip button.web-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+.files .file.web-chip .dot, .files .file.web-chip .meta { flex: none; white-space: nowrap; user-select: none; -webkit-user-select: none; }
+.web-chip .web-ico { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--text-2); }
+.web-chip.reading .web-ico { color: var(--text-3); }
+.files .file.web-chip.failed { border-color: var(--warn); } /* the words carry the failure (WCAG 1.4.1): --warn is the border only */
+/* §4. The preview: the colour picker's surface, at the interface's zoom (.pin-pop > *), on Baker's menus' layer. */
+.pin-pop.web-pop { z-index: 20; }
+.web-card { box-sizing: border-box; display: flex; flex-direction: column; min-height: 0; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--lift);
+  color: var(--text); font-size: 11px; line-height: 16px; overflow: hidden; animation: menu-in 140ms var(--ease-out); transform-origin: bottom left; }
+.web-card > header { flex: none; display: flex; align-items: flex-start; gap: 8px; margin: 0 -12px 8px; padding: 0 12px 8px; border-bottom: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
+.web-card .web-head { flex: 1; min-width: 0; }
+.web-card .web-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; line-height: 18px; color: var(--text); }
+.web-card .web-addr { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.web-card .web-close { all: unset; flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--text-2); cursor: default; }
+.web-card .web-close:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.web-card .web-trust { flex: none; display: flex; align-items: flex-start; gap: 4px; margin: 0 0 8px; color: var(--text-2); user-select: none; -webkit-user-select: none; }
+.web-card .web-trust .icon { flex: none; margin-top: 2px; }
+/* Some text hidden from view (spec-hidden-text-line.md §1): the trust line’s type, no icon, right under it; the trust line’s 8 px moves below it. */
+.web-card .web-trust.tight { margin-bottom: 0; }
+.web-card .web-hidden { flex: none; margin: 0 0 8px; color: var(--text-2); user-select: none; -webkit-user-select: none; }
+/* The page's text scrolls under Baker's own thumb (L2): the system's bar is hidden on every scroller (above), and scrollbars.js
+   draws its thumb over any area that scrolls, in the floating layer it is in (here the .pin-pop host, as the token picker's list). */
+.web-card .web-text { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; border-radius: 4px; font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.web-card .web-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.web-card .web-cut { flex: none; margin: 8px 0 0; padding-top: 8px; border-top: 1px dashed var(--line); color: var(--text-2); user-select: none; -webkit-user-select: none; }
+.web-card .web-why { flex: none; margin: 0; font-size: 12px; line-height: 18px; color: var(--text); }
+.web-card .web-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; color: var(--text-2); user-select: none; -webkit-user-select: none; }
+.web-card .web-acts { display: flex; gap: 4px; margin-right: -8px; }
+/* §8. The pages in the designer's message, after its files (sent with the held part, after Canvas's progress block). */
+.msg.you .file.web-pill .icon { flex: none; color: var(--text-2); }
+/* ── “Add a website…” (spec-add-website.md §3, §7, §9, §10; web-site.js). Every colour a token already in light and dark. ── */
+/* §3.1 While reading, the meta keeps the room of its widest words (L1): the words shown and two never seen share one grid
+   cell, in tabular figures, so finding → reading and every count draw at one width, with nothing measured. */
+.files .file.web-chip.site.reading .meta { display: inline-grid; font-variant-numeric: tabular-nums; }
+.files .file.web-chip.site.reading .meta > * { grid-area: 1 / 1; }
+.files .file.web-chip .meta .ghost { visibility: hidden; }
+/* Addenda 7 and 8, a narrow chat: a web chip (a site's, a page's) is never wider than its row and nothing draws past its border.
+   The name keeps 48 px (about 6 characters and “…”), its whole in the tooltip; a read meta drops whole parts to leave it that
+   (web-site.js chipFitter) and never shrinks (flex: none, as before), so it is never cut. Reading and failed keep their words:
+   under a 270 px chat only, their meta is what clips, at the chip's edge, and the end button (× / Stop) keeps its slot after it.
+   The name gives way first: its shrink is 100,000 times the meta's, so the meta's share is under a thousandth of a pixel while
+   the name is above its 48 px, and once the name is down to 48 the meta takes the rest. The meta's own shrink is 1, not less:
+   flex lets items whose shrinks add up to under 1 take only that part of what is left (run 4: a shrink of 0.0001 left the
+   × outside a failed chip at 270, and made a read meta clip by a fraction of a pixel in Chrome). The icon, the dot and the ×
+   never shrink. The name's focus ring (2px at 1px out) stays inside the padding and gaps. */
+.files .file.web-chip { max-width: 100%; overflow: hidden; }
+.files .file.web-chip button.name { min-width: 48px; flex-shrink: 100000; }
+.files .file.web-chip button.web-remove { flex: none; }
+.files .file.web-chip.reading .meta, .files .file.web-chip.failed .meta { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+/* A control off for a reason in a page's or a site's card (Read the whole site, Remove page): --text-3, no hover or press (F7). */
+.web-card button.quiet[aria-disabled="true"], .web-card button.quiet[aria-disabled="true"]:hover, .web-card button.quiet[aria-disabled="true"]:active { color: var(--text-3); background: none; opacity: 1; }
+/* §7.1 The list view: the source line, then the list, which scrolls under Baker's own thumb (L2), in the card's full height. */
+.web-card.site .site-source { flex: none; margin: 0 0 8px; color: var(--text-2); user-select: none; -webkit-user-select: none; }
+.web-card .site-list { flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+.web-card .site-sub { display: flex; align-items: center; height: 24px; font-weight: 600; color: var(--text-2); user-select: none; -webkit-user-select: none; }
+.web-card .site-sub.left { margin-top: 8px; }
+.web-card .site-item { display: flex; align-items: center; gap: 6px; height: 28px; padding-right: 4px; border-radius: 6px; }
+.web-card .site-item:hover:has(button.site-row, .site-back) { background: var(--tint-hover); } /* instant (F8): no transition */
+.web-card .site-item:has(button.site-row:active) { background: var(--tint-pressed); }
+.web-card .site-item:has(.site-row:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; } /* one ring, on the row, inside its radius (F2) */
+.web-card .site-row { all: unset; box-sizing: border-box; flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 28px; padding-left: 6px; color: var(--text); font-size: 12px; cursor: default; user-select: none; -webkit-user-select: none; }
+.web-card .site-row > .icon { flex: none; color: var(--text-2); }
+.web-card .site-row .site-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.web-card .site-row .site-meta { flex: none; font-size: 11px; color: var(--text-2); white-space: nowrap; }
+.web-card .site-row.left { color: var(--text-2); }
+/* Remove keeps its room at rest and shows on the row's hover or focus (V6's card sub-line, L1). */
+.web-card .site-x { all: unset; flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; color: var(--text-2); opacity: 0; cursor: default; }
+.web-card .site-item:hover .site-x, .web-card .site-item:focus-within .site-x { opacity: 1; }
+.web-card .site-x:hover:not([aria-disabled="true"]) { background: var(--tint-hover); color: var(--text); }
+.web-card .site-x:active:not([aria-disabled="true"]) { background: var(--tint-pressed); }
+.web-card .site-x[aria-disabled="true"] { color: var(--text-3); }
+.web-card button.quiet.site-back { flex: none; height: 20px; padding: 0 6px; }
+/* ── “Search the web…” (spec-web-research.md §1–§10; web-research.js) ── */
+/* §2. The question field: phase 1’s block; its icon a slot the 12 px spinner takes after 180 ms (F5). From 450 characters the
+   count sits at the line’s right, tabular, never shrinking; the hint gives way with “…” (V7). */
+.web-box > .web-ico { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--text-3); }
+.web-hint .web-qcount { flex: none; margin-left: auto; padding-left: 8px; color: var(--text-2); font-variant-numeric: tabular-nums; } .web-hint .web-qcount:empty { display: none; }
+/* §4. The research card: the chat’s boxed result (as .msg .screens), padding 12, its sections 12 apart; it rises in once (F8). */
+.msg .research-card { display: flex; flex-direction: column; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.msg .research-card.rise { animation: run-rise 140ms var(--ease-out); } /* once: web-research.js takes .rise off after it (a redraw re-inserts the same card) */
+.research-card p { margin: 0; }
+.research-card .rc-kicker { display: flex; align-items: center; gap: 4px; color: var(--text-2); font-size: 11px; line-height: 16px; user-select: none; -webkit-user-select: none; }
+.research-card .rc-kicker .icon { flex: none; }
+.research-card .rc-question { margin-top: -8px; color: var(--text); font-size: 13px; line-height: 20px; font-weight: 500; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; } /* 4 under the kicker */
+.research-card .rc-answer { color: var(--text); font-size: 13px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.rc-cite { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.research-card .rc-trust, .research-card .rc-kept { display: flex; align-items: flex-start; gap: 4px; color: var(--text-2); font-size: 11px; line-height: 16px; user-select: none; -webkit-user-select: none; }
+.research-card .rc-trust .icon, .research-card .rc-kept .icon { flex: none; margin-top: 2px; }
+.research-card .rc-unsure, .msg.research .rc-left { display: flex; align-items: flex-start; gap: 4px; color: var(--text-2); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.research-card .rc-unsure .icon, .msg.research .rc-left .icon { flex: none; margin-top: 3px; }
+.research-card .rc-unsure strong { color: var(--text); font-weight: 500; }
+.rc-sources .rc-label { color: var(--text-2); font-size: 11px; line-height: 16px; font-weight: 500; user-select: none; -webkit-user-select: none; }
+.rc-sources .rc-src { box-sizing: border-box; display: flex; align-items: flex-start; gap: 8px; min-height: 40px; padding: 4px 0; }
+.rc-sources .rc-n { flex: none; width: 16px; color: var(--text-2); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.rc-sources .rc-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.rc-sources .rc-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 12px; line-height: 18px; }
+.rc-sources .rc-host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 11px; line-height: 16px; }
+.rc-sources .rc-copy { all: unset; flex: none; box-sizing: border-box; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--text-2); cursor: default; } /* the 24 px action column (V7); square (L4) */
+.rc-sources .rc-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.web-card .rc-sources { flex: none; margin-top: 8px; }
+.research-card .rc-acts .fix-all { margin: 0; line-height: 24px; } /* 24 high, the Fix all button’s look; neither is red (F13) */
+@media (prefers-reduced-motion: reduce) { .msg .research-card.rise { animation: none; } }
+/* ── Frame block: the design system page's covers (Addendum 1, A6) ── */
+/* A preview or a thumb that keeps trying to leave: its frame hidden, not removed (put back, it would run again). */
+.comp-preview-box > .comp-preview.stuck, .comp-card .thumb-box > .thumb.stuck { visibility: hidden; }
+/* The preview's card is the held card (its classes, its button's states), centred over the hidden preview as in focus. */
+.comp-preview-box > .held-card { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+/* A thumb is too small for a card: "Keeps leaving" centred in its place, in --proto at 12 px, as the canvas's short line. */
+.comp-card .thumb-box > .stuck-short { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--proto); font-size: 12px; user-select: none; -webkit-user-select: none; }
+
+/* The first-run checklist (4b.2, shell-first-run-spec.md §2–§4): a floating panel at the dashboard's bottom right, as the
+   editor's floating panels are (--panel, --line, radius 16, --lift), on the pick bar's layer (6: under menus and the toast).
+   Shown on the dashboard only; it comes back as it was when the dashboard does (L5). Its words are not selectable (L3). */
+#checklist { position: fixed; right: 24px; bottom: 24px; z-index: 6; box-sizing: border-box; width: 480px; max-height: calc(100vh - 40px - 48px); display: flex; flex-direction: column;
+  padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--lift); color: var(--text); user-select: none; -webkit-user-select: none;
+  transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out); }
+#checklist[hidden], body:not([data-view="dashboard"]) #checklist { display: none; }
+#checklist.out { opacity: 0; transform: translateY(8px); } /* rises in 180 ms; leaves in 140 ms (F8) */
+#checklist.leaving { transition-duration: 140ms; }
+#checklist .cl-head { flex: none; display: flex; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
+#checklist .cl-heading { flex: 1; min-width: 0; }
+#checklist .cl-title { margin: 0; font-size: 13px; line-height: 18px; font-weight: 600; color: var(--text); }
+#checklist .cl-progress { margin: 0; min-height: 34px; font-size: 12px; line-height: 17px; color: var(--text-2); } /* two lines' room (L1) */
+#checklist .cl-close { flex: none; box-sizing: border-box; width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--text-2); cursor: default; }
+#checklist .cl-close:hover { background: var(--tint-hover); } #checklist .cl-close:active { background: var(--tint-pressed); transform: none; } /* an icon button: no press scale */
+#checklist .cl-steps { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; list-style: none; } /* past its height it scrolls under Baker's own bar (L2); 4 px of room each side so a ring isn't cut (F2) */
+#checklist .cl-step + .cl-step { border-top: 1px solid var(--line); }
+#checklist .cl-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; }
+#checklist .cl-mark { flex: none; box-sizing: border-box; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; }
+#checklist .cl-mark.todo { border: 1.5px solid var(--text-3); }
+#checklist .cl-mark.done { background: var(--accent-fill); color: #ffffff; }
+#checklist .cl-mark.skipped { background: var(--field); color: var(--text-2); }
+#checklist .cl-mark.fresh > svg { animation: cl-check 140ms var(--ease-out); }
+@keyframes cl-check { from { transform: scale(0.6); opacity: 0; } }
+#checklist .cl-text { flex: 1; min-width: 0; }
+#checklist .cl-name { margin: 0; font-size: 13px; line-height: 18px; font-weight: 500; color: var(--text); }
+#checklist .cl-opt { font-size: 12px; line-height: 17px; font-weight: 400; color: var(--text-2); }
+#checklist .cl-line { margin: 0; font-size: 12px; line-height: 17px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } /* the whole in its tooltip (V2) */
+#checklist .cl-line.two { min-height: 34px; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+#checklist .cl-step[data-step="folder"] .cl-line { display: flex; } #checklist .cl-line > .path { flex: 1; min-width: 0; overflow: hidden; white-space: pre; text-overflow: clip; } /* cut in the middle by the script (keepCut) */
+#checklist .cl-right { flex: none; display: flex; align-items: center; gap: 8px; }
+#checklist .cl-skip-slot { width: 56px; display: flex; justify-content: flex-end; } /* two fixed slots: nothing reflows (L1, V7) */
+#checklist .cl-act-slot { width: 150px; display: flex; justify-content: flex-end; } /* one action column in every row, the connect row's empty: Skip at one x (V7) */
+#checklist .cl-right .gone { visibility: hidden; } /* a done step's action keeps its width, empty */
+#checklist .cl-skip { box-sizing: border-box; height: 28px; padding: 0 8px; border: 0; border-radius: 9px; background: none; color: var(--text-2); font: inherit; font-size: 12px; cursor: default; }
+#checklist .cl-skip:hover:not(:disabled, [aria-busy="true"]) { background: var(--tint-hover); color: var(--text); }
+#checklist .cl-skip:active:not(:disabled, [aria-busy="true"]) { background: var(--tint-pressed); }
+#checklist .cl-act { box-sizing: border-box; display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border: 0; border-radius: 9px; background: var(--field); color: var(--text); font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; cursor: default; }
+#checklist .cl-act:hover:not(:disabled, [aria-busy="true"]) { background: var(--field-hover); }
+#checklist .cl-act:active:not(:disabled, [aria-busy="true"]) { background: var(--field-pressed); transform: scale(0.97); }
+#checklist .cl-act:disabled:not([aria-busy="true"]) { color: var(--text-3); }
+#checklist .cl-card { margin: 0 0 12px; } /* the connect card under its row, the panel's full inner width (§4.4) */
+/* While the checklist is open on the dashboard, the toast and the pick bar step left to the centre of the room between the
+   sidebar (240) and the panel's left edge (504 from the right): (504 − 240) / 2 = 132, on top of their own centring, so
+   neither sits under it nor over the sidebar's foot (§2.1 as corrected 2026-12-19, L1). The offset changes only as it opens or
+   closes; it moves (180 ms, --ease-in-out), and not under reduced motion. */
+#dashboard .pick-bar { transition: translate 180ms var(--ease-in-out); }
+body[data-view="dashboard"]:has(> #checklist[data-open]) > #toast { translate: -132px 0; }
+body[data-view="dashboard"]:has(> #checklist[data-open]):has(#dashboard .pick-bar) > #toast { translate: -132px -46px; }
+body[data-view="dashboard"]:has(> #checklist[data-open]) #dashboard .pick-bar { translate: -132px 0; }
+
+/* The progress block, settled (canvas-progress-block-ux.md §2.1, §2.3, §4; step 3): a header (its kinds, its words, a chevron)
+   that folds the rows on a rail, above the answer. The rail is .run-steps without its box: its marks are .run-steps' until the
+   live block (step 5) takes the box away for good. Hover, press, focus and motion: step 4. */
+.run summary { list-style: none; }
+.run summary::-webkit-details-marker { display: none; }
+.run-head { display: flex; align-items: center; gap: 8px; min-height: 24px; padding: 0 4px; border-radius: 6px; color: var(--text-2); font-size: 12px; line-height: 18px; cursor: default; user-select: none; -webkit-user-select: none; }
+.run-head .kinds { display: inline-flex; flex: none; gap: 4px; color: var(--text-3); }
+.run-head .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-head > .icon { flex: none; color: var(--text-3); }
+.run[open] > .run-head > .icon { transform: rotate(180deg); }
+.run-rail { list-style: none; display: flex; flex-direction: column; margin: 4px 0 0 10px; padding: 0 0 0 12px; gap: 4px; border-left: 1px solid var(--line); }
+.run-line { display: flex; align-items: center; gap: 8px; min-height: 24px; padding: 0 4px; border-radius: 6px; cursor: default; user-select: none; -webkit-user-select: none; }
+.run-line > .icon { flex: none; color: var(--text-3); }
+.run-line > .slot { flex: none; width: 12px; }
+.run-row[open] > .run-line > .icon:last-child { transform: rotate(90deg); }
+.run-detail { padding: 0 4px 4px 26px; color: var(--text-2); font-size: 11px; line-height: 16px; }
+.run-detail p { margin: 0; }
+
+/* The progress block's states and motion (canvas-progress-block-ux.md §4; step 4). The header and a row with a detail answer
+   hover and press with states.css's tints (F1); a row with nothing to open answers nothing. One ring, inset on the rounded row,
+   for the keyboard only (F2): states.css's summary ring, kept inside. The chevrons turn and a fold opened by a press fades in,
+   140 ms on --ease-out, transform and opacity only (F8); a fold drawn open by a redraw doesn't fade, and closing is instant. */
+.run-head:hover, .run-row > .run-line:hover { background: var(--tint-hover); }
+.run-head:active, .run-row > .run-line:active { background: var(--tint-pressed); }
+.run-head:focus-visible, .run-row > .run-line:focus-visible { outline-offset: -2px !important; }
+.run-head > .icon, .run-row > .run-line > .icon:last-child { transition: transform 140ms var(--ease-out); }
+.run.opening[open] > .run-rail, .run-row.opening[open] > .run-detail { animation: run-open 140ms var(--ease-out); }
+@keyframes run-open { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .run-head > .icon, .run-row > .run-line > .icon:last-child { transition: none; }
+  .run.opening[open] > .run-rail, .run-row.opening[open] > .run-detail { animation: none; }
+}
+
+/* The progress block, running (canvas-progress-block-ux.md §2.2, §4; step 5): the header's spinner is the active row's ring, its
+   time in tabular numbers. A row that arrives rises 4 px and fades in over 140 ms; a mark that turns done or failed settles from
+   0.6 over 120 ms; both on --ease-out, transform and opacity only, once for the change (a redraw within it carries it on through
+   the negative delay chat-kit sets), and nothing under reduced motion (F8). */
+.run-head > .mark { flex: none; box-sizing: border-box; width: 14px; height: 14px; border: 1.5px solid var(--line); border-top-color: var(--text-2); border-radius: 50%; animation: run-spin 0.9s linear infinite; }
+.run-head > .elapsed { flex: none; color: var(--text-3); font-variant-numeric: tabular-nums; }
+div.run-head { cursor: default; }
+.run-rail .step.rise { animation: run-rise 140ms var(--ease-out) var(--run-rise, 0ms) both; }
+.run-rail .step.settle .mark { animation: run-settle 120ms var(--ease-out) var(--run-settle, 0ms) both; }
+@keyframes run-rise { from { opacity: 0; transform: translateY(4px); } }
+@keyframes run-settle { from { opacity: 0; transform: scale(0.6); } }
+@media (prefers-reduced-motion: reduce) {
+  .run-head > .mark { animation: none; border-color: var(--text-2); }
+  .run-rail .step.rise, .run-rail .step.settle .mark { animation: none; }
+}
+
+/* The progress block's end (canvas-progress-block-ux.md §2.4; step 6): all done, its rows fade out over 140 ms on --ease-out, then
+   it folds (chat-kit's shut); the fold waits while the pointer is over the chat or the keyboard is in a block (L1). Nothing fades
+   under reduced motion: it folds at once. */
+.run.closing > .run-rail { animation: run-close 140ms var(--ease-out) both; }
+@keyframes run-close { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .run.closing > .run-rail { animation: none; } }
+
+
+/* Canvas: a part the design system's script draws (C15; canvas-script-layers-ux.md §2, §10 decision 4). Its row's icon and
+   name are in --text-3 in every state: that tone, with the row's tooltip, is its only mark. No new icon, no lock. */
+#edit-pane .item.layer.drawn > .icon, #edit-pane .item.layer.drawn > .name { color: var(--text-3); }
+
+/* Quitting, closing or reloading the Mac app while changes are saved (shell-quit-save-spec.md §3, 2026-12-14): 520 wide as
+   Delete design system, Quit anyway quiet and red as the Save dialog's Don’t save (F13; PLAN, 2026-12-14: the quiet red, not --proto), a 16 px spinner before the hint.
+   Its words aren't selectable (L3). */
+#quit-save { width: min(520px, calc(100vw - 48px)); user-select: none; -webkit-user-select: none; }
+#quit-save .hint { display: flex; align-items: center; gap: 8px; } #quit-save .hint .spin { width: 16px; height: 16px; }
+#quit-save .buttons .spacer { flex: 1; }
+/* The server stopped (settings.js serverStopped): the quit's dialog's width and form; Show Log at the left. */
+#server-stopped { width: min(520px, calc(100vw - 48px)); user-select: none; -webkit-user-select: none; }
+#server-stopped .buttons .spacer { flex: 1; }
+#server-stopped .alert-words { display: flex; flex-direction: column; gap: 12px; } /* the title and words in their live wrapper: the form's own 12 px between them */
+
+/* A layer's drag that is refused (CF1-d; canvas-cf1-ux.md §3): the not-allowed cursor until release. A drag that moves keeps
+   the arrow, as in Figma (§1.5). */
+#stage.no-move, #stage.no-move * { cursor: not-allowed; }
+/* On tap on a layer inside an instance (component links spec, 2026-12-17, §3): the tag at the header's right, in .tag's metrics and
+   the component colour, text not a control and not selectable (L3); the note starts where the title does and the quiet buttons'
+   words line up with it, their boxes reaching into the padding, as the Start section's sentence and button do. */
+#right section.fig[data-part="On tap"] > header .tag { color: var(--component); user-select: none; -webkit-user-select: none; }
+#right section.fig[data-part="On tap"] > p.note { margin: 0 0 4px; padding: 0; }
+#right section.fig[data-part="On tap"] > .actions { padding: 4px 0 0; margin-left: -8px; }
+/* On tap's note keeps the room of the taller of its two sentences (suite36 §3, L1): the other one, hidden, in the same grid cell.
+   textContent stays the one live sentence; visibility: hidden keeps the other from screen readers. */
+#right section.fig[data-part="On tap"] > p.note { display: grid; }
+#right section.fig[data-part="On tap"] > p.note > span, #right section.fig[data-part="On tap"] > p.note::after { grid-area: 1 / 1; }
+#right section.fig[data-part="On tap"] > p.note::after { content: attr(data-room); visibility: hidden; }
+/* The Layers row's “instance” badge in the component colour, as On tap's tag: the warning orange (--proto) is for a warning or an
+   error only (F13; ux review of 447ad89). Text, not a control, not selectable (L3). */
+#edit-pane .item .tag.instance { color: var(--component); user-select: none; -webkit-user-select: none; }
+
+/* Replace with component… (canvas-create-component-spec.md §4.3): the picker is a .menu as every Baker menu (padding 4, radius 8,
+   rows 6/10, 12/18, inner radius 4). Each row's icon in --component; a component on another page has its page's name at the
+   right in --text-3, as a key is drawn. Past 8 components a search field heads it, the field of the design system page's search
+   (#asset-find) at the menu's inner radius (8 − 4, L4), with no system parts (F4). */
+.menu.component-pick { max-height: min(420px, calc(100vh - 8px)); overflow-y: auto; }
+.menu.component-pick button .icon { color: var(--component); }
+.menu.component-pick button .page { color: var(--text-3); white-space: nowrap; }
+.menu.component-pick button .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu.component-pick .find { display: block; box-sizing: border-box; width: 100%; height: 30px; margin: 0 0 4px; padding: 0 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--field); color: inherit; font: inherit; font-size: 12px; line-height: 18px; outline: 0; -webkit-appearance: none; appearance: none; }
+.menu.component-pick .find:focus { border-color: var(--accent); }
+.menu.component-pick .find::-webkit-search-cancel-button, .menu.component-pick .find::-webkit-search-decoration { -webkit-appearance: none; display: none; }
+
+/* The stage never scrolls (canvas.js #bind, unscroll): the browser can scroll an overflow: hidden box into view, which moved every
+   press off its layer (C1, L1; suite44). clip makes it no scroll box where the engine has it; canvas.js puts it back in every engine. */
+#stage { overflow: clip; }

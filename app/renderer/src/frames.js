@@ -3,10 +3,11 @@
 // The source of truth for a screen is its parsed file: an inert document no script ever runs in.
 // A frame renders a *copy* of it in a sandboxed iframe (scripts allowed, no same-origin), so
 // screen markup and the DS runtime can never reach the app shell. The copy carries a
-// data-bk-id on every element and a small probe; the shell talks to the probe by postMessage
+// data-bk-id on every element and a small probe; the shell talks to the probe over a MessageChannel port (item BK)
 // to hit-test a point and measure elements, and maps the ids back to source elements.
 
 import { isText } from "./layers.js";
+import { ADDRESS, cleanDrawn } from "./drawn.js";
 import { LAYOUT_KINDS, sideMarginsOf } from "./layout.js";
 
 // The layout probe (layout.js, the Model squad's item 7; Canvas wires it, 2026-12-07): the frame runs the page's own layout.js,
@@ -42,7 +43,10 @@ export function parseScreen(file, html) {
   return { file, doc: new DOMParser().parseFromString(html, "text/html"), ids: new WeakMap(), byId: new Map(), next: 1 };
 }
 
-/** The screen as a file. Stable: parsing this and serializing again gives the same text. */
+/** The screen as a file: the live document as it is written now. Not stable by itself: parsing this text and writing it again
+ *  can give other text (a namespace switch, a <style> whose text closes it), and the live document can hold what its text does
+ *  not. Only the round check (round-check.mjs, roundCheck) says whether a text reads the same each time it is opened; every
+ *  save goes through it (#39, save-gate.mjs). */
 export const serialize = (screen) => `<!doctype html>\n${screen.doc.documentElement.outerHTML}`;
 
 /** Runs inside the frame, with the probe: which custom property (var(--x)) the declaration in force on an element uses, for
@@ -272,6 +276,24 @@ function tokenResolver() {
     load(t) { texts = t || {}; index = null; byProp.clear(); },
     /** The sheets it could not read and has no text for: what the shell is asked to send. */
     unread() { if (!index) index = build(); return index.unread; },
+    /** { property: value | null } for one element: what it inherits, as the nearest element above it that declares it writes it
+     *  (a token stays a token), or null when that is the body or the page itself, or nothing declares it (Create component, Q3). */
+    inherited(el, props) {
+      if (!index) index = build();
+      const out = {};
+      for (const p of props) {
+        out[p] = null;
+        try {
+          for (let e = el.parentElement; e; e = e.parentElement) {
+            const d = declared(e, p), kw = d && d.value.toLowerCase();
+            if (!d || kw === "inherit" || kw === "unset" || kw === "revert" || kw === "revert-layer") continue;
+            if (e !== document.body && e !== document.documentElement) out[p] = d.value.slice(0, 200);
+            break;
+          }
+        } catch {}
+      }
+      return out;
+    },
     /** { property: { names, from } | null } for one element: the chain of custom properties the winning declaration uses. */
     of(el, props) {
       if (!index) index = build();
@@ -291,21 +313,138 @@ export const linkOf = (el) => {
   return go && /^[a-z0-9][a-z0-9-]{0,80}$/.test(go) ? go : null;
 };
 
-/** Runs inside the frame. Answers only its parent, only with its token. layoutKit: the layout probe's code (LAYOUT_KIT), or
- *  null. goOf: linkOf above. */
-function probe(token, parentOrigin, tokens, layoutKit, goOf) {
-  const send = (m) => parent.postMessage(Object.assign({ bk: token }, m), parentOrigin);
+/** Runs inside a frame, before any script of the screen's (frameblock-formleft-design.md, R1; Canvas's clearance 1 and 5). The
+ *  frame's sandbox has no allow-forms, so a screen's own form.submit() or requestSubmit() is refused with no event at all, in
+ *  the frame or the page (step 0, Chrome and WebKit). Both are wrapped: the browser's own method runs as before, and once it has
+ *  returned without throwing, say("form"). A form not in the page submits nothing and is not said. A press on a submit button
+ *  goes through neither and is not said: Play's missed-tap hint answers it (R1). Everything used is held when this runs, so a
+ *  later script that replaces Reflect.apply, Object.defineProperty or the methods themselves can neither take the saying away
+ *  nor reach the browser's method without it. Self-contained, as its text is put in the frame; no token is in it, say is the
+ *  caller's. */
+export function guard(say) {
+  const apply = Reflect.apply, describe = Object.getOwnPropertyDescriptor, define = Object.defineProperty;
+  const form = HTMLFormElement.prototype, connected = describe(Node.prototype, "isConnected").get;
+  for (const name of ["submit", "requestSubmit"]) {
+    const was = describe(form, name);
+    if (!was || typeof was.value !== "function") continue;
+    const original = was.value;
+    const wrapped = { [name]() { const out = apply(original, this, arguments); if (apply(connected, this, [])) { try { say("form"); } catch {} } return out; } }[name];
+    define(form, name, { value: wrapped, writable: was.writable, enumerable: was.enumerable, configurable: was.configurable });
+  }
+}
+
+/** Runs inside a frame, before any script of the screen's (the BK pass, part B′ of canvas-router-d2-design.md; owner, 2026-12-17,
+ *  "take all"). A frame's document is about:srcdoc, but its links resolve against Baker's <base>, so a hash router's
+ *  pushState(state, "", "#/a") names http://…/#/a, which differs from the document in more than its fragment: the browser refuses
+ *  it (SecurityError). Each of pushState and replaceState runs as the browser has it first; only when it throws SecurityError,
+ *  and the address it was given differs from the base or the document only in its fragment, is it run again with
+ *  about:srcdoc and that fragment: a real entry, a real location.hash, a real popstate on Back. Anything else (a path, a query)
+ *  is thrown as it was, so the screen's own fallback runs as in a browser that refuses. Nothing is fetched (D10) and nothing is
+ *  written (C8). Self-contained, as its text is put in the frame; everything used is held when it runs. */
+export function fragmentHistory() {
+  const apply = Reflect.apply, describe = Object.getOwnPropertyDescriptor, define = Object.defineProperty, Url = URL;
+  const proto = History.prototype, baseOf = describe(Node.prototype, "baseURI").get, hrefOf = describe(Location.prototype, "href")?.get;
+  const bare = (href) => { const i = href.indexOf("#"); return i < 0 ? href : href.slice(0, i); };
+  for (const name of ["pushState", "replaceState"]) {
+    const was = describe(proto, name);
+    if (!was || typeof was.value !== "function") continue;
+    const original = was.value;
+    const wrapped = { [name](state, title) {
+      const url = arguments[2];
+      try { return apply(original, this, arguments); } catch (err) {
+        if (!err || err.name !== "SecurityError" || arguments.length < 3 || url === null || url === undefined) throw err;
+        let to;
+        try { to = new Url(String(url), apply(baseOf, document, [])).href; } catch { throw err; }
+        const at = to.indexOf("#"), here = hrefOf ? apply(hrefOf, location, []) : String(location.href);
+        if (at < 0 || (bare(to) !== bare(apply(baseOf, document, [])) && bare(to) !== bare(here))) throw err;
+        return apply(original, this, [state, title, "about:srcdoc" + to.slice(at)]);
+      }
+    } }[name];
+    define(proto, name, { value: wrapped, writable: was.writable, enumerable: was.enumerable, configurable: was.configurable });
+  }
+}
+
+/** Runs inside the frame, first in its head, before any script of the screen's (item BK, the bridge key; owner, 2026-12-17).
+ *  The token lives only in this closure: the script element removes itself last, so no screen script can read it. Its capture
+ *  listener on the window, the first there, stops every message from the parent that carries a key (bk), so the screen never
+ *  sees one; the one it takes is the MessageChannel port the parent sends in answer to "ready", and all the bridge's traffic
+ *  goes over that port from then on (sent before it, it waits). "ready" goes by the window, once, as the port can't exist yet.
+ *  guardOf: guard above (a screen's form submit is said); historyOf: fragmentHistory above. layoutKit: the layout probe's code
+ *  (LAYOUT_KIT), or null. goOf: linkOf above. */
+function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf) {
+  const self = document.currentScript;
+  const define = Object.defineProperty, prevent = Event.prototype.preventDefault, soon = setTimeout, apply = Reflect.apply;
+  let port = null, receive = null;
+  const outbox = [];
+  const send = (m) => { const out = Object.assign({ bk: token }, m); if (port) port.postMessage(out); else if (outbox.length < 500) outbox.push(out); };
+  addEventListener("message", (e) => {
+    const m = e.data;
+    if (e.source !== parent || !m || typeof m !== "object" || !("bk" in m)) return;
+    e.stopImmediatePropagation();
+    if (port || e.origin !== parentOrigin || m.bk !== token || m.type !== "port" || !e.ports || e.ports.length !== 1) return;
+    port = e.ports[0];
+    port.onmessage = (ev) => { if (receive) receive(ev.data); };
+    for (const out of outbox.splice(0)) port.postMessage(out);
+  }, true);
+  parent.postMessage({ bk: token, type: "ready" }, parentOrigin);
+  try { guardOf((type) => send({ type })); } catch {}
+  try { historyOf(); } catch {}
   let layoutMade = null;
-  const find = (id) => document.querySelector('[data-bk-id="' + String(id).replace(/\D/g, "") + '"]');
+  // A part the design system's script drew (C15; drawn.js) is found by its address: its holder's id, then its place, child by
+  // child. A step that reaches an element of the markup is no such part any more: none is found.
+  const find = (id) => {
+    const s = String(id);
+    if (!/^\d{1,9}(?:\.\d{1,4}){1,16}$/.test(s)) return document.querySelector('[data-bk-id="' + s.replace(/\D/g, "") + '"]');
+    const [h, ...path] = s.split(".");
+    let el = document.querySelector('[data-bk-id="' + h + '"]');
+    for (const i of path) { el = el && el.children[+i]; if (el && el.getAttribute("data-bk-id")) return null; }
+    return el || null;
+  };
+  /** An element's markup id, or, for one the script drew, its address; "" for one with no holder. Read only. */
+  const addr = (el) => {
+    const path = [];
+    let n = el;
+    while (n && n.parentElement && !n.getAttribute("data-bk-id")) { path.unshift(Array.prototype.indexOf.call(n.parentElement.children, n)); n = n.parentElement; }
+    const id = (n && n.getAttribute && n.getAttribute("data-bk-id")) || "";
+    return id && path.length ? id + "." + path.join(".") : id;
+  };
   // A link never leaves the screen: in a sandboxed copy it would open a blank page. Playing (focus mode), a tap on a linked
   // layer (data-go, or a link to a screen's file) asks the shell to go there; the shell decides what it names.
   let playing = false;
   const linkedAt = (target) => { const el = target && target.closest && target.closest("[data-go], a[href]"); return el && goOf(el) ? el : null; };
   let clicked = null, ownPrevent = false;
+  // A press on a link to a place in the screen (its href starts with #) stays in the screen, as in the screen's own page (the
+  // BK pass, part A of canvas-router-d2-design.md): resolved against Baker's <base> it would name another document, which the
+  // page refuses. Its own navigation is cancelled at once, but the screen's handlers see the event as untouched (its
+  // defaultPrevented, returnValue and preventDefault answer for them alone), so a router that checks defaultPrevented still
+  // handles it. One task later, unless a handler cancelled it, a plain press (the main button, no key held, no other target, no
+  // download) becomes a same-page hash change: the browser scrolls, sets :target, adds the entry and fires hashchange itself.
+  const hashAt = (target) => { const a = target && target.closest && target.closest("a[href]"); return a && /^#/.test(a.getAttribute("href") || "") ? a : null; };
+  const toPlace = (e, a) => {
+    let mine = false;
+    apply(prevent, e, []);
+    define(e, "defaultPrevented", { get: () => mine, configurable: true });
+    define(e, "returnValue", { get: () => !mine, set: (v) => { if (v === false && e.cancelable) mine = true; }, configurable: true });
+    define(e, "preventDefault", { value: () => { if (e.cancelable) mine = true; }, configurable: true, writable: true });
+    const href = a.getAttribute("href"), target = (a.getAttribute("target") || "").trim().toLowerCase();
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || (target && target !== "_self") || a.hasAttribute("download")) return;
+    soon(() => {
+      if (mine) return;
+      const now = location.href, i = now.indexOf("#");
+      if ((i < 0 ? now : now.slice(0, i)) + href !== now) { location.hash = href; return; }
+      // The place it is at already: the browser scrolls to it again, with no new entry and no hashchange.
+      const name = href.slice(1);
+      let el = null;
+      try { el = document.getElementById(name) || document.getElementById(decodeURIComponent(name)); } catch {}
+      if (!el) el = [...document.getElementsByName(name)].find((n) => n.localName === "a") || null;
+      if (el) el.scrollIntoView(); else if (!name || name.toLowerCase() === "top") scrollTo(0, 0);
+    }, 0);
+  };
   addEventListener("click", (e) => {
     clicked = e; ownPrevent = false;
     const a = e.target.closest && e.target.closest("a[href]");
     if (a && !/^#/.test(a.getAttribute("href") || "")) { e.preventDefault(); ownPrevent = true; }
+    else if (a) toPlace(e, a);
     if (!playing) return;
     const linked = linkedAt(e.target);
     if (linked) { e.preventDefault(); e.stopPropagation(); send({ type: "go", to: goOf(linked) }); }
@@ -338,9 +477,13 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf) {
   const watch = new MutationObserver(judge);
   const formNow = () => { let v = ""; for (const f of document.querySelectorAll("input, textarea, select")) v += (f.type === "checkbox" || f.type === "radio" ? f.checked : f.value) + "\u0001" + (f.localName === "select" ? f.selectedIndex : "") + "\u0002"; return v; };
   const settle = (was) => { judge(watch.takeRecords()); if (formNow() !== was.form || document.activeElement !== was.focus) changed = true; };
+  // The probe now runs first in the head (item BK), before the screen's head scripts. Its listeners that must come last on the
+  // window (these, and Play's ⌫ below) are added once the document is parsed, so a listener the screen's own scripts add as they
+  // run still comes before them, as when the probe sat at the end of the head.
+  const lastOnWindow = (fn) => document.addEventListener("DOMContentLoaded", fn, { once: true });
   for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "focusin", "focusout"]) {
     addEventListener(type, () => { if (tapping) { if (!handling.length) watch.takeRecords(); handling.push({ form: formNow(), focus: document.activeElement }); } }, true);
-    addEventListener(type, () => { if (tapping && handling.length) settle(handling.pop()); }, false);
+    lastOnWindow(() => addEventListener(type, () => { if (tapping && handling.length) settle(handling.pop()); }, false));
   }
   const shown = (el) => {
     if (el.checkVisibility) return el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
@@ -386,7 +529,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf) {
       const c = clicked; clicked = null;
       while (handling.length) settle(handling.pop()); // an event whose handling a screen's script stopped short of the window
       tapping = false;
-      if (linkedAt(target) || isField(target) || (c && linkedAt(c.target)) || (c && c.defaultPrevented && !ownPrevent) || changed) return;
+      if (linkedAt(target) || isField(target) || hashAt(target) || (c && (linkedAt(c.target) || hashAt(c.target))) || (c && c.defaultPrevented && !ownPrevent) || changed) return;
       send({ type: "miss", moved, boxes: linkBoxes() });
     }, 0);
   }, true);
@@ -511,7 +654,14 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf) {
   // shell passes on meanwhile wait for its end (later). Keys that reach this frame with no editing (the keyboard still here
   // after one ended, or here before "edit") are the shell's to place, in its own hold: they go back to it ("keys"). Kept here,
   // they came out after the keys the shell held, though typed before them ("BC" as "CB"), or went with a redraw.
-  let early = [], catching = false, catchTimer = 0, asked = false, composing = false, later = [];
+  // The keyboard taken away (item BK's follow-up, suite30 panel :104). A press in the page while a text is edited takes the
+  // keyboard (this window's blur), and the page then ends the editing ("finish"). Its message comes over the port, which isn't
+  // ordered with the browser's focus and keys: a key can reach this frame after the blur but before "finish", and it was typed
+  // into the text being closed. So from the blur, what is typed here is kept (away: where in early it began), as when an editing
+  // opens. Given the keyboard back to the same editing (its focus, "took", "flush"), all of it is pressed there; ended
+  // ("finish", "stop"), what was typed before the blur is pressed or dropped as before, and what came after goes back to the
+  // shell ("keys"), for the editing the press opens.
+  let early = [], catching = false, catchTimer = 0, asked = false, composing = false, later = [], away = -1;
   const PRESSED = ["Enter", "Backspace", "Delete", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Escape"];
   const pressable = (k) => typeof k === "string" && (PRESSED.includes(k) || [...k].length === 1);
   const MOVES = { ArrowLeft: ["backward", "character"], ArrowRight: ["forward", "character"], ArrowUp: ["backward", "line"], ArrowDown: ["forward", "line"], Home: ["backward", "lineboundary"], End: ["forward", "lineboundary"] };
@@ -582,14 +732,20 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf) {
   });
   const flush = () => {
     clearTimeout(catchTimer);
+    away = -1;
     if (!catching) return;
     catching = false; asked = false;
     const keys = early;
     early = [];
     press(keys);
   };
+  addEventListener("blur", () => { if (editing && !playing && away < 0) { away = early.length; catching = true; } });
+  /** What was typed here since the keyboard was taken away, out of what is kept, back to the shell. */
+  const giveBack = () => { const after = away < 0 ? [] : early.splice(away); away = -1; if (after.length) send({ type: "keys", keys: after }); };
   // Kept in its turn: here while this frame catches, else given back to the shell.
-  const keep = (key) => { if (catching) { if (early.length < 2000) early.push(key); } else send({ type: "keys", keys: [key] }); };
+  // Kept since a blur with the keyboard back but no focus event (WebKit, the window given back): the shell is asked (took), so
+  // what is kept is never held for ever.
+  const keep = (key) => { if (catching) { if (early.length < 2000) early.push(key); if (away >= 0) took(); } else send({ type: "keys", keys: [key] }); };
   addEventListener("keydown", (e) => {
     if (playing || (editing && !catching) || !e.isTrusted || e.isComposing || e.keyCode === 229) return;
     // A ⌘ key the text gives a meaning to, pressed while keys typed before it are still kept, waits its turn (qa under load,
@@ -605,10 +761,10 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf) {
   }, true);
   // While it plays (focus, Play), a ⌫ nothing in the screen took never leaves it: WebKit's Back, as Baker's own page stops it
   // (app.js; Shell's audit, 2026-12-13). Bubbling, so the screen's own fields and handlers have it first; ⌘⌫ and ⌥⌫ left alone.
-  addEventListener("keydown", (e) => {
+  lastOnWindow(() => addEventListener("keydown", (e) => {
     const t = e.target, text = !!t?.closest?.("textarea, [contenteditable]:not([contenteditable='false'])") || (t?.localName === "input" && !t.readOnly && !/^(button|checkbox|radio|range|color|file|submit|reset|image|hidden)$/.test(t.type));
     if (playing && e.key === "Backspace" && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.altKey && !text) e.preventDefault();
-  });
+  }));
   // Text that comes with no key while keys are kept: kept after them.
   addEventListener("beforeinput", (e) => {
     if (!editing || !catching || composing || pressing || e.inputType !== "insertText" || typeof e.data !== "string" || !e.cancelable) return;
@@ -673,9 +829,9 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf) {
     if (editing.after) { const s = getSelection(); editing.stop = s.rangeCount ? { node: s.anchorNode, offset: s.anchorOffset } : null; editing.after = false; }
     report(); // at once, each change: a press that ends the editing comes after the last one
   }, true);
-  addEventListener("message", (e) => {
-    const m = e.data;
-    if (e.source !== parent || e.origin !== parentOrigin || !m || m.bk !== token) return;
+  // What the parent says, over the port only (item BK): no screen script can send on it or read it.
+  receive = (m) => {
+    if (!m || typeof m !== "object") return;
     if (m.type === "play") {
       if (playing) return; // asked again on load and at once: one style, one watch
       playing = true;
@@ -728,6 +884,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf) {
         send({ type: "layout", seq: m.seq, found });
       });
     } else if (m.type === "edit") {
+      away = -1; // what was kept since a blur stays kept, for this editing
       stopEditing();
       composing = false; later = [];
       const el = find(m.id);
@@ -753,22 +910,92 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf) {
       // The shell ends the editing (a press elsewhere). Every key it passed on is in by now (it sent them first): what this
       // frame kept is pressed, and its last word said, before it stops (qa under load, 2026-12-08: a letter typed just before
       // the press was kept here, and lost).
+      const after = away < 0 ? [] : early.splice(away);
+      away = -1;
       if (editing && editing.n === m.n) { flush(); press(later.splice(0)); report({ done: "end" }); }
       else send({ type: "text", n: m.n, done: "end" }); // ended already (Esc or a key of Baker's among the kept keys)
+      if (after.length) send({ type: "keys", keys: after });
       stopEditing();
       early = []; catching = false; asked = false; clearTimeout(catchTimer); composing = false; later = [];
     } else if (m.type === "caret") {
       if (editing && typeof m.x === "number" && typeof m.y === "number") place(["caret", "extend", "word", "all"].includes(m.how) ? m.how : "caret", m.x, m.y);
     } else if (m.type === "stop") {
+      giveBack();
       stopEditing();
       early = []; catching = false; asked = false; clearTimeout(catchTimer); composing = false; later = [];
     } else if (m.type === "hit") {
+      // An image or an icon the point is not given to (pointer-events: none, or under its holder's own drawing) is still what
+      // the designer points at when the point is inside its box (owner, 2026-12-16: "the assets are not able to be selected";
+      // canvas-media-layers-ux.md §4). Only when the element hit is no image or icon: one inside the element hit, or, set
+      // with pointer-events: none and placed out of the flow, one inside its parent (an icon laid over a field). None that a
+      // negative z-index puts underneath (ux ruling 6, 2026-12-16). The deepest such, the later in the markup on a tie, stands
+      // for the element hit. Read only: boxes and computed style (C8). The shell then takes the layer at the level a press
+      // reaches (C2), as for any element hit, so hover and press agree (C1).
+      const at = document.elementFromPoint(m.x, m.y);
+      let from = at;
+      if (at && !(at.closest && at.closest("img, svg"))) {
+        const holder = at.parentElement || at, under = (n) => parseInt(getComputedStyle(n).zIndex, 10) < 0;
+        const out = (el) => { for (let n = el; n && n !== holder; n = n.parentElement) if (/^(absolute|fixed)$/.test(getComputedStyle(n).position)) return true; return false; };
+        const sunk = (el) => { for (let n = el; n && n !== holder; n = n.parentElement) if (under(n)) return true; return false; };
+        let depth = 2;
+        for (const el of holder.querySelectorAll("img, svg")) {
+          if (!el.getAttribute("data-bk-id") || (el.localName === "svg" && el.parentElement && el.parentElement.closest("svg"))) continue;
+          const r = el.getBoundingClientRect();
+          if (!(r.width > 0 && r.height > 0 && m.x >= r.left && m.x <= r.right && m.y >= r.top && m.y <= r.bottom)) continue;
+          const cs = getComputedStyle(el), k = at.contains(el) ? 0 : 1;
+          if (cs.visibility !== "visible" || cs.display === "none" || k > depth || sunk(el)) continue;
+          if (k === 1 && !(cs.pointerEvents === "none" && out(el))) continue;
+          depth = k; from = el;
+        }
+      }
+      // A part the design system's script drew (C15; canvas-script-layers-ux.md §3), set with pointer-events: none or not: when
+      // the element hit holds such parts whose box holds the point, the deepest stands for it, the later in the document on a
+      // tie. Its address goes in the chain, after its holder's id; the page keeps only the parts that are layers. Not an
+      // icon's own drawing (its paths are the icon's). Read only: boxes and computed style (C8).
+      if (from === at && at && !(at.closest && at.closest("svg") && at.localName !== "svg")) {
+        let depth = -1;
+        for (const el of at.querySelectorAll("*:not([data-bk-id])")) {
+          if (/^(script|style|template|br|link|meta|base|noscript)$/.test(el.localName) || (el.parentElement && el.parentElement.closest("svg"))) continue;
+          const r = el.getBoundingClientRect();
+          if (!(r.width > 0 && r.height > 0 && m.x >= r.left && m.x <= r.right && m.y >= r.top && m.y <= r.bottom)) continue;
+          const cs = getComputedStyle(el);
+          if (cs.visibility !== "visible" || cs.display === "none") continue;
+          let d = 0;
+          for (let n = el; n && n !== at; n = n.parentElement) d++;
+          if (d >= depth) { depth = d; from = el; }
+        }
+      }
       const chain = [];
-      for (let el = document.elementFromPoint(m.x, m.y); el; el = el.parentElement) {
-        const id = el.getAttribute("data-bk-id");
+      for (let el = from; el; el = el.parentElement) {
+        const id = el.getAttribute("data-bk-id") || addr(el);
         if (id) chain.push(id);
       }
       send({ type: "hit", seq: m.seq, chain });
+    } else if (m.type === "drawn") {
+      // The parts the design system's script drew (C15; canvas-script-layers-ux.md §1): every element with no markup id under
+      // one that has one, in document order, as plain data, for the page to judge by the layer rule. An icon's drawing is the
+      // icon's; what display: none hides is not looked into. At most 400. Read a moment after the question, so a script's own
+      // start (its load handlers) is done. Read only: boxes and computed style (C8).
+      setTimeout(() => {
+        const parts = [], SKIPPED = /^(script|style|template|br|link|meta|base|noscript)$/;
+        const visit = (el, a, before) => {
+          if (parts.length >= 400 || a.split(".").length > 17 || SKIPPED.test(el.localName)) return;
+          const cs = getComputedStyle(el);
+          if (cs.display === "none") return;
+          const r = el.getBoundingClientRect(), svg = el.localName === "svg";
+          const words = Array.prototype.filter.call(el.childNodes, (n) => n.nodeType === 3).map((n) => n.data).join(" ").replace(/\s+/g, " ").trim();
+          parts.push({ a, t: el.localName, svg: el instanceof SVGElement, c: String(el.getAttribute("class") || ""), r: el.getAttribute("role") || "", l: el.getAttribute("aria-label") || "", ty: el.getAttribute("type") || "", alt: el.getAttribute("alt") || "",
+            w: words.slice(0, 200), d: r.width > 0 && r.height > 0 && cs.visibility === "visible", m: before, k: svg ? Array.prototype.map.call(el.children, (c) => c.localName).slice(0, 20) : [] });
+          if (svg || el instanceof SVGElement) return;
+          Array.prototype.forEach.call(el.children, (c, i) => { if (!c.getAttribute("data-bk-id")) visit(c, a + "." + i, 0); });
+        };
+        for (const holder of document.body.querySelectorAll("[data-bk-id]")) {
+          if (holder instanceof SVGElement || holder.closest("svg")) continue;
+          let before = 0;
+          Array.prototype.forEach.call(holder.children, (c, i) => { if (c.getAttribute("data-bk-id")) before++; else visit(c, holder.getAttribute("data-bk-id") + "." + i, before); });
+        }
+        send({ type: "drawn", seq: m.seq, parts });
+      }, 30);
     } else if (m.type === "rects") {
       send({ type: "rects", seq: m.seq, rects: m.ids.map((id) => {
         const el = find(id);
@@ -776,6 +1003,13 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf) {
         const r = el.getBoundingClientRect();
         return [r.x, r.y, r.width, r.height];
       }) });
+    } else if (m.type === "shown") {
+      // Whether a layer is drawn at all: not when it, or anything around it, is display:none (a box of no size is drawn). The
+      // answer is true, false, or null when there is no such element (Create component's refusal, ux ruling 3, 2026-12-18).
+      const el = find(m.id);
+      let shown = !!el;
+      for (let n = el; n && shown; n = n.parentElement) if (getComputedStyle(n).display === "none") shown = false;
+      send({ type: "shown", seq: m.seq, shown: el ? shown : null });
     } else if (m.type === "styles") {
       // The values the browser settled on for one element: what the panel shows where nothing is set inline.
       const el = find(m.id), cs = el && getComputedStyle(el), values = {};
@@ -796,10 +1030,16 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf) {
       const values = tokens.of(el, m.props || []), colors = [];
       if (m.colors) for (const node of [el, ...el.querySelectorAll("[data-bk-id]")].slice(0, 300)) {
         const named = tokens.of(node, ["color", "background-color", "border-color", "fill", "stroke"]);
-        for (const [prop, r] of Object.entries(named)) if (r) colors.push([node.getAttribute("data-bk-id"), prop, r.names]);
+        for (const [prop, r] of Object.entries(named)) if (r) colors.push([node.getAttribute("data-bk-id") || addr(node), prop, r.names]); // a drawn part's own colours by its address (C15)
         if (colors.length >= 400) break;
       }
       send({ type: "tokens", seq: m.seq, values, colors, need: [] });
+    } else if (m.type === "inherited") {
+      // What a layer inherits from the elements around it in its screen, as their CSS writes it (Create component, Q3).
+      if (m.sheets && typeof m.sheets === "object") tokens.load(m.sheets);
+      const el = find(m.id), unread = tokens.unread();
+      if (!el || unread.length) return send({ type: "inherited", seq: m.seq, values: null, need: unread.slice(0, 20) });
+      send({ type: "inherited", seq: m.seq, values: tokens.inherited(el, m.props || []), need: [] });
     } else if (m.type === "preview") {
       // A colour being dragged in the picker, drawn on the live document for the moment; the edit writes it on release.
       for (const [id, prop, value] of m.changes || []) { const el = find(id); if (el && typeof prop === "string" && typeof value === "string") el.style.setProperty(prop, value); }
@@ -839,7 +1079,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf) {
         return near(now, fit) ? "hug" : "fixed";
       };
       const colors = [], seen = new Set(), clear = (v) => !v || v === "transparent" || /^rgba\(.*,\s*0\)$/.test(v);
-      const add = (node, prop, v) => { if (clear(v) || colors.length >= 400) return; colors.push([node.getAttribute("data-bk-id"), prop, v]); };
+      const add = (node, prop, v) => { if (clear(v) || colors.length >= 400) return; colors.push([node.getAttribute("data-bk-id") || addr(node), prop, v]); }; // a drawn part's by its address (C15)
       for (const node of [el, ...el.querySelectorAll("[data-bk-id]")].slice(0, 300)) {
         const c = getComputedStyle(node);
         if (c.display === "none" || c.visibility === "hidden") continue;
@@ -903,7 +1143,9 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf) {
         scrolls: !!scroller && scroller.scrollHeight > scroller.clientHeight + 4,
       } });
     }
-  });
+  };
+  // Last: the script element goes, and the token with it (item BK).
+  if (self) self.remove();
 }
 
 // An emptied text (PLAN, D4) is 0 px tall, so it could not be hovered or pressed on the canvas. In the frame's copy only, it
@@ -917,6 +1159,7 @@ function frameMarkup(screen, theme, token) {
   const copy = screen.doc.cloneNode(true);
   const a = screen.doc.querySelectorAll("*"), b = copy.querySelectorAll("*");
   screen.byId.clear();
+  for (const [at, el] of screen.drawnIds || []) screen.byId.set(at, el); // the drawn parts' addresses (C15; app.js, withDrawn): read again once this copy has run
   a.forEach((el, i) => {
     const id = idFor(screen, el);
     screen.byId.set(id, el);
@@ -938,6 +1181,12 @@ function frameMarkup(screen, theme, token) {
   policy.content = ["default-src 'none'", `script-src ${here} 'unsafe-inline'`, `style-src ${here} 'unsafe-inline'`, `img-src ${here} data: blob:`, `font-src ${here} data:`,
     `media-src ${here} data: blob:`, `connect-src ${here}`, `base-uri ${here}`, "form-action 'none'"].join("; ");
   copy.head.prepend(policy);
+  // The probe is the head-first script (item BK, the BK pass): right after <base>, before the screen's own head, so it runs
+  // before any script of the screen's. It holds the token, takes the port, says "ready", guards the form methods (guard) and
+  // the fragment-only history calls (fragmentHistory), then removes itself. Nothing of it is in the screen's source (D3).
+  const script = copy.createElement("script");
+  script.textContent = `(${probe})(${JSON.stringify(token)}, ${JSON.stringify(location.origin)}, (${tokenResolver})(), ${LAYOUT_KIT || "null"}, ${linkOf}, ${guard}, ${fragmentHistory});`;
+  base.after(script);
   // A profile may swap links for local ones (a web font for Baker's bundled copy), so the frame
   // makes no outside request. Only this rendered copy changes; the screen file keeps its own shell.
   for (const link of copy.querySelectorAll("link[href]")) if (PROFILE.dropLinks.some((part) => link.getAttribute("href").includes(part))) link.remove();
@@ -947,13 +1196,185 @@ function frameMarkup(screen, theme, token) {
     copy.head.append(font);
   }
   if (copy.querySelector("[data-bk-empty]")) copy.head.append(Object.assign(copy.createElement("style"), { textContent: EMPTY_TEXT }));
-  const script = copy.createElement("script");
-  script.textContent = `(${probe})(${JSON.stringify(token)}, ${JSON.stringify(location.origin)}, (${tokenResolver})(), ${LAYOUT_KIT || "null"}, ${linkOf});`;
-  copy.head.append(script);
   return `<!doctype html>\n${root.outerHTML}`;
 }
 
 const live = new Map(); // contentWindow → frame
+// ── A screen that tries to leave (claudesign-frame-block-ux.md, option B; owner, 2026-12-16, "yes, B now, A later") ──
+// The page's policy (frame-src 'none') refuses a frame's own navigation: a script setting location, a <meta refresh>. Chrome
+// then puts its own error page in the frame, and the frame fires a load Baker did not cause; WebKit keeps the screen and fires
+// none. The page gets a securitypolicyviolation for frame-src, and it names no frame: its target is the document, and every
+// screen's sourceFile is about:srcdoc. So a frame whose load came while it had no drawing pending, within 1000 ms either side of
+// such a violation, is the frame refused, and it is drawn again from its markup (renderFrame: nothing is written, C8). Each
+// violation is told, those within 400 ms of the first together: { frames } found, or unnamed when none was (WebKit), once the
+// batch is closed and each violation in it has had its 1000 ms to be found. A frame found later is told on its own.
+// At most one redraw a frame in 10 s (Canvas's review, 2026-12-16): a screen that navigates on every load would otherwise be
+// drawn again, refused and drawn again without end. Past that, the frame is stuck: the page covers it with Baker's own still card
+// instead of the browser's page (owner, 2026-12-16, "3"; ux Addendum 1, A3), and it is still told. Any redraw of a stuck frame
+// (Show again, an edit) counts as its redraw (drawn), so a screen that tries again within 10 s is covered again at once.
+// A violation with no frame of Baker's found, but with a load of another frame in its window (a design system page's preview,
+// in Chrome), is that frame's: it is not told here as unnamed. blockWatch is the rule alone, given its clock, so it can be
+// driven without a page.
+// Two more kinds are told through it (frameblock-formleft-design.md, the ux rulings and Canvas's clearance, 2026-12-17), each
+// batched as a refusal is (400 ms) and never mixed with another kind in one telling ({ frames, unnamed: false, kind }):
+// - "form": a screen's own form submit, refused by the sandbox with no event (guard). Nothing navigated, so nothing is drawn
+//   again and nothing counts toward the 10 s.
+// - "reload": a screen that loaded itself again (its document said "ready" twice with one token from one window; heard). A
+//   reload is never refused, so it isn't told; it shares the 10 s with a redraw instead: the first in 10 s is the frame's one
+//   (it drew itself afresh, so Baker draws nothing), and another within them is a loop: the frame is stuck, and told.
+const BLOCK_NEAR = 1000, BLOCK_BATCH = 400, BLOCK_AGAIN = 10000;
+function blockWatch({ now, later, redraw, tell, reload }) {
+  let loads = [], refusals = [], others = [], batch = null;
+  const redrawnAt = new WeakMap(); // frame → when it was last drawn again
+  const kinds = new Map(); // kind → the frames of its batch still open
+  const tellKind = (kind, frame) => {
+    if (!kinds.has(kind)) { const frames = new Set(); kinds.set(kind, frames); later(() => { kinds.delete(kind); tell({ frames: [...frames], unnamed: false, kind }); }, BLOCK_BATCH); }
+    kinds.get(kind).add(frame);
+  };
+  const recent = (at) => { loads = loads.filter((l) => at - l.at <= BLOCK_NEAR); refusals = refusals.filter((r) => at - r.at <= BLOCK_NEAR); others = others.filter((t) => at - t <= BLOCK_NEAR); };
+  const give = (b) => {
+    if (b.given) return;
+    b.given = true;
+    const unnamed = !b.frames.size && b.refusals.some((r) => !r.found && !r.elsewhere);
+    if (b.frames.size || unnamed) tell({ frames: [...b.frames], unnamed });
+  };
+  const close = (b) => {
+    if (batch === b) batch = null;
+    const wait = Math.max(0, ...b.refusals.filter((r) => !r.found).map((r) => r.at + BLOCK_NEAR + 1 - now())); // + 1: a load at the window's last ms is still found first
+    if (wait > 0) later(() => give(b), wait); else give(b);
+  };
+  const found = (r, frame) => {
+    const at = now(), last = redrawnAt.get(frame), again = last === undefined || at - last >= BLOCK_AGAIN;
+    r.found = true;
+    if (again) redrawnAt.set(frame, at);
+    redraw(frame, again);
+    if (r.batch.given) tell({ frames: [frame], unnamed: false }); else r.batch.frames.add(frame);
+  };
+  return {
+    refused() {
+      const at = now();
+      recent(at);
+      if (!batch || at - batch.first > BLOCK_BATCH) { const b = (batch = { first: at, refusals: [], frames: new Set(), given: false }); later(() => close(b), BLOCK_BATCH); }
+      const r = { at, found: false, elsewhere: others.length > 0, batch };
+      batch.refusals.push(r); refusals.push(r);
+      for (const l of loads.splice(0)) found(r, l.frame);
+    },
+    loaded(frame) {
+      const at = now();
+      recent(at);
+      const r = refusals.find((x) => !x.found) || refusals[refusals.length - 1];
+      if (r) found(r, frame); else loads.push({ frame, at });
+    },
+    /** Baker drew the frame again for its own reasons while it was stuck: its 10 s start now. */
+    drawn(frame) { redrawnAt.set(frame, now()); },
+    /** The frame's screen loaded itself again: its one redraw in 10 s, or a loop (reload(frame, false), and told). */
+    reloaded(frame) {
+      const at = now(), last = redrawnAt.get(frame), again = last === undefined || at - last >= BLOCK_AGAIN;
+      if (again) redrawnAt.set(frame, at);
+      reload(frame, again);
+      if (!again) tellKind("reload", frame);
+    },
+    /** The frame's screen tried to send a form. */
+    form(frame) { tellKind("form", frame); },
+    /** A frame that isn't Baker's screen frame loaded (a preview of a design system's page, Chrome's error page in one). */
+    other() {
+      const at = now();
+      recent(at);
+      others.push(at);
+      for (const r of refusals) r.elsewhere = true;
+    },
+  };
+}
+// The page's side of it: what is done before a frame is drawn again (before(frame) → true when the page draws it itself; asked
+// even past the 10 s, so a text being edited still ends), what is told (told({ frames, unnamed })), and stuck(frame), called
+// each time frame.stuck changes: set when the 10 s refuse a redraw, cleared when a redraw of it has loaded (renderFrame). A frame layoutOfFile
+// made (under its inert holder) or no longer in the page is neither drawn again nor told: its question times out as before. A
+// frame in a view not on show (the canvas behind a design system's page, a dashboard thumbnail behind a file) is drawn again
+// but not told: each view speaks only for its own frames.
+const blockSide = { before: () => false, told: () => {}, stuck: () => {} };
+const gone = (frame) => !frame.iframe.isConnected || !!frame.iframe.closest("[inert]");
+const unseen = (frame) => gone(frame) || !frame.iframe.getClientRects().length;
+const screenFrames = new WeakSet(); // the iframes createFrame made
+let blocks = null; // made, with its listeners, by the first frame
+// A frame is found by its token, then its window (Canvas's clearance 4): a message sent while the frame's first document loads
+// comes before that load, which is when live learns its window, and was lost. The token moves with renderFrame and goes with
+// destroyFrame.
+const byToken = new Map(); // token → frame
+/** A "ready" (by the window, its token and window checked) or a "form" (over the frame's port) from a frame's document (the probe,
+ *  first in its head).
+ *  Readies are counted per token and window (Canvas's clearance 3): the first is a document Baker drew (each drawing has a new
+ *  token), or the iframe put back in the page (a new window, the same token: canvas.js and dashboard.js move frames); a second
+ *  from both is the screen loaded again by itself. A parked frame runs nothing: what its last document said late is not heard. */
+function heard(frame, type, source) {
+  if (frame.parked) return;
+  if (type === "form") return void blocks?.form(frame);
+  const r = frame.ready;
+  if (r && r.token === frame.token && r.source === source) return void blocks?.reloaded(frame);
+  frame.ready = { token: frame.token, source };
+}
+// A frame stuck by its reloads goes on reloading while hidden, so it is parked on a page that runs nothing. Its load is Baker's
+// but no drawing's: neither a stray load nor a document to check or read (createFrame, drawingUntilLoad). Show again
+// (renderFrame) draws the screen once more.
+const PARKED = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'">`;
+function park(frame) { frame.parked = true; unport(frame); frame.iframe.srcdoc = PARKED; }
+// The bridge key (item BK; owner, 2026-12-17): each document the probe says "ready" for is sent one MessageChannel port, by the
+// window, with its token; the probe's first listener takes it and stops it, so no screen script sees it, and from then on the
+// bridge's traffic goes over that port both ways. A message sent to the frame before its port is there waits (outbox), and goes
+// in order once it is. A new drawing, a park or the frame's end closes the port: what the old document says is not heard.
+// What comes over the port is handed to the page's own message listener as an event of the page's making (relay), from the
+// frame's window: one listener validates all of it, as before, and the page's own hooks (the checks') see it where they did.
+// An event the page makes is never trusted (isTrusted false); one a frame posts is: the listener takes only "ready" from those.
+function connect(frame, source) {
+  unport(frame, true);
+  const { port1, port2 } = new MessageChannel();
+  frame.port = port1;
+  port1.onmessage = (e) => { const from = frame.iframe.contentWindow; if (frame.port === port1 && from) dispatchEvent(new MessageEvent("message", { data: e.data, origin: "null", source: from })); };
+  source.postMessage({ bk: frame.token, type: "port" }, "*", [port2]);
+  for (const m of (frame.outbox || []).splice(0)) port1.postMessage(m);
+}
+/** Close the frame's port; its waiting messages go too, unless keep (a document of the same drawing gets them: put back, or
+ *  loaded again). A question waiting is asked again by renderFrame. */
+function unport(frame, keep = false) {
+  frame.port?.close();
+  frame.port = null;
+  if (!keep) frame.outbox = [];
+}
+/** Send to the frame's document over its port, or once its port is there. An iframe with no document (not in the page) is
+ *  sent nothing, as before. */
+function toFrame(frame, m) {
+  if (!frame.iframe.contentWindow) return;
+  if (frame.port) return frame.port.postMessage(m);
+  if ((frame.outbox ||= []).length < 500) frame.outbox.push(m);
+}
+function watchBlocks(iframe) {
+  screenFrames.add(iframe);
+  if (blocks) return blocks;
+  blocks = blockWatch({ now: () => performance.now(), later: (fn, ms) => setTimeout(fn, ms),
+    redraw: (frame, again) => {
+      if (gone(frame)) return;
+      if (!again && !frame.stuck) { frame.stuck = true; blockSide.stuck(frame); } // first, so an edit's redraw that before() makes lifts it
+      if (!blockSide.before(frame) && again) renderFrame(frame);
+    },
+    // A reload: a text being edited is written first, as for a refusal (its words came with each change; its document is gone).
+    // The first in 10 s drew the screen afresh by itself: no renderFrame, and its drawn parts are read again (C15), unless the
+    // edit's redraw does both. A loop: stuck, then parked. Nothing is written (C8).
+    reload: (frame, again) => {
+      if (gone(frame)) return;
+      const drew = blockSide.before(frame);
+      if (again) { if (!drew) drawnHook?.(frame); return; }
+      frame.stuck = "reload"; blockSide.stuck(frame);
+      park(frame);
+    },
+    tell: ({ frames, unnamed, kind = "leave" }) => { const shown = frames.filter((f) => !unseen(f)); if (shown.length || unnamed) blockSide.told({ frames: shown, unnamed, kind }); } });
+  document.addEventListener("securitypolicyviolation", (e) => { if (/^frame-src\b/.test(e.effectiveDirective || e.violatedDirective || "")) blocks.refused(); });
+  document.addEventListener("load", (e) => { if (e.target?.localName === "iframe" && !screenFrames.has(e.target)) blocks.other(); }, true); // a frame's load reaches the page only on the way down
+  return blocks;
+}
+/** How the page hears of a screen that tried to leave: { before(frame) → true if the page draws it again itself (a text being
+ *  edited, written first), told({ frames, unnamed, kind }), stuck(frame) → frame.stuck changed: cover it, or show it again }. frames: those found, on show, each once (a screen may have several);
+ *  unnamed: a refusal no frame was found for (WebKit); kind: "leave", "form" or "reload". frame.stuck: true (it keeps trying
+ *  to leave), "reload" (it keeps reloading), or false. */
+export function onFrameBlocked(side) { Object.assign(blockSide, side); }
 const waiting = new Map(); // seq → { frame, resolve, props, post, timer, posts }
 let seq = 0;
 // While a frame's document is being replaced, a message posted to it reaches neither document: the old one is unloading and
@@ -966,8 +1387,13 @@ function drawingUntilLoad(frame) {
     frame.iframe.addEventListener("load", () => { clearTimeout(timer); resolve(); }, { once: true });
   });
   frame.drawing = done;
-  done.then(() => { if (frame.drawing === done) { frame.drawing = null; checkLater(frame); } }); // the latest document is in: its check is due
+  done.then(() => { if (frame.drawing === done) { frame.drawing = null; if (!frame.parked) { checkLater(frame); drawnHook?.(frame); } } }); // the latest document is in: its check is due, and its drawn parts are read again (C15); a parked frame's page has neither
 }
+// The parts a design system's script draws (C15): the page reads them each time a frame's document is in (onFrameDrawn).
+let drawnHook = null;
+export const onFrameDrawn = (fn) => { drawnHook = fn; };
+/** The parts the screen's script drew in this frame, as plain data (drawn.js, cleanDrawn); null if it did not answer. */
+export const drawnOf = (frame) => ask(frame, { type: "drawn" }, 2000);
 /** Run send once the frame's document can hear it: now, or when the one being drawn has loaded. An iframe not in the page yet
  *  has no document to wait for: send runs now, as before. */
 const whenDrawn = (frame, send) => (frame.drawing && frame.iframe.isConnected ? frame.drawing.then(() => whenDrawn(frame, send)) : send());
@@ -980,7 +1406,10 @@ export function createFrame(screen, theme) {
   iframe.title = `${screen.file} (${theme})`;
   const token = crypto.randomUUID();
   const frame = { screen, theme, iframe, token, made: madeWith() };
+  byToken.set(token, frame);
   iframe.addEventListener("load", () => live.set(iframe.contentWindow, frame));
+  const watch = watchBlocks(iframe);
+  iframe.addEventListener("load", () => { if (!frame.drawing && !frame.parked) watch.loaded(frame); }); // a load Baker did not cause: before drawingUntilLoad's own listener, so its drawing is still set; a parked page's is Baker's
   drawingUntilLoad(frame);
   iframe.srcdoc = frameMarkup(screen, theme, token);
   return frame;
@@ -990,10 +1419,24 @@ export function createFrame(screen, theme) {
 export function renderFrame(frame) {
   return new Promise((resolve) => {
     // A frame that never reports its load (removed meanwhile, or superseded by a newer render)
-    // must not hold up editing: give up waiting after a while. Counted so the checks can see it.
-    const timer = setTimeout(() => { window.__renderTimeouts = (window.__renderTimeouts || 0) + 1; resolve(); }, 8000);
+    // must not hold up editing: give up waiting after a while. Counted so the checks can see it, and each one noted with its
+    // screen's file, theme and why, as far as the page can tell (window.__renderGivenUp, at most 20): read by the checks only,
+    // written nowhere and sent nowhere (C8; suite48 and suite51 gave up once, unnamed).
+    const n = frame.renders = (frame.renders || 0) + 1, from = performance.now();
+    const timer = setTimeout(() => {
+      window.__renderTimeouts = (window.__renderTimeouts || 0) + 1;
+      const why = !frame.iframe.isConnected ? "not in the page" : frame.renders !== n ? "drawn again since" : frame.parked ? "parked" : frame.stuck ? "stuck" : !byToken.has(frame.token) ? "let go" : "no load";
+      const list = (window.__renderGivenUp ||= []); if (list.length < 20) list.push({ file: frame.screen?.file ?? null, theme: frame.theme ?? null, why, renders: frame.renders, after: Math.round(performance.now() - from), hidden: document.hidden });
+      resolve();
+    }, 8000);
     frame.iframe.addEventListener("load", () => { clearTimeout(timer); resolve(); }, { once: true });
+    // A stuck frame (Addendum 1, A3): this redraw is its one in 10 s, and it stays covered until the new document has loaded.
+    if (frame.stuck) { blocks?.drawn(frame); frame.iframe.addEventListener("load", () => { if (frame.stuck) { frame.stuck = false; blockSide.stuck(frame); } }, { once: true }); }
+    frame.parked = false; // a parked frame's screen is drawn again (Show again, an edit)
+    unport(frame); // the new document gets a port of its own when it says "ready"
+    byToken.delete(frame.token);
     frame.token = crypto.randomUUID(); // replies from the previous document no longer match
+    byToken.set(frame.token, frame);
     frame.made = madeWith();
     drawingUntilLoad(frame);
     frame.iframe.srcdoc = frameMarkup(frame.screen, frame.theme, frame.token);
@@ -1035,7 +1478,7 @@ export function restoreElement(screen, id, html) {
  *  ".html", or "back"). Asked again on every load, since a new document starts still. */
 export function play(frame, onGo, { onMiss = null, onScrolled = null, onEscape = null } = {}) {
   frame.onGo = onGo; frame.onMiss = onMiss; frame.onScrolled = onScrolled; frame.onEscape = onEscape;
-  const start = () => frame.iframe.contentWindow?.postMessage({ bk: frame.token, type: "play" }, "*");
+  const start = () => toFrame(frame, { bk: frame.token, type: "play" });
   frame.iframe.addEventListener("load", start);
   start();
 }
@@ -1043,6 +1486,8 @@ export function play(frame, onGo, { onMiss = null, onScrolled = null, onEscape =
 export function destroyFrame(frame) {
   clearTimeout(checks.get(frame)?.timer); checks.delete(frame); settleCheck(frame); // its check is no longer due
   live.delete(frame.iframe.contentWindow);
+  byToken.delete(frame.token);
+  unport(frame);
   frame.iframe.remove();
 }
 
@@ -1057,6 +1502,8 @@ const cleanLinkMap = (v) => (Array.isArray(v) && v.length <= 500 && v.every((r) 
   && r.slice(2).every(finite) && (r.length === 2 || (r[4] > 0 && r[5] > 0))) ? v.map((r) => ({ id: r[0], to: r[1], box: r.length === 6 ? r.slice(2) : null })) : null);
 export const linkMap = (frame) => ask(frame, { type: "linkmap" }, 3000);
 const digits = (v) => typeof v === "string" && /^\d{1,9}$/.test(v);
+/** A markup id, or a drawn part's address (C15; drawn.js). */
+const idOrAddress = (v) => digits(v) || (typeof v === "string" && ADDRESS.test(v));
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
 
 /** A frame's layout faults, rebuilt as plain data: at most 200, each of a known kind, its path a chain of tags and places from
@@ -1208,10 +1655,18 @@ async function nextCheck() {
 }
 
 addEventListener("message", (e) => {
-  // A sandboxed frame's origin is opaque ("null"), so the sender is identified by its window
-  // and its token. Everything in the message is validated as plain data before use.
-  const frame = live.get(e.source), m = e.data;
-  if (!frame || e.origin !== "null" || !m || m.bk !== frame.token) return;
+  // A sandboxed frame's origin is opaque ("null"), so the sender is identified by its token,
+  // then its window (byToken). Everything in the message is validated as plain data before use.
+  const m = e.data, frame = m && typeof m.bk === "string" ? byToken.get(m.bk) : undefined;
+  if (!frame || e.origin !== "null" || m.bk !== frame.token || e.source !== frame.iframe.contentWindow) return;
+  if (m.type === "ready") { // { bk, type } and nothing else; the document gets its port (not when parked, or drawn again by before())
+    if (Object.keys(m).length !== 2) return;
+    heard(frame, "ready", e.source);
+    if (!frame.parked && frame.token === m.bk) connect(frame, e.source);
+    return;
+  }
+  if (e.isTrusted) return; // posted by the frame's window: only "ready" comes that way (item BK); the rest is relayed from its port
+  if (m.type === "form") { if (Object.keys(m).length === 2) heard(frame, "form"); return; } // { bk, type } and nothing else
   if (m.type === "go") { if (frame.onGo && typeof m.to === "string" && /^[a-z0-9][a-z0-9-]{0,80}$/.test(m.to)) frame.onGo(m.to); return; }
   if (m.type === "miss") { const b = cleanBoxes(m.boxes); if (frame.onMiss && b && finite(m.moved) && m.moved >= 0) frame.onMiss(b, m.moved); return; }
   if (m.type === "scrolled") { frame.onScrolled?.(); return; }
@@ -1221,11 +1676,12 @@ addEventListener("message", (e) => {
   if (m.type === "keys") { const k = Object.keys(m).length === 3 && cleanKeys(m.keys); if (k) strayKeys?.(frame, k); return; }
   // The frame took the editing: any key that reached the page first has been passed on by now (input goes before this
   // message), so it may press what it got itself.
-  if (m.type === "took") { if (Object.keys(m).length === 2) frame.iframe.contentWindow?.postMessage({ bk: frame.token, type: "flush" }, "*"); return; }
+  if (m.type === "took") { if (Object.keys(m).length === 2) toFrame(frame, { bk: frame.token, type: "flush" }); return; }
   const w = waiting.get(m.seq);
   if (!w || w.frame !== frame) return;
   waiting.delete(m.seq);
-  if (m.type === "hit" && Array.isArray(m.chain) && m.chain.length < 500 && m.chain.every(digits)) w.resolve(m.chain);
+  if (m.type === "hit" && Array.isArray(m.chain) && m.chain.length < 500 && m.chain.every(idOrAddress)) w.resolve(m.chain);
+  else if (m.type === "drawn") w.resolve(cleanDrawn(m.parts));
   else if (m.type === "rects" && Array.isArray(m.rects) && m.rects.every((r) => r === null || (Array.isArray(r) && r.length === 4 && r.every(finite)))) w.resolve(m.rects);
   else if (m.type === "boxes" && cleanBoxes(m.boxes)) w.resolve(cleanBoxes(m.boxes));
   else if (m.type === "linkmap") w.resolve(cleanLinkMap(m.links));
@@ -1236,6 +1692,8 @@ addEventListener("message", (e) => {
   else if (m.type === "fonts" && Array.isArray(m.faces)) w.resolve(m.faces.slice(0, 64).filter((f) => Array.isArray(f) && f.length === 3 && f.every((s) => typeof s === "string" && s.length <= 120))
     .map(([family, weight, style]) => [family.trim().replace(/^(["'])(.*)\1$/, "$2"), weight.trim().slice(0, 20), style.trim().slice(0, 20)])); // [family, weight, style], short strings
   else if (m.type === "tokens") w.resolve(cleanTokens(m, w.props || []));
+  else if (m.type === "inherited") w.resolve(cleanInherited(m, w.props || []));
+  else if (m.type === "shown" && Object.keys(m).length === 3 && (m.shown === true || m.shown === false || m.shown === null)) w.resolve(m.shown);
   else w.resolve(null);
 });
 
@@ -1275,7 +1733,7 @@ export function editText(frame, el, keep, at, onText, typed = () => []) {
   const ids = keep.map((k) => frame.screen.ids.get(k)).filter(Boolean);
   whenDrawn(frame, () => {
     if (frame.onText !== onText) return; // ended, or another text edited, meanwhile
-    frame.iframe.contentWindow?.postMessage({ bk: frame.token, type: "edit", n, id, keep: ids, at, typed: plainKeys(typed()) }, "*");
+    toFrame(frame, { bk: frame.token, type: "edit", n, id, keep: ids, at, typed: plainKeys(typed()) });
   });
   return true;
 }
@@ -1297,19 +1755,19 @@ let strayKeys = null;
 export const onStrayKeys = (fn) => { strayKeys = fn; };
 /** Keys that reached the page, not the frame, while its text is edited (the keyboard was still on its way to the frame):
  *  pressed there, in order (as app.js holds them). Sent at once, so they stay in order with "flush" and "finish". */
-export const typeText = (frame, keys) => frame.iframe.contentWindow?.postMessage({ bk: frame.token, type: "type", keys: plainKeys(keys) }, "*");
+export const typeText = (frame, keys) => toFrame(frame, { bk: frame.token, type: "type", keys: plainKeys(keys) });
 /** Where a press in the text being edited puts the caret: how "caret", "extend", "word" or "all"; x, y in frame px. */
-export const caretText = (frame, how, x, y) => frame.iframe.contentWindow?.postMessage({ bk: frame.token, type: "caret", how, x, y }, "*");
+export const caretText = (frame, how, x, y) => toFrame(frame, { bk: frame.token, type: "caret", how, x, y });
 /** Ask the frame to end its editing once it has pressed every key it holds: it answers with its last word (done "end"). After
  *  the "edit" it follows (whenDrawn keeps the order). */
 export function finishText(frame) {
   const n = frame.editN;
-  whenDrawn(frame, () => frame.iframe.contentWindow?.postMessage({ bk: frame.token, type: "finish", n }, "*"));
+  whenDrawn(frame, () => toFrame(frame, { bk: frame.token, type: "finish", n }));
 }
 /** The editing ends on the frame's document (it is drawn again from its source after an edit). */
 export function stopText(frame) {
   frame.onText = null;
-  frame.iframe.contentWindow?.postMessage({ bk: frame.token, type: "stop" }, "*");
+  toFrame(frame, { bk: frame.token, type: "stop" });
 }
 
 /** Measurements come from inside the frame, so they are rebuilt field by field: known keys,
@@ -1343,8 +1801,8 @@ function ask(frame, message, timeout = 1000) {
       whenDrawn(frame, () => {
         if (waiting.get(id) !== w || mine !== w.posts) return;
         w.timer = setTimeout(() => { if (waiting.delete(id)) resolve(null); }, timeout);
-        // An opaque origin can't be named as a target; the message holds only ids and coordinates.
-        frame.iframe.contentWindow?.postMessage({ bk: frame.token, seq: id, ...message }, "*");
+        // Over the frame's port (item BK); the message holds only ids and coordinates.
+        toFrame(frame, { bk: frame.token, seq: id, ...message });
       });
     };
     waiting.set(id, w);
@@ -1354,6 +1812,7 @@ function ask(frame, message, timeout = 1000) {
 
 /** Source elements under a point of the frame (frame px), innermost first. */
 export async function hitTest(frame, x, y) {
+  if (frame.stuck) return []; // covered, its document can't answer (Chrome's page): no 1 s wait (Addendum 1, A5)
   const chain = await ask(frame, { type: "hit", x, y });
   return (chain || []).map((id) => frame.screen.byId.get(id)).filter(Boolean);
 }
@@ -1375,7 +1834,7 @@ function cleanInspect(d) {
   const place = (v) => (/^(static|relative|absolute|fixed|sticky)$/.test(v) ? v : "static"), side = (v) => (["start", "end", "both"].includes(v) ? v : "start");
   return { x: num(d.x), y: num(d.y), w: num(d.w), h: num(d.h), bx: Math.max(0, num(d.bx)), by: Math.max(0, num(d.by)), pw: num(d.pw), ph: num(d.ph), parent: word(d.parent, PARENT), position: place(d.position), parentPosition: place(d.parentPosition), cH: side(d.cH), cV: side(d.cV),
     sizeW: word(d.sizeW, SIZING), sizeH: word(d.sizeH, SIZING),
-    colors: (Array.isArray(d.colors) ? d.colors.slice(0, 400) : []).filter((c) => Array.isArray(c) && digits(c[0]) && COLOR_PROPS.includes(c[1]) && typeof c[2] === "string" && /^rgba?\([\d.,\s%/]+\)$|^color\([\w\s.%/-]+\)$|^#[0-9a-f]{3,8}$/i.test(c[2]) && c[2].length < 80) };
+    colors: (Array.isArray(d.colors) ? d.colors.slice(0, 400) : []).filter((c) => Array.isArray(c) && idOrAddress(c[0]) && COLOR_PROPS.includes(c[1]) && typeof c[2] === "string" && /^rgba?\([\d.,\s%/]+\)$|^color\([\w\s.%/-]+\)$|^#[0-9a-f]{3,8}$/i.test(c[2]) && c[2].length < 80) };
 }
 /** The font faces a frame's document has: [[family, weight, style], …] (weight "400" or a range "100 900"), at most 64;
  *  [] if it did not answer. Asked once per document: a frame drawn again is asked again. */
@@ -1396,8 +1855,15 @@ function cleanTokens(m, props) {
     const r = m.values[p], names = r && typeof r === "object" ? chainOf(r.names) : null;
     values[p] = names ? { names, from: typeof r.from === "string" ? r.from.slice(0, 120) : null } : null;
   }
-  const colors = (Array.isArray(m.colors) ? m.colors.slice(0, 400) : []).filter((c) => Array.isArray(c) && digits(c[0]) && COLOR_PROPS.includes(c[1]) && chainOf(c[2])).map((c) => [c[0], c[1], c[2].slice()]);
+  const colors = (Array.isArray(m.colors) ? m.colors.slice(0, 400) : []).filter((c) => Array.isArray(c) && idOrAddress(c[0]) && COLOR_PROPS.includes(c[1]) && chainOf(c[2])).map((c) => [c[0], c[1], c[2].slice()]);
   return { values, colors, need: [] };
+}
+/** The probe's "inherited" answer as plain data: only the properties asked for, each a short value the property takes, else null. */
+function cleanInherited(m, props) {
+  const need = (Array.isArray(m.need) ? m.need : []).slice(0, 20).filter((u) => typeof u === "string" && u.length < 500);
+  if (!m.values || typeof m.values !== "object") return { values: null, need };
+  const ok = (p, v) => typeof v === "string" && v.length <= 200 && !/[;{}<>]/.test(v) && CSS.supports(p, v);
+  return { values: Object.fromEntries(props.map((p) => [p, ok(p, m.values[p]) ? m.values[p].trim() : null])), need: [] };
 }
 // The design system's sheets, as text, by URL: fetched by the shell (same origin), kept until another profile is used.
 // Only Baker's own sheets of a design system are fetched, whatever a frame names: never another route of Baker's, whose
@@ -1434,6 +1900,29 @@ export async function tokensOf(frame, el, props, colors = false) {
   }
   return r && r.values ? r : null;
 }
+/** Whether a source element is drawn in its frame: false when it or what holds it is display:none, true when drawn (of any size),
+ *  null when the frame did not answer or doesn't have it. */
+export async function shownOf(frame, el) {
+  const id = frame.screen.ids.get(el);
+  return id ? ask(frame, { type: "shown", id }) : null;
+}
+/** What a layer inherits from the elements around it in its screen, as their CSS writes it: { property: value | null }, null
+ *  where the body or the page declares it (a frame's body has the same), or null if the frame did not answer. The sheets go as
+ *  for tokensOf. */
+export async function inheritedOf(frame, el, props) {
+  const id = frame.screen.ids.get(el);
+  if (!id) return null;
+  const message = { type: "inherited", id, props };
+  if (frame.sheetsFor !== frame.token && frame.sheetUrls?.length) { message.sheets = await sheetsFor(frame.sheetUrls); frame.sheetsFor = frame.token; }
+  let r = await ask(frame, message);
+  if (r && !r.values && r.need.length && frame.sheetsFor !== frame.token + "|asked") {
+    frame.sheetUrls = r.need;
+    const token = frame.token;
+    r = await ask(frame, { ...message, sheets: await sheetsFor(r.need) });
+    frame.sheetsFor = r?.values ? token : token + "|asked";
+  }
+  return r && r.values ? r.values : null;
+}
 export async function inspectOf(frame, el) {
   const id = frame.screen.ids.get(el);
   return id ? ask(frame, { type: "inspect", id }) : null;
@@ -1442,8 +1931,8 @@ export async function inspectOf(frame, el) {
 /** Draw some declarations on a frame's live document for a moment, without an edit: [[element, property, value]]. The
  *  next render of the frame (the edit that follows) replaces them. */
 export function preview(frame, changes) {
-  const list = changes.map(([el, prop, value]) => [frame.screen.ids.get(el), prop, value]).filter(([id]) => id);
-  frame.iframe.contentWindow?.postMessage({ bk: frame.token, type: "preview", changes: list }, "*");
+  const list = changes.map(([el, prop, value]) => [frame.screen.ids.get(el), prop, value]).filter(([id]) => digits(id)); // never on a part the system's script drew (C15): it is not changed here
+  toFrame(frame, { bk: frame.token, type: "preview", changes: list });
 }
 
 /** Rects (frame px) of several source elements at once; null where one isn't drawn. */
@@ -1460,3 +1949,6 @@ export async function rectOf(frame, el) {
   const r = rects && rects[0];
   return r ? { x: r[0], y: r[1], width: r[2], height: r[3] } : null;
 }
+
+// The page a parked frame is given, for the design system page's previews too (system-editor.js readyOf): one parked page.
+export { PARKED };

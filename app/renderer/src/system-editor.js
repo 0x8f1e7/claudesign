@@ -10,27 +10,71 @@
 
 import { askDeleteSystem, deletedWords } from "./delete-system.js";
 import { icon } from "./icons.js";
+import { PARKED } from "./frames.js";
 import { markdown, styles, stylesFacts } from "./reading.js";
 import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
 import { whileBusy, together, SHOW_AFTER } from "./busy.js";
+import { wordsFor, sayFor } from "./model-words.mjs";
 
 const TABS = [["overview", "Overview"], ["guidelines", "Guidelines"], ["assets", "Assets"], ["colors", "Colours"], ["type", "Type"], ["spacing", "Spacing"], ["radius", "Radius"], ["other", "Other tokens"], ["components", "Components"], ["stylesheet", "Stylesheet"]];
 const THEMED = new Set(["color", "shadow"]); // families whose values differ by theme
 const KNOWN = new Set(["color", "type", "spacing", "radius", "name", "version", "meta"]);
 const clone = (v) => JSON.parse(JSON.stringify(v));
+/** The note's tooltip and screen-reader words (C3 §4.1). */
+const REMOTE_NOTE = "This design system uses files from the internet, such as a web font. Claudesign shows screens without going online, so they’re left out and text shows in a fallback font. To see it as designed, the system’s owners can add those files to it.";
 const UI = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui")) || 1; // the zoom of Baker's own UI (styles.css :root)
 const hex6 = (v) => (/^#[0-9a-f]{6}$/i.test(v || "") ? v.toLowerCase() : /^#[0-9a-f]{3}$/i.test(v || "") ? "#" + [...v.slice(1)].map((c) => c + c).join("").toLowerCase() : "#000000");
 
 /** deps: { h, post, getJson, refusal, notify, changed() → the lists that show design systems are read again, details(id) → its summary, with Remove,
- *  state() → its tab shows whether it has unsaved changes }. Returns its page (node) and its chat (side), for the sidebar. */
+ *  state() → its tab shows whether it has unsaved changes, reason() → why a request to the chosen model can't go now ({ key, name }
+ *  or null, app.js's offReason, C3 §0), openAction(action) → Model's way on for it (dashboard.openAction), fitPicker() → the model picker fitted
+ *  again to its row's room }. Returns its page (node) and its chat (side), for the sidebar. */
 export function initSystemEditor(deps) {
   const { h, post, refusal, notify } = deps;
   const kit = chatKit(h); // drawn as the file's chat draws: work in progress, what stays of it, the note under an answer
   const node = h("div", { class: "sys" });
   let s = null; // { id, data, draft, tab, dirty, component }
   // Changing the system by prompt: what is typed, whether a model is working, and its last answer.
-  let ask = { text: "", thread: [], busy: null, open: null, files: [] }; // files: what goes with the next request (documents, pictures, code)
-  const side = h("div", { class: "sys-chat" });
+  // from: the "you" turn of the request the open question is about (the message itself, not an index), so an answer's
+  // conversation stops before it: the answer's framing already carries that request and its questions (send once,
+  // canvas-send-once-design.md §1.2; as app.js's ask.from). Kept only while the page lives; a chat read back finds it (chainStart).
+  let ask = { text: "", thread: [], busy: null, open: null, files: [], from: null }; // files: what goes with the next request (documents, pictures, code)
+  // The second press of a double click (macOS's default interval; canvas-send-once-design.md): Stop, drawn in place of Send,
+  // ignores a press in its first 500 ms, so a double click on Send never stops what it just sent (F5). It becomes busy.js's
+  // SECOND_PRESS once that lands on this branch.
+  const SECOND_PRESS = 500;
+  const PROMPT_CAP = 2000; // the server's cap on a design system request (dev-server.mjs SYSTEM_ASK.prompt)
+  const side = h("div", { class: "sys-chat" }), live = h("p", { class: "sr", "aria-live": "polite" });
+  // Whether the chat follows its end, as the file's chat does (app.js, renderChat): until the reader scrolls away from it by
+  // hand (wheel, touch, keys, a press in the list, Baker's thumb), and again once they come back within 60 px of it. The list
+  // is drawn anew on each paint, so where it was read (readAt) is kept here and put back at once, never smoothly (L1, L5).
+  // Sending a message, and another system's chat, go to the end.
+  let chatFollow = true, chatHand = 0, readAt = 0, readOf = null;
+  const followList = (list) => {
+    for (const e of ["wheel", "touchmove", "keydown"]) list.addEventListener(e, () => { chatHand = Date.now(); }, { passive: true });
+    list.addEventListener("pointerdown", () => { chatHand = Infinity; addEventListener("pointerup", () => { if (chatHand === Infinity) chatHand = Date.now(); }, { once: true }); });
+    list.addEventListener("handscroll", (e) => { chatHand = e.detail?.held ? Infinity : Date.now(); }); // Baker's thumb, drawn outside the list (scrollbars.js)
+    list.addEventListener("scroll", () => {
+      const end = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+      if (Date.now() - chatHand < 600 || end) chatFollow = end; // the reader's own scrolling decides; the page's own way to the end does not
+      readAt = list.scrollTop;
+    }, { passive: true });
+  };
+  // “Add a web page…” in this chat too (spec-add-a-page.md §1.1): the same “+” menu, field, chips and preview, read for this
+  // design system (an administrator’s, as /api/system/ask). A view link has no chat, and no module is passed there.
+  const web = deps.webPages ? deps.webPages({ h, post: deps.post, about: () => ({ system: s?.id }), button: () => side.querySelector("#sys-attach"), attach: () => side.querySelector("#sys-file")?.click(),
+    changed: () => paintChat(), focusText: () => side.querySelector("#sys-prompt")?.focus(), settled: () => paintReady(), id: "sys", kit, notify,
+    // A web search in this chat (spec-web-research.md §7): one pending message in its thread, holding the request (Send is its Stop).
+    research: { busy: () => !!ask.busy, canTake: () => (s && !editable() ? (s.data.why ? `This design system is read-only: ${s.data.why}.` : "This design system is read-only.") : null),
+      // In the chat it was typed in (where, at Enter): another design system opened while the field waited gets none of it; the
+      // search holds this chat’s one request (Send is its Stop) and, when it ends, joins its own system’s kept chat (§2.2).
+      begin: (m, where) => { const away = !!where?.system && where.system !== ask.of; if (away) ask.away = { id: where.system, m }; else ask.thread.push(m);
+        ask.busy = { since: m.since, stop: () => { m.stopping = true; m.stop?.(); paintChat(); } }; paintChat(); return m; },
+      redraw: () => paintChat(),
+      end: (m) => { const away = ask.away?.m === m ? ask.away : null; ask.away = null; ask.busy = null; paintChat();
+        if (!away) return void keepChat();
+        deps.getJson(`/api/system/chat?id=${encodeURIComponent(away.id)}`).catch(() => null).then((was) => { if (was) post("/api/system/chat", { id: away.id, messages: [...(was.messages || []), web.kept(m)], open: was.open || null }).catch(() => {}); });
+      } } }) : null;
 
   /** The draft: a copy of what the server holds, in the shape the editors work on. */
   function draftOf(data) {
@@ -59,7 +103,7 @@ export function initSystemEditor(deps) {
     // Its conversation, as it was left (owner, 2026-12-02: it was gone after Baker was reopened). Read once a run; kept on the server.
     if (ask.of !== id && !ask.busy && !deps.viewing) { // a view link has no chat
       const was = await deps.getJson(`/api/system/chat?id=${encodeURIComponent(id)}`).catch(() => null);
-      ask.thread = was?.messages || []; ask.open = was?.open || null; ask.of = id;
+      ask.thread = was?.messages || []; ask.open = was?.open || null; ask.of = id; ask.from = null;
     }
     deps.state?.();
     paint();
@@ -172,7 +216,7 @@ export function initSystemEditor(deps) {
         h("label", { class: "field" }, h("span", {}, "Change log"), log),
         error,
         h("div", { class: "buttons" },
-          closing && h("button", { type: "button", class: "danger quiet", id: "sys-save-discard", onclick: () => { out = "discarded"; dialog.close(); } }, "Don't save"),
+          closing && h("button", { type: "button", class: "danger quiet", id: "sys-save-discard", onclick: () => { out = "discarded"; dialog.close(); } }, "Don’t save"),
           h("span", { class: "spacer" }),
           h("button", { type: "button", id: "sys-save-cancel", onclick: () => dialog.close() }, "Cancel"), go));
       dialog.append(form);
@@ -280,82 +324,189 @@ export function initSystemEditor(deps) {
   }
   async function send() {
     const typed = ask.text.trim();
-    if (!typed || ask.busy || !editable()) return;
+    if (!typed || ask.busy || !editable() || offWhy() || web?.reading()) return; // a reason holds: nothing is sent, nothing said; the line and Send's tooltip say why (C3 §1.3; a page reading, spec-add-a-page.md §6)
     // An answer to the model's question goes back with the question, so it knows what is being answered.
-    const prompt = (ask.open ? `${ask.open.request}\n\nYou asked: ${ask.open.questions.join(" ")}\n\nAnswer: ${typed}` : typed).slice(0, 2000);
+    const prompt = ask.open ? capChain(ask.open.request, `\n\nYou asked: ${ask.open.questions.join(" ")}\n\nAnswer: ${typed}`) : typed.slice(0, PROMPT_CAP);
     const stopper = new AbortController(), id = s.id, d = s.draft;
     const reply = { role: "model", pending: true, since: Date.now() };
-    const files = ask.files.splice(0);
-    ask.thread.push({ role: "you", text: typed, files: files.map((f) => f.name) }, reply);
+    // An answer's conversation stops before the request its question is about: the prompt's framing carries it (send once).
+    const until = ask.open ? (ask.thread.includes(ask.from) ? ask.from : chainStart()) : null;
+    const files = ask.files.splice(0), pages = web ? web.take() : null, said = saidBefore(until); // read before this message joins the thread
+    const you = { role: "you", text: typed, files: files.map((f) => f.name), ...(pages?.shown.length ? { pages: pages.shown } : {}), ...(web ? web.said(pages) : {}) };
+    if (!ask.open) ask.from = you;
+    let answered = false; // the model's answer was read: anything else (refused, not reached, stopped) leaves the pair unsent
+    ask.thread.push(you, reply);
     ask.busy = { since: Date.now(), stop: () => stopper.abort() };
     ask.text = "";
+    chatFollow = true; // the designer's own message: the chat goes to its end
     paintChat();
-    const done = (fields) => { ask.busy = null; Object.assign(reply, { pending: false }, fields); paintChat(); keepChat(); }; // every answer, or why there is none, is kept
+    const done = (fields) => { ask.busy = null; Object.assign(reply, { pending: false, worked: Date.now() - reply.since }, fields); if (!answered) you.unsent = reply.unsent = true; paintChat(); keepChat(); }; // every answer, or why there is none, is kept, with the request's own time (§2.6)
     let res;
     try {
-      res = await post("/api/system/ask", { id, prompt, ...(files.length ? { attachments: files } : {}), draft: { tokens: d.tokens, readme: d.readme, bundleCss: d.bundleCss,
+      res = await post("/api/system/ask", { id, prompt, ...(files.length ? { attachments: files } : {}), ...(web ? web.body(pages) : {}), ...(said.length ? { conversation: said } : {}), draft: { tokens: d.tokens, readme: d.readme, bundleCss: d.bundleCss,
         components: d.components.map((c) => ({ name: c.name, rootClass: c.rootClass, readme: c.readme, preview: c.preview })) } }, stopper.signal, (p) => { if (takeProgress(reply, p) && reply.pending) paintChat(); });
-    } catch (e) { ask.text = typed; ask.files.push(...files); return done({ error: e.name === "AbortError" ? "Stopped. Nothing was changed." : "The model could not be asked: Claudesign did not answer. Check that it is still running." }); }
-    if (!res.ok) { ask.text = typed; return done({ error: `The model could not be asked: ${await refusal(res)}` }); }
-    const out = await res.json();
-    const { did, missed } = applyChange(out.change);
-    ask.open = out.change.questions.length ? { request: prompt, questions: out.change.questions } : null;
-    const meta = usedBy(out);
-    if (did.length) { s.dirty = true; deps.state?.(); }
-    paint();
-    done({ summary: out.change.summary, did, missed, questions: out.change.questions, meta });
+    } catch (e) { ask.text = typed; ask.files.push(...files); web?.restore(pages); return done({ error: e.name === "AbortError" ? "Stopped. Nothing was changed." : "The model could not be asked: Claudesign did not answer. Check that it is still running." }); }
+    if (!res.ok) { ask.text = typed; ask.files.push(...files); web?.restore(pages); return done({ error: `The model could not be asked: ${await refusal(res)}` }); } // its files and pages back with its words, as on no answer (F6)
+    try {
+      const out = await res.json();
+      answered = true; // an answer that can't be used afterwards may already have reached the draft: it stays in the conversation
+      const { did, missed } = applyChange(out.change);
+      ask.open = out.change.questions.length ? { request: prompt, questions: out.change.questions } : null;
+      const meta = usedBy(out);
+      if (did.length) { s.dirty = true; deps.state?.(); }
+      paint();
+      done({ summary: out.change.summary, did, missed, questions: out.change.questions, meta });
+    } catch { paint(); done({ error: "The model’s answer couldn’t be used. Look through the draft before you save." }); } // never left running (F15): what of it reached the draft is there to see
+  }
+  /** The request sent with an answer, within the server's 2,000 characters (dev-server.mjs SYSTEM_ASK.prompt), the newest kept
+   *  (owner, 2026-12-17, "ok"; decided under M6 with no measurement). It was cut from its end, so a long chain lost its newest
+   *  answer first. Now the original request (the head) stays, the oldest “You asked / Answer” pairs go first, and the newest pair
+   *  (this answer and the questions it answers) stays whole. A head that leaves it no room keeps its start; a newest pair that
+   *  alone is over the cap keeps its end, where the answer is. Under the cap, the text is exactly as before. */
+  function capChain(request, newest) {
+    const SEP = "\n\nYou asked: ";
+    if (request.length + newest.length <= PROMPT_CAP) return request + newest;
+    if (newest.length >= PROMPT_CAP) return newest.slice(-PROMPT_CAP);
+    const [head, ...older] = request.split(SEP), pairs = older.map((p) => SEP + p);
+    while (pairs.length && head.length + pairs.join("").length + newest.length > PROMPT_CAP) pairs.shift(); // the oldest first
+    return head.slice(0, PROMPT_CAP - newest.length - pairs.join("").length) + pairs.join("") + newest;
+  }
+  /** What was said before a request, for the model (Q3, P3; owner, 2026-12-16, "all except test"): the thread as the chat
+   *  shows it, oldest first, in the shape the server reads (dev-server.mjs, talkOf): what was asked; what came back, its words
+   *  (or why there were none), what it did as steps and what it missed or asked as notes. The server cuts it to the design
+   *  system's size (TALK.system) and takes code out of it; these bounds are only what it takes at all. */
+  // Each turn once, and only turns the model answered (owner, 2026-12-17, "ok", M6's sub-line): a pair marked unsent (its request
+  // was refused, never reached the model, or was stopped before an answer) is left out, and the chat still shows it (F6). until:
+  // a "you" turn the list stops before, the open question's request, which the answer's framing carries. The mark never goes to
+  // the model: each turn is built here from known keys only, and the server refuses a key it doesn't know (talkOf).
+  function saidBefore(until = null) {
+    const cut = (v, n) => String(v ?? "").slice(0, n), lines = (v) => (Array.isArray(v) ? v.filter((t) => typeof t === "string" && t.trim()) : []);
+    const end = until ? ask.thread.indexOf(until) : -1;
+    return (end >= 0 ? ask.thread.slice(0, end) : ask.thread).filter((m) => !m.unsent && !m.pending && (m.role === "you" || m.role === "model") && m.kind !== "research").slice(-13).map((m) => { // one more than the server keeps, so it can say what it left out (M-2); a web search’s answer reaches a model only by Add to request (spec-web-research.md §6)
+      if (m.role === "you") return { role: "you", text: cut(m.text, 20000) };
+      if (m.error) return { role: "model", text: cut(m.error, 20000) };
+      const steps = lines(m.did).slice(0, 60).map((t) => ({ label: cut(t, 300), status: "done" })), notes = [...lines(m.missed), ...lines(m.questions)].slice(0, 60).map((t) => cut(t, 4000));
+      return { role: "model", text: cut(m.summary, 20000), ...(steps.length && { steps }), ...(notes.length && { notes }) };
+    });
+  }
+  /** The "you" turn that began the open question's chain, for a chat read back from disk (ask.from lives only with the page): back
+   *  from the end over answered pairs whose answer asked a question. Null when there is none: the conversation is then whole. */
+  function chainStart() {
+    const list = ask.thread.filter((m) => !m.unsent && !m.pending && m.kind !== "research");
+    let from = null;
+    for (let i = list.length - 1; i > 0; i -= 2) {
+      const you = list[i - 1], reply = list[i];
+      if (you.role !== "you" || reply.role !== "model" || !reply.questions?.length) break;
+      from = you;
+    }
+    return from;
   }
   /** The conversation to the server, as the chat shows it: what was asked and what came back. */
   function keepChat() {
     if (!s) return;
-    post("/api/system/chat", { id: s.id, messages: ask.thread.filter((m) => !m.pending).map((m) => (m.role === "you" ? { role: "you", text: m.text, files: m.files || [] } : { role: "model", summary: m.summary || "", did: m.did || [], missed: m.missed || [], questions: m.questions || [], meta: m.meta || "", ...(m.reads?.length ? { reads: m.reads } : {}), ...(m.error ? { error: m.error } : {}) })), open: ask.open }).catch(() => {});
+    post("/api/system/chat", { id: s.id, messages: ask.thread.filter((m) => !m.pending).map((m) => (m.kind === "research" ? web.kept(m) : m.role === "you" ? { role: "you", text: m.text, files: m.files || [], ...(m.pages?.length ? { pages: m.pages } : {}), ...(m.research?.length ? { research: m.research } : {}), ...(m.site ? { site: m.site } : {}), ...(m.unsent === true ? { unsent: true } : {}) } : { role: "model", summary: m.summary || "", did: m.did || [], missed: m.missed || [], questions: m.questions || [], meta: m.meta || "", ...(m.reads?.length ? { reads: m.reads } : {}), ...(m.steps?.length ? { steps: m.steps } : {}), ...(Number.isFinite(m.worked) ? { worked: m.worked } : {}), ...(m.error ? { error: m.error } : {}), ...(typeof m.warning === "string" && m.warning ? { warning: m.warning } : {}), ...(m.unsent === true ? { unsent: true } : {}) })), open: ask.open }).catch(() => {});
+  }
+  // ── Works offline (C3 §1): the reason a request can't go, in the spacer's place under the text box, with Model's way on after
+  // it, and Send off (aria-disabled, never disabled: it keeps the keyboard and its tooltip). The text box and Attach stay on: a
+  // request written offline is a draft (M2). Read-only keeps its own words; a view link has no chat.
+  const offWhy = () => (s && editable() && !deps.viewing && deps.reason?.()) || null;
+  /** Send, the line and its action, in place: the text box, its draft and caret are never rebuilt (C3 §5). */
+  function paintReady() {
+    const go = side.querySelector("#sys-send"), line = side.querySelector("#sys-ready"), act = side.querySelector("#sys-act");
+    if (!go || !line || !act) return;
+    const why = offWhy(), reading = (!why && !ask.busy && web?.readingWords()) || null; // a page or a site still being read (spec-add-a-page.md §6, spec-add-website.md §3.3)
+    // The “+”'s words follow the model state (“a website” only when sites are on, spec-add-website.md §1), unless a reason holds it off.
+    const plus = web && side.querySelector("#sys-attach"); if (plus && plus.getAttribute("aria-disabled") !== "true" && plus.title !== web.button.sysTitle) plus.title = web.button.sysTitle;
+    if (!ask.busy) { // busy: Send is Stop, and the reason never replaces it
+      go.disabled = why || reading ? false : !ask.text.trim() || !editable(); // the reason wins over an empty text box
+      go.title = why ? sayFor(why.key, why) : reading ? reading.title : "Send (Enter)";
+      if (why || reading) { go.setAttribute("aria-disabled", "true"); go.setAttribute("aria-describedby", "sys-ready"); } else { go.removeAttribute("aria-disabled"); go.removeAttribute("aria-describedby"); }
+    }
+    // pasted: why links of a paste went in as text (review-links-in-chat.md (c)). It wins over a standing reason while it lives, then
+    // the reason's line comes back; Send's title keeps the reason (spec-add-website.md, addendum 6 (b)), as in the file's chat.
+    const w = why ? wordsFor(why.key, why) : null, pasted = web?.note() || null, text = pasted?.line || w?.line || reading?.line || "";
+    if (line.textContent !== text) line.textContent = text;
+    if (pasted) line.title = pasted.title; else if (why) line.title = sayFor(why.key, why); else if (reading) line.title = reading.title; else line.removeAttribute("title"); // the whole, when it's cut (V2)
+    const label = w && w.action !== "none" ? w.label : null;
+    if (act.getAttribute("aria-busy") !== "true") { // busy: whileBusy holds it, with its label
+      const leaving = !label && document.activeElement === act, was = act.hidden;
+      act.hidden = !label;
+      if (label) { if (act.textContent !== label) act.textContent = label; act.title = w.todo || ""; act.dataset.action = w.action; }
+      if (leaving) side.querySelector("#sys-prompt")?.focus({ preventScroll: true }); // its button left with the keyboard on it
+      if (was !== act.hidden || (label && act.textContent !== act.dataset.fitted)) { act.dataset.fitted = act.textContent; deps.fitPicker?.(); } // the picker is fitted to the room the button leaves it
+    }
   }
   // The chat: what was asked and what the model did, oldest first, with the prompt under it.
   function paintChat() {
     if (!s) return side.replaceChildren();
     const last = ask.thread.findLast((m) => m.role === "model");
-    const list = h("div", { class: "sys-thread chat-scroll", "aria-live": "polite" }, ...(ask.thread.length ? ask.thread.map((m) => {
-      if (m.role === "you") return h("div", { class: "msg you" }, m.files?.length > 0 && h("div", { class: "ctx" }, ...m.files.map((n) => h("span", { class: "file" }, icon("doc"), h("span", { class: "name" }, n)))), h("div", { class: "bubble" }, h("p", {}, m.text)), m.text && kit.copyRow(m.text, notify, true));
+    const list = h("div", { class: "sys-thread chat-scroll" }, ...(ask.thread.length ? ask.thread.map((m) => {
+      if (m.kind === "research") return web ? web.message(m) : null; // a web search: its block, its card (spec-web-research.md §7)
+      if (m.role === "you") return h("div", { class: "msg you" }, (m.files?.length > 0 || m.pages?.length > 0 || m.research?.length > 0 || !!m.site) && h("div", { class: "ctx" }, ...(m.files || []).map((n) => h("span", { class: "file" }, icon("doc"), h("span", { class: "name" }, n))), ...(m.pages?.length && web ? web.pills(m.pages) : []), ...(web ? web.sitePills(m.site) : []), ...(web ? web.researchPills(m.research) : [])), h("div", { class: "bubble" }, h("p", {}, m.text)), m.text && kit.copyRow(m.text, notify, true));
       // At work: as in the file's chat. The send button stops it.
-      if (m.pending) return h("div", { class: "msg model pending", id: "sys-working" }, kit.working(m, "Working…"));
-      if (m.error) return h("div", { class: "msg model error", id: m === last ? "sys-answer" : null, role: "alert" }, h("p", {}, m.error));
+      if (m.pending) return h("div", { class: "msg model pending", id: "sys-working" }, kit.block(m, "Working…"));
+      const warning = typeof m.warning === "string" && m.warning && h("p", { class: "meta note" }, m.warning); // M-1 (F6): the model may have read only part of this request; once, under its answer
+      if (m.error) return h("div", { class: "msg model error", id: m === last ? "sys-answer" : null, role: "alert" }, h("p", {}, m.error), warning);
       return h("div", { class: "msg model", id: m === last ? "sys-answer" : null },
+        kit.block(m), // the reads first, then the answer, its did list the results (canvas-progress-block-ux.md §2.8)
         m.summary && Object.assign(markdown(m.summary), { className: "md said" }),
         m.summary && kit.copyRow(m.summary, notify),
         m.did.length ? h("ul", { class: "sys-did" }, ...m.did.slice(0, 14).map((t) => h("li", {}, t)), m.did.length > 14 && h("li", {}, `and ${m.did.length - 14} more`)) : !m.questions.length && h("p", { class: "meta" }, "Nothing was changed."),
         ...m.missed.map((t) => h("p", { class: "missed" }, t)),
         ...m.questions.map((q) => h("p", { class: "question" }, q)),
         m.did.length > 0 && h("p", { class: "meta note" }, "In the draft: look through the tabs, then Save changes or Discard."),
-        kit.trail(m),
-        h("div", { class: "foot" }, m.meta && kit.runNote(m.meta)));
+        warning,
+        h("div", { class: "foot" }, (m.meta || m.worked >= 1000) && kit.runNote(m.meta, { worked: m.worked })));
     }) : [h("strong", { class: "sys-start" }, editable() ? "What should change in this design system?" : "Read-only"), h("p", { class: "empty" }, editable() ? "Say what to change in this design system: add a dark theme, make a Chip component, tighten the spacing scale. The model answers here." : `This design system is read-only: ${s.data.why}.`),
           editable() && h("p", { class: "empty" }, "Its changes land in the draft. Nothing is written until you save.")]));
     const field = h("textarea", { id: "sys-prompt", rows: "2", maxlength: "2000", spellcheck: "false", disabled: !!ask.busy || !editable(), "aria-label": "Describe a change to this design system",
       title: "Enter sends, Shift+Enter starts a new line", placeholder: ask.open ? "Answer the question…" : "Describe a change…" });
     field.value = ask.text;
     // While the model works the send button stops it, as in the file's chat: one place for both.
-    const go = ask.busy ? h("button", { type: "button", id: "sys-send", class: "stop", title: "Stop", onclick: () => ask.busy?.stop() }, icon("stop"), h("span", { class: "sr" }, "Stop"))
+    const go = ask.busy ? h("button", { type: "button", id: "sys-send", class: "stop", title: "Stop", onclick: () => { if (ask.busy && Date.now() - ask.busy.since >= SECOND_PRESS) ask.busy.stop(); } }, icon("stop"), h("span", { class: "sr" }, "Stop"))
       : h("button", { type: "submit", id: "sys-send", disabled: !ask.text.trim() || !editable(), title: "Send (Enter)" }, icon("send"), h("span", { class: "sr" }, "Send"));
     const grow = () => { field.style.height = "auto"; field.style.height = Math.min(field.scrollHeight, 160) + "px"; };
-    field.addEventListener("input", () => { ask.text = field.value; if (!ask.busy) go.disabled = !ask.text.trim(); grow(); });
+    field.addEventListener("input", () => { ask.text = field.value; paintReady(); grow(); });
     field.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
     const pick = side.isConnected ? deps.modelPicker?.() : null; // the model picker, while this chat is the one on screen
     // Documents, pictures and code go with a request, as with a file's (owner, 2026-12-02): to study, and build the system from.
     const take = async (list) => { if (!list.length || !editable()) return; await deps.takeFiles?.(list, ask.files); paintChat(); side.querySelector("#sys-prompt")?.focus(); };
     const chooser = h("input", { type: "file", hidden: true, multiple: true, id: "sys-file", onchange: (e) => { take([...e.target.files]); e.target.value = ""; } });
-    const attachButton = h("button", { type: "button", class: "tool", id: "sys-attach", disabled: !!ask.busy || !editable(), title: "Attach documents (PDF, Word, Excel…), pictures or code for the model to study", "aria-label": "Attach documents, pictures or code", onclick: () => chooser.click() }, icon("attach"));
-    const chips = ask.files.length > 0 && h("div", { class: "files", id: "sys-files", "aria-label": "Attached files" }, ...ask.files.map((f, i) => h("span", { class: "file" }, icon(f.kind === "image" ? "image" : "doc", { size: 14 }), h("span", { class: "name" }, f.name),
-      h("button", { type: "button", "aria-label": `Remove ${f.name}`, title: "Remove", onclick: () => { ask.files.splice(i, 1); paintChat(); } }, icon("close", { size: 12 })))));
+    // The “+” (§1.1): off while a request runs or the system is read-only, aria-disabled with the reason in its tooltip (F7).
+    const addOff = ask.busy ? sayFor("busy-here") : !editable() ? (s.data.why ? `This design system is read-only: ${s.data.why}.` : "This design system is read-only.") : null;
+    const ADD = web?.button;
+    const attachButton = web ? h("button", { type: "button", class: "tool", id: "sys-attach", "aria-disabled": addOff ? "true" : null, title: addOff || ADD.sysTitle, "aria-label": ADD.sysLabel }, icon(ADD.icon))
+      : h("button", { type: "button", class: "tool", id: "sys-attach", disabled: !!ask.busy || !editable(), title: "Attach documents (PDF, Word, Excel…), pictures or code for the model to study", "aria-label": "Attach documents, pictures or code", onclick: () => chooser.click() }, icon("attach"));
+    web?.bindButton(attachButton);
+    const pageChips = web ? web.chips() : [];
+    const chips = (ask.files.length > 0 || pageChips.length > 0) && h("div", { class: "files", id: "sys-files", "aria-label": web ? ADD.files : "Attached files" }, ...ask.files.map((f, i) => h("span", { class: "file" }, icon(f.kind === "image" ? "image" : "doc", { size: 14 }), h("span", { class: "name" }, f.name),
+      h("button", { type: "button", "aria-label": `Remove ${f.name}`, title: "Remove", onclick: () => { ask.files.splice(i, 1); paintChat(); } }, icon("close", { size: 12 })))), ...pageChips);
+    web?.bindText(field); // a paste of nothing but links becomes page chips (review-links-in-chat.md (c)), on each box drawn
     field.addEventListener("paste", (e) => { const got = [...(e.clipboardData?.files || [])]; if (got.length) { e.preventDefault(); take(got); } });
     const form = h("form", { class: "sys-prompt", autocomplete: "off", onsubmit: (e) => { e.preventDefault(); send(); },
       ondragover: (e) => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); form.classList.add("drop"); } }, ondragleave: () => form.classList.remove("drop"),
       ondrop: (e) => { e.preventDefault(); form.classList.remove("drop"); take([...(e.dataTransfer?.files || [])]); } },
-      h("div", { class: "bar" }, chips || "", field, h("div", { class: "under" }, attachButton, chooser, pick, h("span", { class: "spacer" }), go)));
+      h("div", { class: "bar" }, chips || "", field, h("div", { class: "under" }, attachButton, chooser, pick,
+        h("span", { class: "spacer", id: "sys-ready" }), // the reason's line, in the spacer's place: empty, it is the spacer, so Send keeps its x (C3 §1.1, §5)
+        h("button", { type: "button", class: "quiet", id: "sys-act", hidden: true, onclick: (e) => { const b = e.currentTarget, a = b.dataset.action; if (a && b.getAttribute("aria-busy") !== "true") whileBusy(b, async () => { await deps.openAction?.(a); }); } }),
+        go)));
     // Headed as the file's chat is: its name, and what the model has cost in it so far.
     const spent = ask.thread.reduce((n, m) => n + (m.role === "model" && !m.pending ? Number(String(m.meta || "").split(" · ").find((p) => /^\$\d/.test(p))?.slice(1)) || 0 : 0), 0);
     const head = h("header", { class: "chat-head sys-chat-head" }, h("strong", {}, "Chat"), h("span", { class: "spacer" }), spent >= 0.005 && h("span", { class: "spent", title: "What the model has cost in this design system's chat so far" }, `$${spent.toFixed(2)}`));
-    side.replaceChildren(head, list, form);
-    list.scrollTop = list.scrollHeight;
+    // The chat's one live region (§4) stays across a paint: it speaks when the work does and once when an answer arrives.
+    for (const n of [...side.childNodes]) if (n !== live) n.remove();
+    side.prepend(head, list, form);
+    if (!live.isConnected) side.append(live);
+    kit.tell(live, kit.speak(ask.thread));
+    paintReady();
+    const fresh = readOf !== s.id;
+    if (fresh) { readOf = s.id; chatFollow = true; readAt = 0; }
+    followList(list);
+    list.style.scrollBehavior = "auto";
+    list.scrollTop = fresh ? list.scrollHeight : readAt; // a new list starts where the last one was read, at once
+    list.style.scrollBehavior = "";
+    if (chatFollow) list.scrollTop = list.scrollHeight;
+    if (list.clientHeight) readAt = list.scrollTop; // a chat not shown keeps where it was read
     grow();
   }
 
@@ -507,6 +658,97 @@ export function initSystemEditor(deps) {
     return alias && depth < 4 ? colorOf(family("color").find((x) => x.name === alias[1]), theme, depth + 1) : String(raw).trim();
   }
   const chip = (t, theme) => { const el = h("i", { class: "chip" }), v = colorOf(t, theme); if (v && !/url\(|var\(|[;{}]/i.test(v) && CSS.supports("color", v)) el.style.backgroundColor = v; else el.classList.add("none"); return el; };
+  // A preview that tries to open another page (claudesign-frame-block-ux.md §5, option B; owner, 2026-12-16, "yes, B now, A
+  // later"). The page's policy refuses it; Chrome puts its own error page in the frame, which loads though Baker drew nothing
+  // (a stray load), and WebKit keeps the preview. A preview whose stray load came within 1000 ms either side of a frame-src
+  // violation is drawn again by its own setter, at most once in 10 s (Canvas's review, 2026-12-16: a preview that navigates on
+  // every load would loop); past that it is stuck and covered by Baker's own (owner, 2026-12-16, "3"; Addendum 1, A6): the
+  // preview by the still card with "Show again", a thumb by "Keeps leaving", the frame hidden, not removed. Any redraw of a stuck
+  // frame by its own setter (Show again, an edit of its markup) counts as its redraw, and lifts the cover once it has loaded
+  // (drawing, lifted). The violation is said once per open of this page: at
+  // once when a preview of this page is found, else 1000 ms after it unless another frame loaded in its window (a screen of the
+  // file behind this page, in Chrome: the file's to tell, not this page's). Heard only while this page is on show: the two
+  // listeners are added when it shows and removed when it is hidden or taken out. The preview runs the system's own script: its
+  // gap (D5). Nothing is written.
+  const previews = new WeakSet(), redrawnAt = new WeakMap(); // this page's frames; when each was last drawn again
+  const strays = new Map(); // frame → { at, redraw }: stray loads of the last 1000 ms
+  let refusals = [], othersAt = [], refusalTold = null; // violations and other frames' loads of the last 1000 ms; the open (s) it was said in
+  const recent = (at) => { refusals = refusals.filter((r) => at - r.at <= 1000); othersAt = othersAt.filter((t) => at - t <= 1000); for (const [f, x] of strays) if (at - x.at > 1000) strays.delete(f); };
+  const tellRefusal = () => { if (!s || refusalTold === s) return; refusalTold = s; notify("A preview tried to open another page. A preview can’t leave Claudesign, so it stays here."); };
+  const redrawOnce = (frame, redraw, at) => {
+    const last = redrawnAt.get(frame);
+    if (last !== undefined && at - last < 10000) { if (!frame.stuck) { frame.stuck = true; frame.cover(true); } return; }
+    redrawnAt.set(frame, at);
+    if (frame.isConnected) redraw();
+  };
+  /** Before a setter draws the frame: its next load is Baker's, and a stuck frame's redraw is its one in 10 s. Its drawing's number
+   *  (draw) goes into the page it is given (previewDoc), so a ready from the document before it is not counted. */
+  let draws = 0;
+  const drawing = (frame) => { frame.drawing = true; frame.parked = false; frame.readyFrom = null; frame.draw = ++draws; if (frame.stuck) redrawnAt.set(frame, performance.now()); };
+  /** A load of the frame: Baker's (it lifts a stuck frame's cover), or a stray one. A parked frame's load is no one's. */
+  const loaded = (frame, redraw) => {
+    if (frame.parked) return;
+    if (frame.drawing) { frame.drawing = false; if (frame.stuck) { frame.stuck = false; frame.cover(false); } }
+    else if (frame.hasAttribute("srcdoc")) strayLoad(frame, redraw);
+  };
+  const PREVIEW_STUCK_TITLE = "This preview keeps trying to leave";
+  const PREVIEW_STUCK_LEAD = "It tries to open another page each time it’s shown. A preview can’t leave Claudesign, so Claudesign stopped showing it.";
+  function strayLoad(frame, redraw) {
+    const at = performance.now();
+    recent(at);
+    if (!refusals.length) return void strays.set(frame, { at, redraw });
+    for (const r of refusals) r.mine = true;
+    redrawOnce(frame, redraw, at);
+    tellRefusal();
+  }
+  // A preview that reloads itself (frameblock-formleft-design.md, section 3 and R5; owner, 2026-12-17, "take all": the reload cap,
+  // with no form message). Its page says it is ready from its head, before the system's script (PREVIEW_READY, previewDoc), with
+  // the number of its setter's drawing. A second ready of that drawing from the same window is a reload; one from another window
+  // is the frame put back in the page. A reload is never refused, so it shares the 10 s with a redraw: the first in 10 s is the
+  // preview's one (it drew itself afresh, so nothing is drawn), and another within them is a loop. The loop is stuck "reload":
+  // covered with the reload words, parked on a page that runs nothing (frames.js PARKED, as a screen is), and said once per open
+  // while this page is on show. Show again, or an edit of its markup, draws it once more under the same 10 s (drawing). Nothing
+  // is written.
+  const PREVIEW_RELOAD_TITLE = "This preview keeps reloading";
+  const PREVIEW_RELOAD_LEAD = "It reloads itself over and over, so Claudesign stopped showing it.";
+  const PREVIEW_RELOAD_TIP = "Shows the preview once more. If it reloads again, this card comes back.";
+  let reloadTold = null;
+  function readyOf(frame, source, draw) {
+    if (!previews.has(frame) || frame.parked || draw !== frame.draw) return;
+    if (frame.readyFrom !== source) { frame.readyFrom = source; return; }
+    strays.delete(frame);
+    const at = performance.now(), last = redrawnAt.get(frame);
+    if (last === undefined || at - last >= 10000) { redrawnAt.set(frame, at); return; }
+    frame.stuck = "reload";
+    frame.cover(true);
+    frame.parked = true;
+    frame.srcdoc = PARKED;
+    if (!s || reloadTold === s || !node.getClientRects().length) return;
+    reloadTold = s;
+    notify("A preview keeps reloading itself, so Claudesign stopped showing it.");
+  }
+  const onRefused = (e) => {
+    if (!/^frame-src\b/.test(e.effectiveDirective || e.violatedDirective || "") || !s || !node.getClientRects().length) return;
+    const at = performance.now(), open = s;
+    recent(at);
+    const r = { at, mine: strays.size > 0, elsewhere: othersAt.length > 0 };
+    refusals.push(r);
+    for (const [f, x] of strays) { strays.delete(f); redrawOnce(f, x.redraw, at); }
+    if (r.mine) return tellRefusal();
+    setTimeout(() => { if (s === open && !r.mine && !r.elsewhere) tellRefusal(); }, 1001);
+  };
+  const onLoad = (e) => { // a frame's load reaches the page only on the way down
+    if (e.target?.localName !== "iframe" || previews.has(e.target)) return;
+    const at = performance.now();
+    recent(at);
+    othersAt.push(at);
+    for (const r of refusals) r.elsewhere = true;
+  };
+  new IntersectionObserver((entries) => {
+    const on = entries[entries.length - 1].isIntersecting, how = on ? "addEventListener" : "removeEventListener";
+    document[how]("securitypolicyviolation", onRefused);
+    document[how]("load", onLoad, true);
+  }).observe(node);
   // A component's preview, small and live. Drawn only when it comes into view: a large system has many.
   // Put in one a turn after the page has painted: a frame's document is read and run as it is given, so all of them at
   // once held the design system's first paint (owner, 2026-12-03: "a small delay when open … a tab").
@@ -518,10 +760,19 @@ export function initSystemEditor(deps) {
   });
   function compCard(c, go) {
     const frame = h("iframe", { class: "thumb", sandbox: "allow-scripts", tabindex: "-1", "aria-hidden": "true", referrerpolicy: "no-referrer", title: "" });
-    frame.doc = () => previewDoc(c.preview);
+    previews.add(frame);
+    frame.doc = () => { drawing(frame); return previewDoc(c.preview, false, frame.draw); }; // the load that comes next is Baker's
     frame.addEventListener("load", () => { if (frame.hasAttribute("srcdoc")) frame.parentElement?.classList.add("ready"); });
+    frame.addEventListener("load", () => loaded(frame, () => { frame.srcdoc = frame.doc(); }));
     seen.observe(frame);
-    const card = h("div", { class: "comp-card", role: "button", tabindex: "0", "data-component": c.name, "aria-label": `Open ${c.name}`, onclick: go }, h("span", { class: "thumb-box" }, frame), h("span", { class: "name" }, c.name, c.isNew && h("span", { class: "tag" }, "new")));
+    const box = h("span", { class: "thumb-box" }, frame);
+    // Stuck: too small for the card, the thumb says "Keeps leaving" in its place; a press still opens the component (Addendum 1, A6).
+    frame.cover = (on) => {
+      frame.classList.toggle("stuck", on); // hidden, not removed (styles.css, "Frame block")
+      box.querySelector(":scope > .stuck-short")?.remove();
+      if (on) box.append(h("span", { class: "stuck-short" }, frame.stuck === "reload" ? "Keeps reloading" : "Keeps leaving"));
+    };
+    const card = h("div", { class: "comp-card", role: "button", tabindex: "0", "data-component": c.name, "aria-label": `Open ${c.name}`, onclick: go }, box, h("span", { class: "name" }, c.name, c.isNew && h("span", { class: "tag" }, "new")));
     card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
     return card;
   }
@@ -589,8 +840,9 @@ export function initSystemEditor(deps) {
     const publishButton = p && h("button", { type: "button", class: "add-row", id: "source-publish", "aria-label": partial || (going && w?.resumed) ? "Publish: go on with the same artifact" : d.source ? "Publish to the artifact" : "Publish as a new artifact", onclick: (e) => publish(e) }, "Publish");
     const forceButton = p && (moved || (going && w?.force)) ? h("button", { type: "button", class: "add-row", id: "source-force", "aria-label": "Publish over the artifact's changes", onclick: (e) => publish(e, true) }, "Publish over it") : null;
     if (publishButton) {
-      // Disabled, each with its reason (F7): busy; moved part way (pressing it would only stop the same way); nothing to send.
-      if (going) { publishButton.disabled = true; if (w?.force) publishButton.title = "Wait for the publish to finish"; }
+      // Disabled, each with its reason (F7): the other one is busy; moved part way (pressing it would only stop the same way);
+      // nothing to send. The one held busy is never disabled, so it keeps the focus (F2; busy.js).
+      if (going) { if (w?.force) { publishButton.disabled = true; publishButton.title = "Wait for the publish to finish"; } }
       else if (moved && partial) { publishButton.disabled = true; publishButton.title = "The artifact changed while Claudesign was publishing to it. Publish over it to go on."; }
       else if (d.source && !partial && !p.changed && !p.removed) { publishButton.disabled = true; publishButton.title = "The artifact has what Claudesign has: nothing to publish."; }
     }
@@ -729,13 +981,31 @@ export function initSystemEditor(deps) {
     // in a rect 1 / zoom of its size, so "Send money" hovered showed a band (design-exp-bugs.md 2). Its sizes: styles.css.
     const frame = h("iframe", { class: "comp-preview", sandbox: "allow-scripts", scrolling: "no", title: `Preview of ${current.name}`, referrerpolicy: "no-referrer" });
     frame.style.zoom = String(1 / UI());
-    const show = () => { frame.srcdoc = previewDoc(current.preview, true); };
+    previews.add(frame);
+    const show = () => { drawing(frame); frame.srcdoc = previewDoc(current.preview, true, frame.draw); }; // the load that comes next is Baker's
+    frame.addEventListener("load", () => loaded(frame, show));
+    const previewBox = h("div", { class: "comp-preview-box" }, frame);
+    // Stuck: the still card, as the held card looks, centred over the hidden preview. "Show again" draws it once more under the same
+    // 10 s, busy until it has loaded (F5); the cover goes on that load (loaded). A right-click opens no browser menu (F4).
+    frame.cover = (on) => {
+      frame.classList.toggle("stuck", on); // hidden, not removed (styles.css, "Frame block")
+      const was = previewBox.querySelector(":scope > [data-stuck]"), kind = frame.stuck === "reload" ? "reload" : "leave";
+      if (!on || (was && was.dataset.kind !== kind)) { if (was?.contains(document.activeElement)) document.activeElement.blur(); was?.remove(); if (!on) return; }
+      else if (was) return;
+      const reload = kind === "reload", title = reload ? PREVIEW_RELOAD_TITLE : PREVIEW_STUCK_TITLE;
+      const again = h("button", { type: "button", class: "held-take", title: reload ? PREVIEW_RELOAD_TIP : "Shows the preview once more. If it tries to leave again, this card comes back.", "aria-label": `Show “${current.name}” again`,
+        onclick: (e) => whileBusy(e.currentTarget, () => new Promise((done) => { const t = setTimeout(done, 8000); frame.addEventListener("load", () => { clearTimeout(t); done(); }, { once: true }); show(); })) }, "Show again");
+      previewBox.append(h("div", { class: "held-card", role: "group", "aria-label": title, "data-stuck": current.name, "data-kind": kind, onclick: (e) => e.stopPropagation(), oncontextmenu: (e) => e.preventDefault() },
+        h("div", { class: "held-head" }, icon("info", { size: 16 }), h("h3", {}, title)),
+        h("div", { class: "held-body" }, h("p", {}, reload ? PREVIEW_RELOAD_LEAD : PREVIEW_STUCK_LEAD)),
+        again));
+    };
     show();
     return [h("div", { class: "comp" }, side, h("div", { class: "comp-edit", "data-component": current.name },
       h("div", { class: "comp-head" }, h("h2", {}, current.name),
         editable() && h("button", { type: "button", class: "add-row", id: "remove-component", onclick: () => { list.splice(list.indexOf(current), 1); if (!current.isNew) s.draft.removed.push(current.name); s.component = null; touch(); paintBody(); } }, "Remove component")),
       h("label", { class: "field" }, h("span", {}, "Root class"), input(current.rootClass, (v) => { current.rootClass = v.trim(); }, { "aria-label": "Root class", placeholder: "The class its markup starts from, like ex-btn" })),
-      h("h3", {}, "Preview"), h("div", { class: "comp-preview-box" }, frame),
+      h("h3", {}, "Preview"), previewBox,
       h("h3", {}, "Preview markup"), h("p", { class: "hint" }, "A small page that shows the component. The design system's stylesheet is already loaded in it. Claudesign takes a component's starting markup from here."),
       s.data.previewNotes ? h("label", { class: "notes-toggle" }, Object.assign(h("input", { type: "checkbox", id: "preview-notes", onchange: (e) => { s.showNotes = e.target.checked; show(); } }), { checked: !!s.showNotes }), "Show the preview's notes (captions and headings that say which variant is which)") : null,
       area(current.preview, (v) => { current.preview = v; show(); }, { "aria-label": "Preview markup", rows: "10", class: "code" }),
@@ -764,6 +1034,11 @@ export function initSystemEditor(deps) {
   // Only a number is taken, from the frame on show, and held between a floor and a ceiling. The page tells it in its own
   // pixels, which its zoom makes UI() times larger; the frame, out of the page's zoom, is sized in those.
   addEventListener("message", (e) => {
+    if (e.data && Number.isInteger(e.data.bkPreviewReady) && Object.keys(e.data).length === 1) {
+      const from = [...node.querySelectorAll("iframe")].find((f) => f.contentWindow === e.source);
+      if (from) readyOf(from, e.source, e.data.bkPreviewReady);
+      return;
+    }
     const frame = document.querySelector("#system iframe.comp-preview"), tall = e.data && e.data.bkPreviewHeight;
     if (frame && e.source === frame.contentWindow && Number.isFinite(tall)) frame.style.height = Math.ceil(Math.max(120, Math.min(8000, Math.ceil(tall))) * UI()) + "px"; // whole pixels, as before
     const turn = e.data && e.data.bkPreviewWheel;
@@ -776,7 +1051,10 @@ export function initSystemEditor(deps) {
   // A ⌫ nothing in the preview took never leaves it (WebKit's Back), as Baker's own page stops it (app.js; Shell's audit,
   // 2026-12-13): bubbling, after the component's own handlers; text editing, ⌘⌫ and ⌥⌫ left alone.
   const STOP_BACK = "addEventListener('keydown', (e) => { const t = e.target, text = !!(t && t.closest && t.closest('textarea, [contenteditable]:not([contenteditable=\"false\"])')) || (t && t.localName === 'input' && !t.readOnly && !/^(button|checkbox|radio|range|color|file|submit|reset|image|hidden)$/.test(t.type)); if (e.key === 'Backspace' && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.altKey && !text) e.preventDefault(); });";
-  function previewDoc(markup, tall = false) {
+  // First in a preview's head, before the system's script: its page says it is ready, with its drawing's number, once per load
+  // (readyOf).
+  const PREVIEW_READY = (draw) => `parent.postMessage({ bkPreviewReady: ${Number.isInteger(draw) ? draw : 0} }, "*");`;
+  function previewDoc(markup, tall = false, draw = 0) {
     const here = location.origin, parsed = new DOMParser().parseFromString(markup, "text/html");
     const doc = document.implementation.createHTMLDocument("");
     const policy = doc.createElement("meta");
@@ -787,7 +1065,8 @@ export function initSystemEditor(deps) {
     const from = s.data.sheets, stamp = encodeURIComponent(s.data.stamps["project/tokens.json"] || "");
     // The stylesheet as drafted, while it can be changed; as the system serves it, when it can only be looked at.
     const sheet = editable() || !from ? Object.assign(doc.createElement("style"), { textContent: s.draft.bundleCss }) : link(`${from}/components/bundle.css`);
-    doc.head.append(policy, base, ...(from ? [link(`${from}/tokens.css?at=${stamp}`)] : []), ...(editable() ? [Object.assign(doc.createElement("style"), { textContent: draftTokensCss() })] : []), sheet);
+    const ready = Object.assign(doc.createElement("script"), { textContent: PREVIEW_READY(draw) });
+    doc.head.append(policy, base, ready, ...(from ? [link(`${from}/tokens.css?at=${stamp}`)] : []), ...(editable() ? [Object.assign(doc.createElement("style"), { textContent: draftTokensCss() })] : []), sheet);
     // The system’s own script, where it has one, before the page’s: a component that draws itself is drawn, as on a screen.
     if (from && s.data.script) doc.head.append(Object.assign(doc.createElement("script"), { src: `${from}/components/bundle.js` }));
     doc.documentElement.setAttribute("data-theme", shown());
@@ -817,6 +1096,11 @@ export function initSystemEditor(deps) {
     bar.replaceChildren(
       h("div", { class: "sys-top" },
         h("div", { class: "sys-name" }, h("span", { class: "mark", "aria-hidden": "true" }, icon("component", { size: 16 })), h("h1", {}, s.data.name), s.data.release && h("span", { class: "rel" }, `Release ${s.data.release}`)),
+        // Files from the internet (a web font's @import, a remote url(…)) are left out of every screen (C3 §4.1): said once, here,
+        // on every tab and in a view link, from the server's yes/no alone; its notes name files and CSS, which are not for the
+        // designer (W1). No action: a system's fonts are its owners' (D5).
+        s.data.remote === true && h("span", { class: "sys-state note", id: "sys-remote", role: "note", title: REMOTE_NOTE },
+          icon("info", { size: 14 }), h("span", { class: "note-words" }, "Some files aren’t loaded"), h("span", { class: "sr" }, REMOTE_NOTE)),
         h("span", { class: "spacer" }),
         s.data.viewing ? null // a view link: the top bar says so
         : !editable() ? h("span", { class: "sys-actions" }, h("span", { class: "sys-state locked", id: "sys-state", title: s.data.why }, `Read-only: ${s.data.why}`), s.data.canCopy && deps.admin?.() !== false && h("button", { type: "button", id: "sys-copy", title: "A copy of this design system that can be changed in Claudesign", onclick: (e) => whileBusy(e.currentTarget, copy, "Copying…") }, icon("copy", { size: 14 }), "Make an editable copy"))
@@ -843,5 +1127,8 @@ export function initSystemEditor(deps) {
     paintBar(); paintChat(); paintBody();
   }
 
-  return { node, side, open, save, confirmClose: async () => (s?.dirty ? !!(await askSave({ closing: true })) : true), busy: () => !!ask.busy, dirty: () => !!s?.dirty, name: () => s?.data.name || "", focusPrompt: () => side.querySelector("#sys-prompt")?.focus() };
+  return { node, side, open, save, confirmClose: async () => (s?.dirty ? !!(await askSave({ closing: true })) : true), busy: () => !!ask.busy, dirty: () => !!s?.dirty, modelMoved: paintReady,
+    // The server started again under the page: a chat save that failed meanwhile is sent again (Shell, 2026-12-17; F16).
+    keepChatAgain: () => { if (ask.thread.length) keepChat(); },
+    name: () => s?.data.name || "", focusPrompt: () => side.querySelector("#sys-prompt")?.focus() };
 }

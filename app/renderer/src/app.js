@@ -2,7 +2,7 @@
 // Edits live in memory (with undo); nothing is written to disk yet.
 
 import { Canvas, HEADING_H } from "./canvas.js";
-import { DEVICE, useProfile, parseScreen, serialize, createFrame, destroyFrame, play, linkBoxes, linkOf, linkMap, frameCurrent, renderFrame, snapshot, restoreElement, hitTest, rectOf, rectsOf, stylesOf, inspectOf, fontsOf, tokensOf, preview, measure, editText, caretText, stopText, finishText, typeText, giveKeyboard, onStrayKeys, watchLayout, layoutRunsWith, layoutSettled } from "./frames.js";
+import { DEVICE, useProfile, parseScreen, serialize, createFrame, destroyFrame, play, linkBoxes, linkOf, linkMap, frameCurrent, renderFrame, snapshot, restoreElement, hitTest, rectOf, rectsOf, stylesOf, inspectOf, inheritedOf, shownOf, fontsOf, tokensOf, preview, measure, editText, caretText, stopText, finishText, typeText, giveKeyboard, onStrayKeys, watchLayout, layoutRunsWith, layoutSettled, drawnOf, onFrameDrawn, onFrameBlocked } from "./frames.js";
 import { screenNames, readable } from "./names.mjs";
 import { canvasShown, canvasKey } from "./canvas.js"; // where the canvas takes keys: Space's test, shared by ⌫ and the tools
 import { buildLayers, findLayer, textParts, likeSibling, ownedMedia, useLayerRule, textOf, partOfText, allWords } from "./layers.js";
@@ -10,22 +10,27 @@ import { Engine } from "./props/engine.mjs";
 import { initNewFlow } from "./newflow.js";
 import { initDashboard } from "./dashboard.js";
 import { initSystemEditor } from "./system-editor.js";
+import { webPages as makeWebPages, BUTTON as ADD, droppedOf as droppedWeb } from "./web-pages.js"; // “Add a web page…”: the “+” menu, the field, the page chips and their preview (spec-add-a-page.md)
 import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
 import { icon, ICONS } from "./icons.js";
 import { viewRect, zoomOf } from "./view-rect.js";
-import { INSTANCE, OF, OVERRIDES, COMPONENT_NAME, overridesOf, fillInstance, detach, instancesIn, keyedMarkup, onlyText } from "./instances.js";
+import { INSTANCE, OF, OVERRIDES, COMPONENT_NAME, overridesOf, fillInstance, detach, instancesIn, keyedMarkup, onlyText, partByKey, ownerOf, isPlaceholder, formOf, isPlace, rootKeyOf, rootOf as oneTopOf } from "./instances.js";
 import { classesOf, partsOf, fitOf } from "./fit.js";
 import { checkLine } from "./check-words.mjs";
 import { markdown } from "./reading.js";
 import { initSelects } from "./select.js";
+import { byHolder, inOrder, sigOf as partsSig, holderOf, parentAddress, topAddress } from "./drawn.js";
 import { initScrollbars } from "./scrollbars.js";
 import { colorPicker, parseColor, cssColor } from "./color-picker.js";
 import { tokenPicker } from "./token-picker.js";
 import { fitName } from "./token-name.js";
 import { whileBusy, together as busyTogether, SHOW_AFTER } from "./busy.js";
-import { readRates, estimate, paintCost, fitCost } from "./estimate.js";
-import { onModelState, OFF, NOT_SET_UP, chosen, modelState } from "./model-state.js";
-import { wordsFor, sayFor } from "./model-words.mjs";
+import { onModelState, OFF, NOT_SET_UP, chosen, modelState, forgetToken, checkNow } from "./model-state.js";
+import { wordsFor, sayFor, REFUSED_SAID } from "./model-words.mjs";
+import { valueRuns, quietCode } from "./strip-code.mjs"; // the D12 rule for the hand-edit log, shared with the server (Model's, from its commit)
+import { gateScreen, gateText, holdsCode, textRuns, reasonLine, WHY_ONE, WHY_MANY, KEEP_ONE, KEEP_MANY, WAY_OUT, HELD_TITLE, HELD_LEAD, HELD_BUTTON, HELD_TIP, HELD_CANT, HELD_FOCUS, HELD_SHARED, HELD_FIRST, HELD_DELETE, heldReasons, tookOut, notPutBack, notRenamed } from "./save-gate.mjs"; // #39, the save gate
+import { PARENT_PROPS, WORDS as MOVE_WORDS, layoutOf, arrowDir, towardsStart, slotAt, ownSlot, sameRun, freePlan, freeMove, whyNot, sideH, sideV } from "./move.js";
+import { roundCheck, takeCodeOut } from "./round-check.mjs"; // #39, the open side: a screen that fails it is held (shell-39-spec.md §1)
 
 const $ = (id) => document.getElementById(id);
 /** Element builder. Children are nodes or strings; strings always become text nodes. */
@@ -62,7 +67,9 @@ function applyAccess() {
   if (state.access === "viewer") setMode("comments"); else if (was && state.ui === "comments") setMode("chat");
 }
 const state = { ds: { name: "", release: null, components: [], critics: [], themes: null }, engine: null, profiles: [], projects: [], flow: null, mode: "light", ui: "chat", view: "dashboard", screens: [], pending: [], sel: null, history: [], done: 0 };
-const canvas = new Canvas({ stage: $("stage"), world: $("world"), overlay: $("overlay"), onPick, onHover, onMarquee, onDouble, onTextPress, onView: (v) => { renderStatus(v); placePops(); placeRename(); }, onLabelAction: (item, action) => (action === "focus" || action === "play" ? openFocus(item) : downloadPicture(item)), onMenu: frameMenu });
+const canvas = new Canvas({ stage: $("stage"), world: $("world"), overlay: $("overlay"), onPick, onHover, onMarquee, onDouble, onTextPress, onView: (v) => { renderStatus(v); placePops(); placeRename(); placeHeldCards(); }, onLabelAction: (item, action) => (action === "focus" || action === "play" ? openFocus(item) : downloadPicture(item)), onMenu: canvasMenu });
+// A frame name's download icon is off while a screen of the file is held, why in its tooltip (#39 §6, F7), as Share's Pictures.
+canvas.iconOff = (item, action) => (action === "download" ? heldPictureWhy(item.frame.screen.file) : "");
 // The panels that float over the canvas, where they are now: the chat, the tools, the sidebar and the box above it, the
 // zoom bar. Fitting, zooming from the middle and bringing a name into view use what they leave uncovered (canvas.visible).
 canvas.cover = () => {
@@ -93,10 +100,11 @@ const modelMore = document.getElementById("model-more"); // with it: which Claud
 const modelPicker = () => { queueMicrotask(() => { modelEl.after(modelMore); showModelMore(); }); return modelEl; };
 const VARIANT = { sonnet: "Sonnet", opus: "Opus", haiku: "Haiku", "claude-sonnet-5-5": "Sonnet 5.5", "claude-opus-5-5": "Opus 5.5", "claude-haiku-5-5": "Haiku 5.5", "claude-fable-5-2": "Fable 5.2" }, EFFORT = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
 // Which Claude model and what effort are remembered for each kind of thing a request is about: one layer, one screen,
-// the whole file, a design system. A small change needs a small model: a layer starts on the cheapest at low effort,
-// the rest on the model as set up. What the designer chooses for a kind is kept for that kind.
+// the whole file, a design system. Every kind starts on the model as set up, at its default effort; a layer too (Q2, owner,
+// 2026-12-16, "all except test": until then it started on the cheapest at low effort). What the designer chooses for a kind
+// is kept for that kind.
 const KIND_NAME = { layer: "a layer", screen: "a screen", file: "the whole file", system: "a design system" };
-const KIND_START = { layer: { variant: "haiku", effort: "low" }, screen: { variant: "", effort: "" }, file: { variant: "", effort: "" }, system: { variant: "", effort: "" } };
+const KIND_START = { layer: { variant: "", effort: "" }, screen: { variant: "", effort: "" }, file: { variant: "", effort: "" }, system: { variant: "", effort: "" } };
 const chosenFor = (kind) => { const kept = store.get("baker.models", {}); return { ...KIND_START[kind], ...(kept && typeof kept === "object" && kept[kind] && typeof kept[kind] === "object" ? kept[kind] : {}) }; };
 const kindNow = () => (state.view === "system" ? "system" : state.view !== "editor" ? "file" : { layer: "layer", all: "file" }[promptScope()?.kind] || "screen");
 /** The kind a request to the server is about, from what it asks for. */
@@ -140,7 +148,11 @@ const FIT_PAD = [26, 10], FIT_GLYPH = [42, 26], FIT_GAP = [4, 2]; // as styles.c
 let pickerRow = null, pickerRoom = null, pickerRuler = null, glyphDrawn = "", fitted = null; // fitted: the words and each field's step, as last drawn
 const pickerFit = new ResizeObserver(() => fitPicker(true)); // before paint: a drag of the chat's edge never shows a frame with the effort under Send
 document.fonts?.ready.then(() => fitPicker(true));
+/** A reason's line given less than 48 px is hidden in its place rather than shown as a letter and "…" (ux review of C3):
+ *  still read with Send through aria-describedby, its whole in Send's tooltip. */
+const thinLine = (el) => { if (el) el.classList.toggle("thin", el.clientWidth < 48); };
 function fitPicker(resized = false) {
+  queueMicrotask(() => thinLine(modelEl.closest(".under")?.querySelector("#sys-ready"))); // once the picker is fitted, whatever way it leaves
   const row = modelEl.closest(".under"), chat = !!row?.matches("#prompt .under, .sys-prompt .under"), more = !modelMore.hidden, fields = [modelEl, variantEl, effortEl];
   if (row !== pickerRow) { if (pickerRow) pickerFit.unobserve(pickerRow); pickerRow = row; pickerRoom = null; if (row) pickerFit.observe(row); }
   for (const s of fields) for (const o of s.options) o.removeAttribute("label");
@@ -226,36 +238,12 @@ function cutWords(name, room, w) {
   for (let i = ch.length - 1; i > 1; i--) { const t = bare(ch.slice(0, i).join("")); if (t && w(`${t}…`) <= room) return `${t}…`; }
   return `${ch[0] || ""}…`;
 }
-const keepChoice = () => { const kept = store.get("baker.models", {}), all = kept && typeof kept === "object" ? kept : {}; store.set("baker.models", { ...all, [kindNow()]: { variant: variantEl.value, effort: effortEl.value } }); drawEstimates(); };
+const keepChoice = () => { const kept = store.get("baker.models", {}), all = kept && typeof kept === "object" ? kept : {}; store.set("baker.models", { ...all, [kindNow()]: { variant: variantEl.value, effort: effortEl.value } }); renderPrompt(); };
 variantEl.addEventListener("change", keepChoice);
 effortEl.addEventListener("change", keepChoice);
-// ── Cost before sending (owner, 2026-12-07; spec-cost-estimate.md) ──
-// The server's measured rates (GET /api/estimate/rates), read at start with the models, again when the list of models changes
-// and after every request that called a model; the page multiplies them by what is selected as it draws. Nothing is asked per
-// keystroke or per selection, and reading them calls no model.
-let rates = null; // null: not read yet (the line waits, empty); false: they could not be read
-let ratesReading = null, ratesAgain = false;
-function readRatesNow() {
-  if (VIEW || DS_VIEW) return;
-  if (ratesReading) { ratesAgain = true; return; }
-  ratesReading = fetch("/api/estimate/rates", { cache: "no-store" }).then((r) => (r.ok ? r.json() : false)).then(readRates, () => false)
-    .then((table) => { rates = table; ratesReading = null; if (ratesAgain) { ratesAgain = false; readRatesNow(); } drawEstimates(); });
-}
-/** What a request about this would cost, as the line says it: with the model, Claude model and effort it would be sent with.
- *  A review goes with the kind post() sends /api/critique with (a screen), whatever is selected: a layer's model is not it.
- *  A fix round ("fix-round") goes with two, whatever is selected and whatever kind is given: a layer's fixes with the layer's
- *  choice, a screen's fixes and the review after them with the screen's. estimate() takes both as choices (Model, MS-1b). */
-const costOf = (ask, kind) => { const pick = (k) => { const [, variant = "", effort = ""] = modelChoice(k).split("|"); return { variant, effort }; }; return estimate({ table: rates, provider: (state.models || []).find((m) => m.id === state.model), ...pick(ask?.what === "review" ? kindOf("/api/critique", {}) : kind), ask, efforts: EFFORT, ...(ask?.what === "fix-round" ? { choices: { layer: pick("layer"), screen: pick("screen") } } : {}) }); };
-/** A line for the new-file page and the brief dialog: it draws what ask() says now, and again whenever drawEstimates runs. */
-const costLine = (ask, { kind = "file", anchor = "right" } = {}) => { const el = h("span", {}); el.redraw = () => paintCost(h, el, costOf(ask(), kind), { anchor }); el.redraw(); return el; };
-/** Every estimate on the page, drawn again: the rates came, or the model, Claude model or effort changed. */
-function drawEstimates() {
-  renderPrompt();
-  for (const el of document.querySelectorAll(".cost-est")) el.redraw?.();
-}
 /** The icon for a screen size: by how wide it is, whatever a design system calls it. */
 const deviceIcon = (d) => (d.width < 600 ? "phone" : d.width < 1100 ? "tablet" : "desktop");
-window.baker = { canvas, state, refresh, replace, undo, select, redrawDashboard: () => dashboard?.render(), refreshFiles: () => refreshProjects().then(() => dashboard?.render()), // the last for the checks: the list read again after the server was changed behind the page
+window.baker = { canvas, state, refresh, replace, undo, select, readDrawn, redrawDashboard: () => dashboard?.render(), refreshFiles: () => refreshProjects().then(() => dashboard?.render()), // the last for the checks: the list read again after the server was changed behind the page
   // A component of the design system put after the selected layer. It has no control in the sidebar any more (the owner
   // took "Insert" out, 2026-12-02): a prompt does this now. Kept as a function for the checks.
   insert: (name) => { const sel = state.sel, c = state.ds.components.find((c) => c.name === name && c.rootClass); if (!sel?.el || !c || sel.el.parentElement === sel.item.frame.screen.doc.body) return false; insertAfter(sel.item.frame.screen, sel.el, c); return true; },
@@ -265,7 +253,147 @@ initSelects({ h, icon }); // every dropdown of Baker's own interface opens Baker
 
 const slugOf = (file) => file.split("--")[0];
 const stateOf = (file) => file.replace(/\.html$/, "").split("--")[1] || "default";
-const layersOf = (screen) => (screen.layers ||= buildLayers(screen.doc, state.ds.components));
+const layersOf = (screen) => (screen.layers ||= withDrawn(screen, buildLayers(screen.doc, state.ds.components))); // with the parts the system's script drew (C15)
+
+// ── Parts a design system's script draws (C15, owner 2026-12-16, "3, both" and "yes to all three"; canvas-script-layers-ux.md) ──
+// A system's own script may draw parts into the live screen that its markup does not hold (a selection control may draw its
+// checkbox). The probe lists them (frames.js, "drawn"; drawn.js); each that passes the layer rule is a read-only layer under the
+// layer that holds it, in the live document's order: listed, reached by a press, ⌘, a double-click and the keys as any layer
+// (C1-C4, C10), read in Design and Inspect with every field off, and never edited, moved, deleted or written into a save, an
+// export or a sync (D3, V8). Found by structure, never by a system's class names (D1). Each is a stand-in element in a document
+// of its own (never a screen's), under copies of its holder and the holder's ancestors (tag, class, whether it has words), so
+// the layer rule, the names and the text rule are buildLayers' own, unchanged. A stand-in is kept across reads while its
+// address and what it is stay the same, so a selection on it survives a frame drawn again (C7). Its address is its id here.
+// A model is given none of them (M6): every walk that gives the markup to a model passes over `drawn` layers.
+const DRAWN = "Drawn by the design system. It can’t be changed here.";
+const mirrors = new WeakSet(); // the stand-ins' documents: never a screen's
+const drawnOfEl = new WeakMap(); // stand-in → { address, key, d }
+const isDrawn = (el) => !!el && drawnOfEl.has(el);
+/** An element in no screen: a stand-in, or a copy above one. Nothing is ever written into it (edit, replace). */
+const outsideScreen = (el) => !!el && mirrors.has(el.ownerDocument);
+const SVG_NS = "http://www.w3.org/2000/svg";
+/** The layer tree with the drawn parts under their holders, from the parts last read (screen.drawn). Every part kept gets its
+ *  address as its id (screen.ids, screen.byId; screen.drawnIds, which frames.js puts back when a frame is drawn again). */
+function withDrawn(screen, base) {
+  const parts = screen.drawn?.parts, was = screen.drawnIds || new Map(), now = new Map();
+  screen.drawnIds = now;
+  if (!parts?.length) return base;
+  for (const [hid, list] of byHolder(parts)) {
+    const holder = screen.byId.get(hid);
+    if (!holder || !screen.doc.contains(holder) || holder.closest(`[${INSTANCE}]`)) continue; // §8: none inside an instance
+    const hl = findLayer(base, holder);
+    if (!hl || hl.instance) continue;
+    const kids = drawnUnder(screen, holder, list, was, now);
+    if (!kids.length) continue;
+    // In the live document's order among the holder's markup layers: each by the place of the holder's child it is in.
+    const at = (l) => { let n = l.el; while (n && n.parentElement !== holder) n = n.parentElement; return n ? [...holder.children].indexOf(n) : 0; };
+    const before = new Map(list.map((p) => [p.a, p.m]));
+    hl.children = inOrder(hl.children.map((l) => ({ l, at: at(l) })), kids.map((l) => ({ l, m: before.get(topAddress(drawnOfEl.get(l.el).address)) ?? 0 }))).map((x) => x.l);
+  }
+  return base;
+}
+/** One holder's drawn layers, outermost first, from its parts (drawn.js, cleanDrawn). A part that is not drawn (no box, or not
+ *  seen) is no layer; its drawn parts go where it would have been. */
+function drawnUnder(screen, holder, list, was, now) {
+  const doc = document.implementation.createHTMLDocument("");
+  mirrors.add(doc);
+  const make = (svg, tag) => (svg ? doc.createElementNS(SVG_NS, tag) : doc.createElement(tag));
+  const words = (n) => [...n.childNodes].some((c) => c.nodeType === 3 && c.data.trim());
+  let at = doc.body;
+  const chain = [];
+  for (let n = holder; n && n !== screen.doc.body; n = n.parentElement) chain.unshift(n);
+  for (const n of chain) {
+    const c = make(n.namespaceURI === SVG_NS, n.localName);
+    if (n.hasAttribute("class")) c.setAttribute("class", n.getAttribute("class"));
+    if (state.ds.standIn && n.hasAttribute(state.ds.standIn)) c.setAttribute(state.ds.standIn, n.getAttribute(state.ds.standIn));
+    if (words(n)) c.append("x"); // a text keeps what is inside it as its words, as in the markup
+    at = at.appendChild(c);
+  }
+  const node = new Map([[holderOf(list[0].a), at]]);
+  for (const p of list) {
+    const parent = node.get(parentAddress(p.a));
+    if (!parent) continue;
+    const key = [p.t, p.svg, p.c, p.r, p.l, p.ty, p.alt].join("|"), same = was.get(p.a);
+    const el = same && drawnOfEl.get(same).key === key ? same : make(p.svg, p.t);
+    el.replaceChildren();
+    for (const [name, v] of [["class", p.c], ["role", p.r], ["aria-label", p.l], ["type", p.ty], ["alt", p.alt]]) if (v) el.setAttribute(name, v); else el.removeAttribute(name);
+    if (p.w) el.append(p.w);
+    for (const k of p.k) el.append(make(true, k));
+    parent.append(el);
+    node.set(p.a, el);
+    drawnOfEl.set(el, { address: p.a, key, d: p.d });
+  }
+  const pick = (layers) => layers.flatMap((l) => {
+    if (!drawnOfEl.has(l.el)) return pick(l.children);
+    const kids = pick(l.children);
+    return drawnOfEl.get(l.el).d ? [{ ...l, children: kids, drawn: true }] : kids;
+  });
+  const out = pick(buildLayers(doc, state.ds.components));
+  const keep = (layers) => { for (const l of layers) { const a = drawnOfEl.get(l.el).address; now.set(a, l.el); screen.ids.set(l.el, a); screen.byId.set(a, l.el); keep(l.children); } };
+  keep(out);
+  return out;
+}
+// Read each time a frame of the canvas has its document in. Rows the read adds or takes away never move under the pointer
+// (L1; §10, decision 2): while it is over the layers list they wait, and come when it leaves.
+const heldDrawn = new Map(); // screen → parts read while the pointer was over the list
+const overLayers = () => !!$("edit-pane")?.lastElementChild?.matches(":hover");
+function applyDrawn(screen, parts) {
+  const sig = partsSig(parts);
+  if (screen.drawn?.sig === sig) return void heldDrawn.delete(screen);
+  const mine = state.sel?.item.frame.screen === screen;
+  if (mine && overLayers()) return void heldDrawn.set(screen, parts);
+  heldDrawn.delete(screen);
+  screen.drawn = { sig, parts };
+  screen.layers = null;
+  layersOf(screen); // the new parts' addresses known now, so the next hover's chain finds them
+  if (!mine) return;
+  if (isDrawn(state.sel.el) && !findLayer(layersOf(screen), state.sel.el)) return void select(state.sel.item, layerEl(screen, state.sel.el)); // its part is gone: its holder
+  renderLeft();
+}
+const letDrawnIn = () => { if (heldDrawn.size && !overLayers()) for (const [screen, parts] of [...heldDrawn]) applyDrawn(screen, parts); };
+addEventListener("pointerover", letDrawnIn, true);
+document.documentElement.addEventListener("pointerleave", letDrawnIn);
+function readDrawn(frame) {
+  if (looking() || !canvas.items.some((it) => it.frame === frame)) return Promise.resolve(); // a shared link or a viewer selects no layer (C9): nothing to read
+  return drawnOf(frame).then((parts) => { if (parts && canvas.items.some((it) => it.frame === frame)) applyDrawn(frame.screen, parts); });
+}
+onFrameDrawn(readDrawn);
+/** The drawn part among what is selected, or null. */
+const drawnSelected = () => (state.multi?.length > 1 ? state.multi.find((m) => isDrawn(m.el))?.el : isDrawn(state.sel?.el) ? state.sel.el : null) || null;
+/** A change refused on a drawn part (C15 §6, F7): one notice, nothing written, no step. Several changed together (a + over
+ *  Mixed): passed over and counted, said once (together). Among several selected, the part is named. */
+function refuseDrawn(el, named = false) {
+  if (batch) { batch.drawn = (batch.drawn || 0) + 1; return; }
+  const sel = state.sel, name = named && state.multi?.length > 1 && isDrawn(el) && sel ? findLayer(layersOf(sel.item.frame.screen), el)?.name : "";
+  notify(name ? `“${name}” is drawn by the design system. It can’t be changed here.` : DRAWN);
+}
+const toldText = new WeakSet();
+/** A double-click on a drawn part already selected: nothing; one with words says why, once (C15 §3, F6). */
+function drawnText(el) {
+  if (!el.textContent.trim() || toldText.has(el)) return;
+  toldText.add(el);
+  notify("The design system draws this text. It can’t be edited here.");
+}
+/** A panel's sections for a drawn part, read only (C15 §5; F7, §10 decision 3): every field off with the one reason; what only
+ *  changes (+ and −, Detach, Choose token, a mode's chevron, an add row) is not drawn. */
+function lockDrawn(nodes, why = DRAWN) { // why: the reason each field says; a part of an instance's (Q1) says its own
+  for (const n of nodes) {
+    if (!(n instanceof Element)) continue;
+    for (const x of n.querySelectorAll(".fig > header button, button.slot, span.size.over, span.size > svg, .pair.one, [data-many]")) x.remove();
+    // Auto layout's controls (alignment, gap, padding, clip) are not drawn: none applies to a part that can't be changed. Its
+    // size stays, under the plain title. A part that is no flex or grid has its padding and clip in a plain Layout section: the
+    // same controls, not drawn either.
+    if (n.dataset?.part === "Auto layout" || n.dataset?.part === "Layout") {
+      const first = [...n.children].find((c) => c.matches('[data-field="Alignment"], [data-field="Gap"], [data-field^="Padding"], [data-field="Clip content"]') || c.querySelector('[data-field="Alignment"], [data-field="Gap"], [data-field^="Padding"], [data-field="Clip content"]'));
+      if (first) { let k = first.previousElementSibling?.matches(".lbl, .g.labels") ? first.previousElementSibling : first; while (k) { const next = k.nextElementSibling; k.remove(); k = next; } }
+      n.dataset.part = "Layout"; n.querySelector(":scope > header h2")?.replaceChildren("Layout");
+    }
+    for (const f of n.querySelectorAll(".fld")) { f.classList.add("off"); f.title = why; }
+    for (const g of n.querySelectorAll(".seg, .cons, .row, .g")) if (g.querySelector("input, select, button, textarea")) g.title = why;
+    for (const c of n.querySelectorAll("input, select, button, textarea")) { c.disabled = true; c.title = why; }
+  }
+  return nodes;
+}
 
 // ── Names a designer reads (owner, 2026-12-06; design-exp-names-spec.md) ──
 // A screen and its state read "Transfer details · Default" everywhere on the page, by the one rule the server uses too
@@ -277,7 +405,7 @@ function screenNameMap() {
   const shown = state.screens.filter((s) => !frameOf(s.file)), rows = builds.get(state.flow)?.rows || [], plan = [...(state.plan || [])];
   for (const r of rows) if (!plan.some((p) => p.file === r.file)) plan.push({ file: r.file, ...(r.name ? { name: r.name } : {}) });
   for (const file of state.pending || []) if (!plan.some((p) => p.file === file)) plan.push({ file });
-  const list = shown.map((s) => ({ file: s.file, title: titleOfDoc(s.doc) })), fileTitle = VIEW ? state.sharedTitle || "" : state.flow ? flowTitle(state.flow) : "";
+  const list = [...shown.map((s) => ({ file: s.file, title: titleOfDoc(s.doc) })), ...[...(state.held || [])].filter(([file]) => !frameOf(file)).map(([file, x]) => ({ file, title: x.title }))], fileTitle = VIEW ? state.sharedTitle || "" : state.flow ? flowTitle(state.flow) : "";
   const key = JSON.stringify([state.flow, fileTitle, list, plan.map((p) => [p.file, p.name || ""])]);
   if (key !== namesKept.key) namesKept = { key, map: screenNames(list, { plan, fileTitle }) };
   return namesKept.map;
@@ -297,7 +425,9 @@ function nameOf(file) {
 let shownKept = { key: "", re: null, of: new Map() };
 function shownText(text) {
   if (!text || !state.flow) return text;
-  const files = [...new Set([...state.screens.map((s) => s.file), ...(state.pending || []), ...(builds.get(state.flow)?.rows || []).map((r) => r.file)])].map((f) => f.replace(/\.html$/, ""));
+  // With them, the files a request's steps name before the file has them ("Add 05-new--default" while it is added): named from the
+  // file as any other is, never shown as a file name (W1).
+  const files = [...new Set([...state.screens.map((s) => s.file), ...(state.pending || []), ...(builds.get(state.flow)?.rows || []).map((r) => r.file), ...chat().flatMap((m) => (m.steps || []).map((x) => x.file).filter(Boolean))])].map((f) => f.replace(/\.html$/, ""));
   const key = files.join("|");
   if (key !== shownKept.key) {
     const of = new Map();
@@ -311,7 +441,7 @@ function shownText(text) {
 // ── Loading ─────────────────────────────────────────────────────────────────
 async function getJson(url) {
   const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url}: ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`${url}: ${res.status}`), { status: res.status }); // the status is read by failedWhy, for the log only
   return res.json();
 }
 
@@ -352,7 +482,8 @@ async function refreshModels() {
   modelEl.value = state.model;
   modelEl.hidden = false;
   showModelMore();
-  readRatesNow(); // with the models: a model added, removed or given its key has its own way of being estimated
+  modelReadyMoved(); // the reason may be the list itself (no model: C3 item 5)
+  paintFixBars(); // and Fix all's, for the model chosen now (C2 step 6, §3.1; F7)
 }
 
 /** An option of the picker as its model's state says (MS-3 §6). Its text is the name alone in every state, so the field never
@@ -399,15 +530,16 @@ async function start() {
   refreshModels().catch((e) => logToBaker("models not read", e.message)); // not awaited: opening and editing never wait on the models (M2)
   onModelState(modelsMoved);
   onModelState(() => paintFixBars()); // the chosen model's readiness, or a request running on another page: Fix all says so (C2 step 6, §3.1)
+  onModelState(() => modelReadyMoved()); // Send, Review, Fix and the design system's chat: off with Model's words, on again in place (C3 §5)
   modelEl.addEventListener("change", (e) => {
-    if (e.target.value !== "+") { state.model = e.target.value; showModelMore(); drawEstimates(); return; }
+    if (e.target.value !== "+") { state.model = e.target.value; showModelMore(); renderPrompt(); paintFixBars(); return; } // Fix all says the chosen model's reason (C2 step 6, §3.1)
     e.target.value = state.model; // "Add a model…" is a way to Settings ▸ Models, not a model
     dashboard.openAction("open-models"); // over the editor as it is: no switch to the dashboard (K8, C6)
   });
   const wanted = new URLSearchParams(location.search);
   if (["light", "dark", "both"].includes(wanted.get("theme"))) state.mode = wanted.get("theme");
   newFlow = initNewFlow($("newflow"), {
-    h, post, refusal, vet, starterOf, loadProfile, notify, costLine, log: logToBaker,
+    h, post, refusal, vet, starterOf, failedWhy, loadProfile, notify, log: logToBaker,
     away: (ref) => state.flow !== ref, // another file opened while a build of this one works (§4.5, 6b)
     device: () => (state.view === "editor" ? state.device?.id : null),
     backToNew: (text, error) => { showDashboard(); dashboard.startAt(undefined, { text, error }); },
@@ -429,25 +561,34 @@ async function start() {
       const was = builds.get(ref), list = chats.get(ref) || chats.set(ref, []).get(ref);
       const msg = was?.msg || { at: new Date().toISOString(), role: "model", text: "", pending: true, since: Date.now() };
       if (!was?.msg) list.push(msg);
+      if (p.warning) takeProgress(msg, { warning: p.warning }); // M-1 (F6): a build call's warning, under the build's answer
       builds.set(ref, { ...p, msg: p.done ? null : msg }); // settled, the entry keeps its rows for the canvas, not its message: the next build makes its own (§7)
+      // A request like any other while it runs, its stopping included (F15): Enter and Send start no second one (sendPrompt).
+      const busyWas = ask.busy;
+      if (!p.done) holdComposer(msg); // the build holds the composer from its first report to its end
+      try {
       // The designer's names in what the chat says; the notes keep the file (the model reads them; noteOf names them when drawn).
       const off = state.flow === ref ? null : screenNames([], { plan: p.rows });
       const named = (f) => f.replace(/\.html$/, ""), shown = (f) => (off ? off.get(f)?.label : nameOf(f).label) || named(f), built = p.rows.filter((x) => x.status === "built"), now = p.rows.find((x) => x.status === "building"), not = p.rows.filter((x) => x.status === "failed" || x.status === "skipped");
-      msg.steps = p.rows.map((x) => ({ label: `Build ${shown(x.file)}`, status: x.status === "built" ? "done" : x.status === "building" ? "active" : x.status === "failed" ? "failed" : "waiting",
+      msg.steps = p.rows.map((x) => ({ kind: "add", label: `Build ${shown(x.file)}`, status: x.status === "built" ? "done" : x.status === "building" ? "active" : x.status === "failed" ? "failed" : "waiting",
         ...(x.status === "failed" && rowReason(x) ? { reason: rowReason(x) } : x.status === "skipped" ? { reason: x.note || "it was stopped before this" } : {}) })); // a step not built says why (§4.5: G for a screen left out for its code)
       if (!p.done) Object.assign(msg, { text: now ? `Building ${built.length + 1} of ${p.rows.length}: ${shown(now.file)}${p.stopping ? ". Stopping after this one" : ""}` : `Building ${p.name}…`, stop: p.stopping ? null : p.stop });
-      else Object.assign(msg, { pending: false, stop: null, error: !built.length, text: `${built.length ? `Built ${built.length} of ${p.rows.length} ${p.rows.length === 1 ? "state" : "states"} of ${p.name}.` : `Nothing of ${p.name} was built.`}${not.length ? " The rest keep their place on the canvas: ask again for them, or build them by prompt." : ""}`,
+      else Object.assign(msg, { pending: false, stop: null, worked: Date.now() - msg.since, error: !built.length, text: `${built.length ? `Built ${built.length} of ${p.rows.length} ${p.rows.length === 1 ? "state" : "states"} of ${p.name}.` : `Nothing of ${p.name} was built.`}${not.length ? " The rest keep their place on the canvas: ask again for them, or build them by prompt." : ""}`,
         notes: [...not.map((x) => `${named(x.file)}: ${notBuilt(x)}`), ...built.filter((x) => x.note).map((x) => `${named(x.file)}: ${x.note}`)], meta: `$${(p.spent || 0).toFixed(2)}`, cost: p.spent || 0,
         ...(built.length && { kind: "build", built: built.map((x) => x.file), ...(takenFiles(built).length && { taken: takenFiles(built) }) }) }); // a build answer: its screens are checked in it (C2 step 6, §1); taken: those built with code taken out (§4.5)
+      } finally {
+        if (p.done) freeComposer(msg); // after its message settled, and whatever threw before (F15)
+      }
+      if ((busyWas !== ask.busy || p.stopping) && state.view === "editor") renderPrompt();
       if (state.view === "editor" && state.flow === ref) { renderChat(); showGhosts(); }
       else if (p.done) queueChatSave(ref);
     },
-    onBuilt: async (flow) => { await refreshProjects(); if (state.view === "editor" && state.flow === flow && !unsaved().length) await openFlow(flow, true); },
+    onBuilt: async (flow, files = []) => { await refreshProjects(); if (inEditorOf(flow) && !unsaved().length) await openFlow(flow, true, true); else builtUnder(flow, files); },
   });
   dashboard = initDashboard($("dashboard"), {
     h, thumbnail, open: (ref) => openFlow(ref),
     projects: () => state.projects, recents,
-    newFile: (project) => dashboard.startAt(project), newFolder: () => newFlow.openProject(), modelPicker, costLine,
+    newFile: (project) => dashboard.startAt(project), newFolder: () => newFlow.openProject(), modelPicker,
     systems: () => state.profiles, loadProfile,
     // The place for files kept at the root (Files), made the first time one is: its id, or null with the reason said.
     rootFolder: async () => { const known = state.projects.find((p) => p.root && !p.readOnly); if (known) return known.id; const res = await post("/api/project/root", {}); if (!res.ok) { notify(`The file could not be made: ${await refusal(res)}`); return null; } const { project } = await res.json(); await refreshProjects(); return project; },
@@ -460,14 +601,14 @@ async function start() {
     // A system that was set aside: its tab goes with it.
     systemGone: (id) => { tabs = tabs.filter((r) => r !== DS + id); systemEditors.delete(id); if (state.view === "system" && state.system === id) { state.system = null; showDashboard(); dashboard.show({ systems: true }); } },
     modelsChanged: refreshModels,
-    drafts: systemDrafts, saveFiles: saveOpenFiles, log: logToBaker, // Shell 3.4: Settings saves what is unsaved before the files folder changes; 3.3: openAction logs an unknown action
+    drafts: systemDrafts, saveFiles: saveOpenFiles, unsavedFiles: () => unsavedFiles(), restarted: () => serverRestarted(), home: () => showDashboard(), log: logToBaker, // Shell 3.4: Settings saves what is unsaved before the files folder changes; 3.3: openAction logs an unknown action
     dialog: $("manage"), post, getJson, refusal, notify, refresh: refreshProjects, busy: busyFlows, moved: flowMoved, gone: flowsGone,
   });
   for (const b of $("theme").children) b.addEventListener("click", () => { state.mode = b.dataset.mode; build(); });
   // Changing the screen size redraws every frame at the new size. It is kept with the file at
   // once (it is a setting of the file, not an edit to a screen), and the screens' markup is untouched.
   $("device").addEventListener("change", async (e) => {
-    const id = e.target.value, res = await whileBusy(e.target, () => post("/api/flow/device", { flow: state.flow, device: id }).catch(() => null));
+    const id = e.target.value, res = await whileBusy(e.target, () => written(post("/api/flow/device", { flow: state.flow, device: id }).catch(() => null)));
     if (!res) { e.target.value = state.device.id; return notify("The screen size could not be changed: Claudesign did not answer. Check that it is still running."); }
     if (!res.ok) { e.target.value = state.device.id; return notify(`The screen size could not be changed: ${await refusal(res)}`); }
     state.device = state.ds.devices.find((d) => d.id === id);
@@ -535,11 +676,63 @@ function flowsGone(test) {
   if (state.flow && test(state.flow)) { state.flow = null; state.screens = []; state.sel = null; }
 }
 
+/** A file not open whose disk a request or a build wrote meanwhile (extend, a copy, a frame, a built screen): it is marked so its
+ *  next open reads the disk again, keeping its undo history (C7). That read keeps each screen with unsaved edits as the designer
+ *  has it and reads the others anew (C7, “A”: diskNewer), and the mark goes with it. Its stash is never deleted for it. */
+const staleOnDisk = new Set();
+function staleIfAway(flow) { if (flow && !inEditorOf(flow)) staleOnDisk.add(flow); }
+/** Screens kept as the designer has them, unsaved, when a model rewrote their file on disk (C7, “A”, owner 2026-12-16): flow →
+ *  Map(file → the disk text it was found rewritten to, "" when a build said so before any read). Page memory only, never in the
+ *  markup (D3). It makes the notice once per rewrite: a read that finds the same text again says nothing. The save that writes
+ *  the designer's version, and a read that takes the disk's, drop the entry. */
+const diskNewer = new Map();
+/** Note a screen found kept over a rewrite; true when this rewrite is new (not said yet). */
+function markNewer(flow, file, text) {
+  const map = diskNewer.get(flow) || diskNewer.set(flow, new Map()).get(flow), had = map.get(file);
+  map.set(file, text || had || "");
+  return had === undefined || (!!text && !!had && had !== text);
+}
+/** The notice for screens kept over a rewrite, said when it is found (ux ruling, canvas-keep-mine-ux.md): one toast per event,
+ *  naming the screen; for one screen on the page shown, “Show history” selects it and opens Inspect at History. The pull says it
+ *  in its own dialog instead (KEPT_MINE.pulled). */
+function tellKeptMine(files) {
+  if (!files.length) return;
+  const label = files.length === 1 ? nameOf(files[0]).label : "";
+  // On the page shown, drawn or not yet: a blank a build just filled is still off the canvas when it is found (hiddenBlank), and
+  // showHistoryOf draws it at the press (ux ruling §3: one screen gets the action).
+  const here = !!label && state.screens.some((s) => s.file === files[0]) && onPage(files[0]);
+  notify(label ? KEPT_MINE.one(label) : KEPT_MINE.many(files.length), null, here ? { label: "Show history", run: () => showHistoryOf(files[0]) } : null);
+}
+/** The designer's press on “Show history”: that screen selected, Inspect open, its History section in view. */
+function showHistoryOf(file) {
+  const drawn = () => canvas.items.find((it) => it.frame.screen.file === file);
+  if (!drawn() && state.screens.some((s) => s.file === file && !hiddenBlank(s)) && onPage(file)) build({ still: true }); // not drawn yet: drawn now, the view kept (C6)
+  const item = drawn();
+  if (!item) return notify(state.screens.some((s) => s.file === file) ? KEPT_MINE.building(nameOf(file).label) : KEPT_MINE.gone(nameOf(file).label)); // never a press that does nothing (F6, F7)
+  select(item);
+  if (tabNow() !== "inspect") showInspectorTab("inspect");
+  const section = $("right").querySelector(":scope > #history");
+  if (section?.classList.contains("folded")) section.querySelector(":scope > h2")?.click(); // asked for: opened, as a press on its title does
+  section?.scrollIntoView({ block: "start" });
+}
+/** A build wrote these screens while the designer had unsaved edits, so the open file was not read again (C6: a text being
+ *  edited is never ended by a model's work). In this file's editor, each built screen with unsaved edits is found here and said
+ *  at once, and the file is read once nothing is unsaved (save) for the clean ones. Elsewhere, at the file's next open. */
+function builtUnder(flow, files) {
+  if (!inEditorOf(flow)) return staleIfAway(flow);
+  const found = [];
+  for (const s of state.screens) if (files.includes(s.file) && stillUnsaved(s)) { diskNewer.get(flow)?.delete(s.file); markNewer(flow, s.file, ""); found.push(s.file); }
+  staleOnDisk.add(flow);
+  tellKeptMine(found);
+}
+/** The designer is in this file's editor. The dashboard and a design system's page stash the file and keep state.flow, so a
+ *  reopen from there would pull them back (C6): what moves the view or reads the file again asks this, not state.flow alone. */
+const inEditorOf = (flow) => state.flow === flow && state.view === "editor";
 function stash() {
   commitEdit(); // a text being edited is written first
   tellEdits(); // leaving the file: what was done by hand is told now
   if (autosaving() && state.view === "editor" && unsaved().length) save({ auto: true }); // leaving a file saves it
-  if (state.flow) sessions.set(state.flow, { profile: state.ds.id, device: state.device.id, screens: state.screens, manifest: state.saved, pending: state.pending, plan: state.plan, history: state.history, done: state.done, pages: state.pages });
+  if (state.flow) sessions.set(state.flow, { profile: state.ds.id, device: state.device.id, screens: state.screens, manifest: state.saved, pending: state.pending, plan: state.plan, history: state.history, done: state.done, pages: state.pages, held: state.held });
 }
 
 async function refreshProjects() {
@@ -621,7 +814,9 @@ async function closeTab(ref) {
   const dirty = ref === state.flow ? unsaved().length > 0 : sessions.has(ref) && dirtyIn(sessions.get(ref));
   if (dirty) {
     if (state.view !== "editor" || state.flow !== ref) await openFlow(ref);
-    notify("This file has unsaved edits. Save (⌘S) or undo them before closing it.");
+    const refused = refusedIn(state.screens); // a screen the save gate refused: its own words (#39 §2)
+    if (refused.length) notify(`“${screenLabel(refused[0])}” can’t be saved as it is, so this file stays open. Undo the change or restore its last saved version, then close it.`, ["⌘Z", "Undo"]);
+    else notify("This file has unsaved edits. Save (⌘S) or undo them before closing it.");
     return;
   }
   tabs = tabs.filter((r) => r !== ref);
@@ -647,7 +842,9 @@ async function openSystemNow(id) {
   if (!tabs.includes(DS + id)) tabs.push(DS + id);
   let editor = systemEditors.get(id);
   if (!editor) {
-    editor = initSystemEditor({ h, post, getJson, refusal, notify, state: renderTabs, modelPicker, takeFiles, details: (which) => dashboard.systemDetails(which), openSystem: (which) => openSystem(which),
+    // C3 §1: its chat reads the one reason (reason)
+    editor = initSystemEditor({ h, post, getJson, refusal, notify, state: renderTabs, modelPicker, takeFiles, webPages: makeWebPages, reason: offReason, openAction: (a) => dashboard.openAction(a, { model: state.model }), fitPicker: () => fitPicker(true),
+      details: (which) => dashboard.systemDetails(which), openSystem: (which) => openSystem(which),
       gone: (which) => { tabs = tabs.filter((r) => r !== DS + which); systemEditors.delete(which); if (state.view === "system" && state.system === which) { state.system = null; showDashboard(); dashboard.show({ systems: true }); } },
       changed: async () => { forgetProfiles(); await refreshProjects(); } });
     systemEditors.set(id, editor);
@@ -668,7 +865,7 @@ async function openSystemNow(id) {
 export function systemDrafts() {
   return tabs.filter((r) => r.startsWith(DS) && systemEditors.has(r.slice(DS.length))).map((r) => {
     const id = r.slice(DS.length), editor = () => systemEditors.get(id); // read when asked: a tab closed meanwhile has nothing left to save
-    return { id, name: editor().name() || state.profiles.find((p) => p.id === id)?.name || id, unsaved: () => !!editor()?.dirty(), busy: () => !!editor()?.busy(), save: () => editor()?.save() ?? Promise.resolve(null) };
+    return { id, name: editor().name() || state.profiles.find((p) => p.id === id)?.name || id, unsaved: () => !!editor()?.dirty(), busy: () => !!editor()?.busy(), save: () => editor()?.save() ?? Promise.resolve(null), confirmClose: () => editor()?.confirmClose() ?? Promise.resolve(true) };
   });
 }
 
@@ -697,6 +894,11 @@ function showDashboard(folder) {
 async function thumbnail(ref) {
   const t = await getJson(`/api/thumb?flow=${encodeURIComponent(ref)}`);
   if (!t.html) return null;
+  // A first screen that fails the round check is never drawn live (#39 §9.1): { held: true, why }, why being the check's own
+  // keys, with no frame and nothing parsed into the page. Shell's card reads it (dashboard.js) and says why with reasonLine(why)
+  // (the contract agreed with Shell, shell-39-spec.md §9.1; built as P-thumb, 2026-12-16).
+  const check = roundCheck(t.html);
+  if (!check.ok) return { held: true, why: check.why };
   const profile = await loadProfile(t.profile);
   // A frame is built for the profile in use at that moment; put the editor's back afterwards.
   const device = profile.devices.find((d) => d.id === t.device) || profile.devices[0];
@@ -732,7 +934,7 @@ const hashId = (text) => { let h = 2166136261; for (let i = 0; i < text.length; 
 const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => (b % 36).toString(36)).join("");
 function stampLayers(screen, fresh = false) {
   const seen = new Set(), flat = [];
-  const walk = (list) => { for (const l of list) { flat.push(l.el); if (!l.instance) walk(l.children); } }; // an instance's texts are keyed by data-bk-of
+  const walk = (list) => { for (const l of list) { if (l.drawn) continue; flat.push(l.el); if (!l.instance) walk(l.children); } }; // an instance's texts are keyed by data-bk-of; a drawn part is in no markup (C15)
   walk(layersOf(screen));
   for (const el of flat) { const id = el.getAttribute(LAYER); if (id && /^[a-z0-9]{3,12}$/.test(id) && !seen.has(id)) seen.add(id); else el.removeAttribute(LAYER); } // a copy keeps the name only once
   for (const el of flat) {
@@ -753,14 +955,16 @@ const defaultOf = (screen) => { const all = state.screens.filter((s) => slugOf(s
 const sameIn = (other, el) => {
   const id = el.getAttribute(LAYER);
   if (id) return other.doc.querySelector(`[${LAYER}="${id}"]`);
-  // A text inside an instance (its layers since 2026-12-05): the same one of the same instance there.
-  const of = el.getAttribute("data-bk-of"), wrap = of && el.closest(`[${INSTANCE}]`), twin = wrap && sameIn(other, wrap);
-  return (twin && [...twin.querySelectorAll(`[data-bk-of="${CSS.escape(of)}"]`)].find((n) => n.closest(`[${INSTANCE}]`) === twin)) || null;
+  // A layer inside an instance (its layers since 2026-12-05): the same one of the same instance there. The instance is the one
+  // the layer belongs to (ownerOf): for an instance nested in another, the one around it, never itself, so each step goes up
+  // the tree and ends at a layer with an id or at the screen (closest() counted the wrap itself, and asked it again forever).
+  const of = el.getAttribute("data-bk-of"), wrap = of && ownerOf(el), twin = wrap && sameIn(other, wrap);
+  return (twin && [...twin.querySelectorAll(`[data-bk-of="${CSS.escape(of)}"]`)].find((n) => ownerOf(n) === twin)) || null;
 };
 function ownLayers(screen) {
   const base = defaultOf(screen), out = new Set();
   if (base === screen) return out;
-  const walk = (list) => { let any = false; for (const l of list) { const twin = sameIn(base, l.el), differs = !twin || twin.outerHTML !== l.el.outerHTML; if (differs && !walk(l.children)) out.add(l.el); any ||= differs; } return any; };
+  const walk = (list) => { let any = false; for (const l of list) { if (l.drawn) continue; const twin = sameIn(base, l.el), differs = !twin || twin.outerHTML !== l.el.outerHTML; if (differs && !walk(l.children)) out.add(l.el); any ||= differs; } return any; };
   walk(layersOf(screen));
   return out; // the deepest layers that differ: what the state itself changed
 }
@@ -811,7 +1015,7 @@ const fitFor = (screen) => {
   return (screen.fit ||= fitOf(screen.doc, { known: rules.known, parts: rules.parts, standIn: state.ds.standIn, roots }));
 };
 function markFit() {
-  for (const it of canvas.items) { const fit = fitFor(it.frame.screen); it.badge = fit ? { n: fit.length } : null; }
+  for (const it of canvas.items) { const fit = it.held ? null : fitFor(it.frame.screen); it.badge = fit ? { n: fit.length } : null; }
   canvas.draw();
 }
 function applyProfile(profile, deviceId) {
@@ -836,9 +1040,16 @@ function applyProfile(profile, deviceId) {
 // Fetching: the line under the bar is on while anything is being opened (it shows only after a moment: styles.css).
 let busyCount = 0;
 const busy = (on) => { busyCount = Math.max(0, busyCount + (on ? 1 : -1)); document.body.toggleAttribute("data-busy", busyCount > 0); };
-async function openFlow(name, fresh = false) { busy(true); try { return await openFlowNow(name, fresh); } finally { busy(false); } }
+async function openFlow(name, fresh = false, still = false, opts = {}) { busy(true); try { return await openFlowNow(name, fresh, still, opts); } finally { busy(false); } }
 async function openSystem(id) { busy(true); try { return await openSystemNow(id); } finally { busy(false); } }
-async function openFlowNow(name, fresh = false) {
+// still: the file is read again for a model's work or a pull (C6): the view and zoom stay where the designer left them.
+/** opts.pull: read for a pull's Apply, which says what was kept in its own dialog (no toast). opts.mine: the files that had unsaved
+ *  edits before the pull's save, kept as the designer has them though that save wrote them (C7, “A”, ux ruling §5). Resolves
+ *  { kept }: every file this read kept over a rewrite (diskNewer), said before or not; the early return, none. */
+async function openFlowNow(name, fresh = false, still = false, opts = {}) {
+  const found = [], keptOver = []; // found: kept over a rewrite not said yet (the toast); keptOver: all kept over a rewrite (the pull's line)
+  // A re-read waits for a free drag's release or Esc (CF1-c, D3).
+  await moveSettled();
   commitEdit(); // leaving the file (or reading it again): a text being edited is written first, into its own history
   const enter = () => {
     state.view = "editor";
@@ -853,31 +1064,54 @@ async function openFlowNow(name, fresh = false) {
     store.set("baker.recents", [state.flow, ...recents().filter((r) => r !== state.flow)].slice(0, 12));
   };
   // Back to the flow that is already loaded: nothing to rebuild.
-  if (!fresh && name === state.flow && state.screens.length) {
+  if (!fresh && name === state.flow && state.screens.length && !staleOnDisk.has(name)) { // written while on the dashboard or a design system: read again below
     useProfile(state.ds, state.device);
     enter(); applyAccess(); renderTabs(); renderChat(); canvas.draw();
     return;
   }
   if (state.flow && state.flow !== name) stash();
-  const kept = fresh ? null : sessions.get(name);
-  let loaded;
-  if (kept) loaded = kept;
+  const kept = fresh ? null : sessions.get(name), stale = !!kept && staleOnDisk.has(name) && !VIEW; // stale: its disk was written while it was away (staleIfAway)
+  let loaded, same = false; // same: the open file read again (a build, a copy, a pull, a page's change), not another one opened
+  if (kept && !stale) loaded = kept;
   else {
     const { flow, profile, device, screens, pending, plan, title, role, saved: savedWith, pages } = await getJson(VIEW ? `/s/${VIEW}/flow` : `/api/flow?name=${encodeURIComponent(name)}`);
     if (VIEW) state.sharedTitle = title || "";
     name = flow;
+    same = name === state.flow;
     roles.set(name, role || "owner");
-    // Read again (a frame added, a build done): a screen that is as it was is kept, object and all, so its frame stays.
-    const had = name === state.flow ? new Map(state.screens.map((x) => [x.file, x])) : new Map();
-    loaded = { profile, device, manifest: savedWith || {}, pending: pending || [], plan: Array.isArray(plan) ? plan : [], history: [], done: 0, pages: pages || [], screens: screens.map((s) => {
+    // Read again (a frame added, a build done): a screen whose file is as it was is kept, object and all, so its frame stays.
+    // Its unsaved edits stay with it, and its dot: a re-read never drops what the designer did (the clean-only keep of 3b59c32
+    // put the disk's copy over an edit landing during a request's, a build's, a page's or a pull's wait, with no undo and
+    // nothing said; found by Shell, fixed with #39, 2026-12-15). A screen the save gate refused keeps its edit the same way:
+    // its file is the last good one. A screen whose file the server rewrote (built, pulled) is read anew only when it has no
+    // unsaved edits; one that has them is kept as the designer has it, undo steps and all, it is said once when found, its save
+    // writes their version, and the rewrite stays a revision in its history (C7, “A”, owner 2026-12-16; diskNewer).
+    const had = name === state.flow ? new Map(state.screens.map((x) => [x.file, x])) : stale ? new Map(kept.screens.map((x) => [x.file, x])) : new Map(); // a stale stash's screens are kept as the open file's are
+    // Keep, then check (#39's open side, shell-39-plan.md correction 2): only newly read text goes through the round check, so a
+    // screen whose code was taken out and is still unsaved (its disk text the held one) is kept with its edits, never held again.
+    // One that fails is held: kept out of the screens, page memory only (D3), nothing of it parsed into the page.
+    const held = new Map();
+    // Written while away (staleIfAway): this read is the one it waited for, the same keep rule as in the editor.
+    if (!VIEW) staleOnDisk.delete(name);
+    loaded = { profile, device, manifest: savedWith || {}, pending: pending || [], plan: Array.isArray(plan) ? plan : [], history: [], done: 0, pages: pages || [], held, screens: screens.map((s) => {
       const was = had.get(s.file);
-      if (was && serialize(was) === was.saved && (s.html === was.loadedFrom || s.html === was.saved)) return Object.assign(was, { bitmaps: s.bitmaps || {} });
+      if (was && (s.html === was.loadedFrom || s.html === was.saved)) return Object.assign(was, { bitmaps: s.bitmaps || {} });
+      if (was && !VIEW && (stillUnsaved(was) || opts.mine?.has(s.file))) {
+        // Saved by the pull's save just before (opts.mine): what is saved is now the canvas's, so the designer's version is unsaved again.
+        if (!stillUnsaved(was)) Object.assign(was, { saved: s.html, touched: true });
+        if (markNewer(name, s.file, s.html)) found.push(s.file);
+        keptOver.push(s.file);
+        return Object.assign(was, { bitmaps: s.bitmaps || {} });
+      }
+      diskNewer.get(name)?.delete(s.file); // read anew: what the disk holds is what is shown
+      const check = roundCheck(s.html);
+      if (!check.ok) return void held.set(s.file, heldEntry(s.file, s.html, check.why));
       const screen = parseScreen(s.file, s.html);
       screen.loadedFrom = s.html;
       // `saved` is what is on disk. A source's rendered bitmap shows the source's own file, so a
       // screen that is Baker's copy is treated as edited and stays live.
       return Object.assign(screen, { source: s.source, bitmaps: s.bitmaps || {}, saved: serialize(screen), edited: s.source === "baker" });
-    }) };
+    }).filter(Boolean) };
     sessions.delete(name);
     // The conversation kept with this flow, unless this page already holds a newer one.
     if (!VIEW && !chats.has(name)) {
@@ -887,12 +1121,24 @@ async function openFlowNow(name, fresh = false) {
     }
   }
   applyProfile(await loadProfile(loaded.profile), loaded.device);
+  // Read again, the file keeps the comments and the undo history (C7). Read again for a model's work or a pull (still), it also
+  // keeps the selection (by layer) and the Design tab's place (C6, L5); the designer's own re-reads (a page, a section, Add
+  // frame) clear the selection as before (coordinator's ruling, 2026-12-15). Taken after the last wait: a selection made meanwhile is kept.
+  const picks = same && (still || stale) ? picksNow() : null, before = state.screens; // back from the dashboard to a file written meanwhile: as it was left (L5, C6)
+  placeCarry = same && (still || stale) ? carryPlace() : null;
   state.flow = name; // "project/flow"
   applyAccess();
-  comments.list = []; comments.lit = null; comments.draft = null; state.shareToken = null; renderComments(); loadComments(name); // what was said about it, here or on its link
+  if (!same) { comments.list = []; comments.lit = null; comments.draft = null; } // the same file read again keeps its list, the open thread and a comment being written
+  if (!same) blockSeen.flow = null; // a screen that tries to leave is told once per open of its file; the same file read again keeps what was told (frame-block, QA 2026-12-16)
+  state.shareToken = null; renderComments(); loadComments(name); // what was said about it, here or on its link
   state.pending = loaded.pending; // planned by the brief, not built yet
   state.plan = loaded.plan || []; // the plan's screens (screens.json): a planned screen's name, until it is built
   state.screens = loaded.screens;
+  state.held = loaded.held || new Map(); // the screens held at this open (#39): file → { text, why, title, screen }
+  if (comments.draft && !state.screens.some((s) => s.file === comments.draft.file)) { // its screen is gone: the pin goes, the words stay in the box
+    comments.draft = null; renderComments();
+    if ($("comment-text").value.trim()) notify("The screen your comment was on is no longer here. Your text is kept: place it again.");
+  }
   state.pages = loaded.pages || []; // the file's pages; the canvas shows one of them (the one last open here, else the first)
   state.page = state.pages.some((p) => p.id === pageKept()[name]) ? pageKept()[name] : state.pages[0]?.id || null;
   const at = anchor && (VIEW || anchor.flow === name) ? anchor : null;
@@ -910,17 +1156,56 @@ async function openFlowNow(name, fresh = false) {
     if (named) s.touched = true; else if (clean) s.saved = serialize(s);
   }
   // An instance a model left empty is filled once every component has its names (a change, to save).
-  for (const s of state.screens) if (fillPlaceholders(s) + followComponents(s)) { s.layers = null; stampLayers(s); s.layers = null; s.touched = true; }
+  const refilled = new Set(); // a kept screen whose instances followed a changed component: its undo snapshots no longer fit it
+  for (const s of state.screens) if (fillPlaceholders(s) + followComponents(s)) { s.layers = null; stampLayers(s); s.layers = null; s.touched = true; refilled.add(s); }
   state.saved = loaded.manifest || {};
-  state.history = loaded.history; state.done = loaded.done;
+  if (same) keepHistory(new Set([...before.filter((s) => !state.screens.includes(s)), ...refilled]));
+  else if (stale) { state.history = kept.history; state.done = kept.done; keepHistory(new Set([...kept.screens.filter((s) => !state.screens.includes(s)), ...refilled])); } // its own history, as a re-read keeps it
+  else { state.history = loaded.history; state.done = loaded.done; }
   state.sel = null;
+  fillMain(state.screens); // a main being made (createFromLayer) holds its layer before its frame is first drawn
   enter();
-  build();
+  build({ still: same && still, picks });
+  placeCarry = null;
   const atItem = at?.frame && canvas.items.find((it) => it.frame.screen.file === `${at.frame}.html`);
   if (atItem) { select(atItem); canvas.focus(atItem); }
   else if (at?.frame) notify("The frame this link points to is not in the file any more.");
   renderChat();
   renderTabs();
+  if (!opts.pull) tellKeptMine(found); // found now, in the editor: said once, here (ux ruling §2); a pull says it in its dialog
+  return { kept: keptOver };
+}
+/** The open file read again keeps its undo history (C7's sub-line; canvas-undo-gap-ux.md, owner 2026-12-15). gone: the screens
+ *  the disk rewrote (built, copied, pulled), that are no longer there, or whose instances followed a changed component. Their
+ *  steps go, whole groups with them, and a gap marker naming those screens sits where they were (one per run). Redo goes too
+ *  when any step goes; when none does (a page's change) it stays. Page and frame steps hold whole screens and pages, not
+ *  snapshots: they are pointed at the ones read now. In place, so a request counting its own steps (sendToFile) keeps the same
+ *  history. */
+function keepHistory(gone) {
+  const hist = state.history, byFile = new Map(state.screens.map((s) => [s.file, s]));
+  const on = (x) => (x.heldStep ? [x.screen] : x.pageStep ? (x.instances || []).map((i) => i.screen) : [x.screen]).filter((s) => s && gone.has(s)); // the rewritten screens a step's snapshots are of; a take-out's screen rewritten on disk: the step goes
+  const drop = new Set(), groups = new Set();
+  for (const x of hist) if (!x.gap && on(x).length) { drop.add(x); if (x.group) groups.add(x.group); }
+  for (const x of hist) if (x.group && groups.has(x.group)) drop.add(x);
+  if (drop.size) {
+    hist.length = state.done; // a change from outside is a new change: redo goes
+    let out = [];
+    for (const x of hist) {
+      const last = out.at(-1), files = x.gap ? [...x.files] : on(x).map((s) => s.file); // a group's other steps name no screen: only the rewritten are said
+      if (!x.gap && !drop.has(x)) out.push(x);
+      else if (last?.gap) for (const f of files) last.files.add(f); // runs side by side are one gap
+      else out.push({ gap: true, files: new Set(files) });
+    }
+    out = out.filter((x) => !x.gap || x.files.size);
+    hist.splice(0, hist.length, ...out);
+    state.done = out.length;
+    for (const x of drop) { hist.moved?.delete(x); hist.told?.delete(x); } // the chat's note of what was undone never names a step that is gone (tellEdits)
+  }
+  for (const x of hist) {
+    if (x.screens) x.screens = x.screens.map((s) => (gone.has(s) && byFile.get(s.file)) || s); // a page's delete, not undone
+    if (x.frameStep) { if (gone.has(x.screen)) x.screen = byFile.get(x.screen.file) || x.screen; x.frame = frameOf(x.frame.file) || x.frame; }
+    if (x.pageStep && x.page && typeof x.page === "object") x.page = state.pages.find((p) => p.id === x.page.id) || x.page;
+  }
 }
 
 // Builds going on, or just ended, by file: { rows, spent, done, stopping, stop, msg }. A planned state's place on the canvas
@@ -928,10 +1213,6 @@ async function openFlowNow(name, fresh = false) {
 const builds = new Map();
 /** A screen with nothing on it: the one a file starts with, until something is designed there. */
 const isBlank = (s) => !(s.doc.body.textContent || "").trim() && !s.doc.body.querySelector("img,svg,button,input,select,textarea,video,canvas");
-/** A blank that is the model's to fill (the file was started from a request, or has been talked to) is not put on the
- *  canvas as an empty white frame: there is nothing to look at or select until it is designed. While it is being built
- *  it has a place there, like any planned state. A file started empty by hand keeps its blank: that is what was asked for. */
-let quickStarting = false; // a quick start is opening its file: the request is on its way to the chat
 // ── Pages ── The canvas shows one page of the file at a time (owner, 2026-12-02; PLAN.md "Pages in a file").
 const pageKept = () => store.get("baker.page", {}) || {}; // flow → the page last open on this computer
 const filesOf = (page) => new Set((page?.sections || []).flatMap((s) => s.frames.map((x) => x.file)));
@@ -979,17 +1260,37 @@ function copyLinkHere() {
 }
 /** The canvas's right-click menu, as Figma's: on a frame it selects the frame and links to it; anywhere, it shows or hides
  *  the comments and the side bars (owner, 2026-12-03). */
-function frameMenu(item, x, y) {
+function frameMenu(item, x, y, back = null) { // back: what has the keyboard again when the picker it opens closes (a layer's row)
   document.querySelector(".page-menu")?.remove();
-  if (item && state.sel?.item !== item) select(item);
+  if (item && state.sel?.item !== item && !(state.multi?.length > 1 && state.multi.some((m) => m.item === item))) select(item);
   const keys = (...k) => h("span", { class: "keys" }, ...k.map((x) => h("kbd", {}, x)));
   const go = (label, run, k) => h("button", { type: "button", role: "menuitem", onclick: () => { menu.remove(); run(); } }, h("span", {}, label), k);
+  const off = (label, k, why = HELD_FIRST) => h("button", { type: "button", role: "menuitem", "aria-disabled": "true", title: why }, h("span", {}, label), k); // kept, does nothing, why in its tooltip (F7)
   const file = item?.frame.screen.file.replace(/\.html$/, ""), page = whereNow().page;
+  // A layer selected (§8.2): Create component, Replace with component…, and on an instance its Component section's own two (F11).
+  const edits = item && !looking() && state.view === "editor" && state.ui !== "comments", layered = edits && (state.multi?.length > 1 ? state.multi.some((m) => m.item === item && m.el) : state.sel?.item === item && !!state.sel.el);
+  const one = layered && !(state.multi?.length > 1) ? state.sel.el : null, wrap = one?.hasAttribute(INSTANCE) ? one : null, master = wrap && componentNamed(wrap.getAttribute(INSTANCE)), outer = wrap && partOfInstance(wrap);
+  const createRow = () => { const why = createOff(); return why ? off("Create component", keys("⌥", "⌘", "K"), why)
+    : h("button", { type: "button", role: "menuitem", onclick: (e) => { if (e.currentTarget.getAttribute("aria-disabled")) return; menu.remove(); createComponent(); } }, h("span", {}, "Create component"), keys("⌥", "⌘", "K")); }; // turned off in place below, when the layer isn't drawn
+  // Once the layer's box is known: a layer that isn't drawn has its row off, with the same words ⌥⌘K says (ux ruling 3). In place,
+  // so nothing moves under the pointer (L1).
+  const hiddenOff = (row) => { if (!row || row.getAttribute("aria-disabled") || !one) return row;
+    shownOf(state.sel.item.frame, one).then((shown) => { if (shown !== false || !row.isConnected) return; row.setAttribute("aria-disabled", "true"); row.title = CREATE_WORDS.hidden; });
+    return row; };
+  const layerRows = layered ? [hiddenOff(createRow()),
+    (() => { const why = replaceOff(); return why ? off("Replace with component…", null, why) : go("Replace with component…", () => componentPicker(x, y, back)); })(),
+    master && go("Edit component", () => openComponent(master)),
+    wrap && (outer ? off("Detach", null, PART_OF(outer.getAttribute(INSTANCE))) : go("Detach", () => edit(state.sel.item.frame.screen, wrap, `Detach ${wrap.getAttribute(INSTANCE)}`, () => detach(wrap, bodyOfComponent)))),
+    h("hr")] : [];
+  // A frame selected (§3.2): Create component above Rename.
+  const frameRow = edits && !layered && state.sel?.item === item && !state.sel.el && frameOf(item.frame.screen.file) ? createRow() : null;
   const menu = h("div", { class: "menu page-menu frame-menu", role: "menu" },
-    item && canRename() && go("Rename", () => startRename(), keys("⌘", "R")),
+    ...layerRows, frameRow,
+    item && canRename() && (item.held && !frameOf(item.frame.screen.file) ? off("Rename", keys("⌘", "R")) : go("Rename", () => startRename(), keys("⌘", "R"))), // a held app screen: off, why in its tooltip (held-gaps §3)
     item && go("Copy link to frame", () => copyLinkTo({ page, frame: file }, `“${frameTitle(file)}”`), keys("⌘", "L")),
     // The Start section's action, the same step and name (proto-spec.md step 5, J; F10, F11). Not for someone only looking.
-    item && !looking() && (startOf(pageOfFile(item.frame.screen.file) || shownPage()) === item.frame.screen.file
+    item && !looking() && item.held && startOf(pageOfFile(item.frame.screen.file) || shownPage()) !== item.frame.screen.file ? off("Set as start") // Play from it: off until its code is taken out (#39 §5)
+    : item && !looking() && (startOf(pageOfFile(item.frame.screen.file) || shownPage()) === item.frame.screen.file
       ? go("Remove start", () => setStart(pageOfFile(item.frame.screen.file) || shownPage(), ""))
       : go("Set as start", () => setStart(pageOfFile(item.frame.screen.file) || shownPage(), item.frame.screen.file))),
     item && h("hr"),
@@ -1001,7 +1302,26 @@ function frameMenu(item, x, y) {
   menu.querySelector("button")?.focus();
   const away = (e) => { if (!menu.contains(e.target)) { menu.remove(); removeEventListener("pointerdown", away, true); } };
   addEventListener("pointerdown", away, true);
-  menu.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); menu.remove(); } });
+  menu.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); menu.remove(); (back?.isConnected ? back : document.body).focus?.({ preventScroll: true }); return; }
+    // ↑↓ move through the rows, a row that is off included, so its reason is read (§8.2, F7).
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const rows = [...menu.querySelectorAll("button")], at = rows.indexOf(document.activeElement);
+    rows[Math.max(0, Math.min(rows.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))]?.focus();
+  });
+}
+/** The canvas's right-click (§8.2, H1, c4): it first selects what a press there would (C1, C2; a press inside the selection keeps
+ *  it), then opens the menu. In Comment mode, on a frame's name, or for someone only looking: the frame, as before. */
+async function canvasMenu(item, x, y, at = null) {
+  if (item && at && state.ui !== "comments" && !looking() && state.view === "editor") {
+    // On one of several layers selected, they all stay selected (C2: a press inside the selection keeps it), as in Figma.
+    const many = state.multi?.length > 1 && state.multi.some((m) => m.item === item && m.el);
+    const chain = many && !item.bitmap && !item.held && !item.frame.stuck ? await hitTest(item.frame, at.x, at.y) : null;
+    // Otherwise a press there, as the canvas makes it (deep: a layer by the level rule, not the screen; suite39, 2026-12-18).
+    if (!chain?.some((e) => state.multi.some((m) => m.item === item && m.el && (m.el === e || m.el.contains?.(e))))) await onPick(item, at.x, at.y, true, false, false, false);
+  }
+  frameMenu(item, x, y);
 }
 // ── Renaming a screen (owner, 2026-12-06; names spec §3) ──
 // As Figma renames a frame, except that a double-click on the name stays Focus (owner, 2026-12-02): ⌘R, or Rename in the
@@ -1016,6 +1336,7 @@ function startRename() {
   if (!canRename()) return;
   if (!sel || sel.el || state.multi?.length > 1) return void notify("Select one screen or frame to rename it.");
   const item = sel.item, screen = item.frame.screen, f = frameOf(screen.file), was = f ? f.name || "" : nameOf(screen.file).screen;
+  if (item.held && !f) return void notify(HELD_FIRST); // a held app screen's name is its markup's <title>: not until its code is out (held-gaps §3); a held frame's is design.bake's (D6)
   endRename(false);
   const field = h("input", { type: "text", class: "rename-field", "aria-label": f ? "Frame name" : "Screen name", maxlength: "80", spellcheck: "false", value: was });
   renaming = { item, field, was };
@@ -1061,6 +1382,9 @@ function endRename(write) {
   renameScreen(screen, name, was);
 }
 function renameScreen(screen, name, was) {
+  // A state of it held: refused, so its states keep one name (V8, held-gaps §3); the field has closed with the name as it was.
+  const heldStates = [...(state.held || new Map()).keys()].filter((f) => !frameOf(f) && slugOf(f) === slugOf(screen.file));
+  if (heldStates.length) return void notify(notRenamed(was, heldStates.map((f) => nameOf(f).state || nameOf(f).label)));
   const all = state.screens.filter((s) => !frameOf(s.file) && slugOf(s.file) === slugOf(screen.file)), states = new Map(all.map((s) => [s, nameOf(s.file).state]));
   const label = `Rename screen “${was}” to “${name}”`, group = editGroup;
   editGroup = Date.now() + Math.random(); // one step for every state
@@ -1088,9 +1412,12 @@ function showPage(id) {
   state.page = id; store.set("baker.page", { ...pageKept(), [state.flow]: id });
   select(null); build(); renderLeft();
 }
-/** A change to the file's pages on the server; then the file is read again, what is unsaved saved first. */
-async function pageChange(url, body, done) {
+/** A change to the file's pages on the server; then the file is read again, what is unsaved saved first. In flight, a quit waits for it (written). */
+async function pageChange(url, body, done) { return written(pageChangeNow(url, body, done)); }
+async function pageChangeNow(url, body, done) {
   if (unsaved().length) await save({ auto: true });
+  const refused = refusedIn(state.screens);
+  if (refused.length) return notify(`“${screenLabel(refused[0])}” isn’t saved, so nothing was changed. ${WHY_ONE}`, ["⌘Z", "Undo"]); // the file is read again after: nothing goes ahead past a refused screen (#39 §2; words, ux review 2026-12-15)
   const res = await post(url, { flow: state.flow, ...body });
   if (!res.ok) return notify(`It could not be done: ${await refusal(res)}`);
   const out = await res.json();
@@ -1121,6 +1448,11 @@ function pageMenu(page, at, point = null) { // point: where a right-click was; e
  *  keeps the page in the file's own history meanwhile; nothing goes to the Trash. The open file is not read again, so the steps
  *  before it stay. */
 let pageBusy = false;
+// design.bake writes in flight (a page's or a section's name, a frame's, pages, sections and frames made, deleted or brought
+// back, their undo and redo, a page's start and preview device, the file's device): saveOpenFiles waits for them, so a quit
+// answered on its save never leaves before the write is on disk (H5, F6; check-quit-page 2, WebKit, 2026-12-16; Canvas's review).
+const writing = new Set();
+const written = (p) => { writing.add(p); p.finally(() => writing.delete(p)).catch(() => {}); return p; };
 /** Before a page or a frame leaves, its last edit is written, or an autosave could land in its folder after it has moved to
  *  history and the edit would be lost from undo (Model's review, C1b). As saveOpenFiles does: the text being edited, then the
  *  save in flight, then what is still unsaved. Resolves "" when all is saved, or why it is not; then nothing is deleted. */
@@ -1132,7 +1464,7 @@ async function saveBeforeGone() {
   const work = unsaved().map((screen) => ({ screen, html: serialize(screen) }));
   if (!work.length) return "";
   let why = "";
-  saving = writeScreens(state.flow, work, true).catch(async (e) => { why = e.res ? await refusal(e.res) : NO_ANSWER; });
+  saving = writeScreens(state.flow, work, true).then((refused) => { if (refused.length) why = refusedShort(refused[0].screen); }, async (e) => { why = e.res ? await refusal(e.res) : NO_ANSWER; }); // a refused screen: the short form, and nothing is deleted (#39 §1)
   try { await saving; } finally { saving = null; }
   if (!why) saveFailed = false;
   renderEdits(why ? "" : "Saved");
@@ -1141,7 +1473,7 @@ async function saveBeforeGone() {
 async function pageGone(step) { // the page leaves: on the server, then here
   const why = await saveBeforeGone(), flow = state.flow;
   if (why) { notify(`“${step.page.name}” wasn’t deleted. ${why}`); return false; }
-  const res = await post("/api/page/delete", { flow, page: step.page.id });
+  const res = await written(post("/api/page/delete", { flow, page: step.page.id }));
   if (!res.ok) { notify(`“${step.page.name}” wasn’t deleted. ${await refusal(res)}`); return false; }
   step.removed = (await res.json()).removed;
   const files = filesOf(step.page);
@@ -1152,7 +1484,7 @@ async function pageGone(step) { // the page leaves: on the server, then here
   return true;
 }
 async function pageBack(step) { // and comes back, where it was
-  const res = await post("/api/page/restore", { flow: state.flow, removed: step.removed });
+  const res = await written(post("/api/page/restore", { flow: state.flow, removed: step.removed }));
   if (!res.ok) { notify(`“${step.page.name}” wasn’t brought back. ${await refusal(res)}`); return false; }
   const out = await res.json();
   step.page.id = out.page;
@@ -1167,7 +1499,7 @@ async function deletePage(page) {
   pageBusy = true;
   try {
     const files = filesOf(page), step = { pageStep: true, page, index: state.pages.indexOf(page), screens: state.screens.filter((s) => files.has(s.file)), pending: state.pending.filter((f) => files.has(f)), label: `Delete page “${page.name}”` };
-    if (!(await pageGone(step))) return;
+    if (!(await written(pageGone(step)))) return; // the whole step, its screen save included (Canvas)
     state.history.length = state.done; state.history.push(step); state.done++;
     renderEdits(); notify(`“${page.name}” deleted. ⌘Z brings it back.`);
   } finally { pageBusy = false; }
@@ -1175,7 +1507,12 @@ async function deletePage(page) {
 async function pageStep(step, forward) {
   if (pageBusy) return;
   pageBusy = true;
-  try { if (!(await (step.frameEdit ? frameSet(step, forward) : step.startStep ? startSet(step, forward) : step.frameStep ? (forward ? frameGone(step) : frameBack(step)) : forward ? pageGone(step) : pageBack(step)))) state.done += forward ? -1 : 1; else renderEdits(); } finally { pageBusy = false; }
+  try { if (!(await written(step.heldStep ? heldSet(step, forward) : step.componentStep ? componentSet(step, forward) : step.frameEdit ? frameSet(step, forward) : step.startStep ? startSet(step, forward) : step.frameStep ? (forward ? frameGone(step) : frameBack(step)) : forward ? pageGone(step) : pageBack(step)))) state.done += forward ? -1 : 1; else renderEdits(); }
+  catch { // a post that threw (the server gone) wrote nothing: history steps back with the disk, and says so (D6, F6; Canvas's review, 2026-12-17)
+    state.done += forward ? -1 : 1;
+    notify(`Claudesign couldn’t ${forward ? "redo" : "undo"} that, so nothing changed. Try again once Claudesign is running.`);
+  }
+  finally { pageBusy = false; }
 }
 // ── Sections and frames (pages step 2) ── A frame is not an app screen: its own name and size; deleting one is a step of the
 // file's history, as deleting a page is.
@@ -1200,14 +1537,107 @@ function savedBody(master) {
   savedBodies.set(master, { saved: master.saved, body });
   return body;
 }
+/** An instance still in the wrapped form that its next write-out turns into the layer form (Q-c): its component has one top
+ *  element, and the wrap has no style or class of its own (a styled wrap stays wrapped, Q2). Until then Design and Inspect read it
+ *  only, so nothing goes on the wrap that the change would drop (ux's instance root ruling 7, D4). */
+const OLDER_FORM = (name) => `This instance is in the older form. It takes changes when ${name} is next written out.`;
+function turnsIntoLayer(wrap) {
+  const body = bodyOfComponent(wrap.getAttribute(INSTANCE));
+  return !!body && !!oneTopOf(body) && formOf(wrap, body) === "wrap" && !wrap.parentElement?.closest(`[${INSTANCE}]`) && !wrap.hasAttribute("style") && !wrap.hasAttribute("class");
+}
+// ── Reset an instance's changes (ux's instance root ruling, 2026-12-17, 5; Figma's Reset): a button after Detach opens Baker's
+// menu: Reset all changes, then one row per changed property of the instance's own element, by the Design row's name. Each is
+// one undo step that writes the instance out again from its component (as written, fromBody) without that override; the place
+// stays (ruling 2). Nothing changed: the button is off, with why (F7), and keeps its room (L1).
+const NOTHING_CHANGED = "Nothing is changed on this instance.";
+// Design's rows, in their order, and the declarations each writes; what is in none is named by itself.
+const RESET_ROWS = [["size", /^(width|height|min-width|max-width|min-height|max-height|aspect-ratio)$/], ["layout", /^(display|flex-direction|flex-wrap|align-items|align-content|justify-content|justify-items|grid-template(-.+)?|grid-auto(-.+)?|overflow(-[xy])?)$/],
+  ["padding", /^padding(-.+)?$/], ["gap", /^(gap|row-gap|column-gap)$/], ["radius", /^border(-(top|bottom)-(left|right))?-radius$/], ["fill", /^background(-.+)?$/],
+  ["stroke", /^(border(-(top|right|bottom|left))?(-(color|width|style))?|outline(-.+)?)$/], ["effects", /^(box-shadow|filter|backdrop-filter|mix-blend-mode)$/], ["opacity", /^opacity$/],
+  ["type", /^(font(-.+)?|color|line-height|letter-spacing|text-(align|transform|decoration(-.+)?|indent|shadow)|white-space|word-spacing)$/]];
+const resetRowOf = (prop) => RESET_ROWS.find(([, re]) => re.test(prop))?.[0] || prop;
+/** The rows an instance's own element's override gives: [label, [what it takes out of the override]], in Design's order. */
+function resetRows(o) {
+  if (!o) return [];
+  const rows = new Map(), add = (label, take) => { if (!rows.has(label)) rows.set(label, []); rows.get(label).push(take); };
+  for (const prop of Object.keys(o.style || {})) add(resetRowOf(prop), ["style", prop]);
+  if (o.text != null || o.lines) add("text", ["text"]);
+  if (o.classes) add("classes", ["classes"]);
+  if (o.attrs?.style !== undefined) add("style", ["attrs", "style"]); // a whole style, the older form, until its next write-out
+  if (o.attrs?.class !== undefined) add("classes", ["attrs", "class"]);
+  for (const name of Object.keys(o.attrs || {})) if (name !== "style" && name !== "class") add(name, ["attrs", name]);
+  const order = [...RESET_ROWS.map(([n]) => n), "text", "classes"];
+  return [...rows].sort(([a], [b]) => (order.includes(a) ? order.indexOf(a) : 99) - (order.includes(b) ? order.indexOf(b) : 99));
+}
+/** An override with those parts taken out (null when nothing is left). */
+function withoutParts(o, takes) {
+  const out = structuredClone(o);
+  for (const [kind, name] of takes) {
+    if (kind === "text") { delete out.text; delete out.lines; }
+    else if (kind === "classes") delete out.classes;
+    else if (out[kind]) { delete out[kind][name]; if (!Object.keys(out[kind]).length) delete out[kind]; }
+  }
+  return Object.keys(out).length ? out : null;
+}
+function resetButton(screen, wrap, name, master, outer) {
+  const all = overridesOf(wrap, fromBody(master)), changed = Object.keys(all).length > 0;
+  const why = outer ? PART_OF(outer.getAttribute(INSTANCE)) : changed ? null : NOTHING_CHANGED;
+  return h("button", { type: "button", class: "quiet", id: "reset-instance", "aria-haspopup": "menu", disabled: !!why, title: why, onclick: (e) => resetMenu(e.currentTarget, screen, wrap, name, master) }, "Reset");
+}
+let resetMenuEl = null;
+const closeResetMenu = (back = null) => { resetMenuEl?.remove(); resetMenuEl = null; back?.focus({ preventScroll: true }); };
+function resetMenu(button, screen, wrap, name, master) {
+  if (resetMenuEl) return closeResetMenu(button);
+  const all = overridesOf(wrap, fromBody(master)), key = formOf(wrap, fromBody(master)) === "layer" ? wrap.getAttribute(OF) : null;
+  const run = (label, next) => { closeResetMenu(button); edit(screen, wrap, label, () => { fillInstance(wrap, fromBody(master), next); }); };
+  const row = (label, next) => h("button", { type: "button", role: "menuitem", onclick: () => run(label, next) }, h("span", {}, label.replace(` on ${name}`, "")));
+  const rows = key ? resetRows(all[key]).map(([what, takes]) => row(`Reset ${what} on ${name}`, (() => { const o = { ...all }, left = withoutParts(all[key], takes); if (left) o[key] = left; else delete o[key]; return o; })())) : [];
+  resetMenuEl = h("div", { class: "menu", id: "reset-menu", role: "menu", "aria-label": `Reset ${name}` }, row(`Reset all changes on ${name}`, {}), rows.length ? h("hr") : null, ...rows);
+  document.body.append(resetMenuEl);
+  // 4 px under its button, as wide as it at least, inside the window (L6).
+  const b = button.getBoundingClientRect(), m = resetMenuEl.getBoundingClientRect();
+  resetMenuEl.style.minWidth = `${Math.round(b.width)}px`;
+  resetMenuEl.style.left = `${Math.max(4, Math.min(b.left, innerWidth - m.width - 4))}px`;
+  resetMenuEl.style.top = `${b.bottom + 4 + m.height > innerHeight - 4 ? Math.max(4, b.top - 4 - m.height) : b.bottom + 4}px`;
+  const items = [...resetMenuEl.querySelectorAll("button")];
+  resetMenuEl.addEventListener("keydown", (k) => {
+    if (k.key === "Escape" || k.key === "Tab") { k.preventDefault(); k.stopPropagation(); return closeResetMenu(button); }
+    if (k.key !== "ArrowDown" && k.key !== "ArrowUp") return;
+    k.preventDefault();
+    items[(items.indexOf(document.activeElement) + (k.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+  });
+  const away = (e) => { if (resetMenuEl && !resetMenuEl.contains(e.target) && e.target !== button) { closeResetMenu(); removeEventListener("pointerdown", away, true); } };
+  addEventListener("pointerdown", away, true);
+  items[0]?.focus();
+}
+/** A component's body as saved, by its name, or null: what detach reads a nested instance's own key from. */
+const bodyOfComponent = (name) => { const m = componentNamed(name); return m ? savedBody(m) : null; };
+/** A component as its instances were last written from (component links spec, 2026-12-17, §5): as saved, unless an undo or a
+ *  redo of a "Followed" step put them back to another version of it (writtenFrom, its serialized text, page memory only). What
+ *  an instance's overrides are read against, by the save and by the Prototype tab, so the two never disagree. */
+const fromBodies = new WeakMap();
+function fromBody(master) {
+  const text = master.writtenFrom;
+  if (text == null || text === master.saved) return savedBody(master);
+  const kept = fromBodies.get(master);
+  if (kept?.text === text) return kept.body;
+  const body = new DOMParser().parseFromString(text, "text/html").body;
+  fromBodies.set(master, { text, body });
+  return body;
+}
+/** An instance written out again may be a new element (fillInstance: its tag changed with its form): it takes the old one's
+ *  session id, as "Followed its default" does, so the undo step and the selection still find it. Returns the element. */
+function sameId(screen, from, to) { if (to !== from) { const id = screen.ids.get(from); if (id) screen.ids.set(to, id); } return to; }
 /** Instances a model (or a pull from the canvas) left empty (<div data-bk-instance="Name"></div>) are filled from their
- *  component as saved. Returns how many. */
+ *  component as saved, in the layer form (C19: the component's one top element is the instance; a component with several top
+ *  elements is wrapped, Q-a). What the placeholder carried of its own (a model's class, style or attribute) becomes its top
+ *  element's override, its place declarations its place (Q-e, instances.js fillInstance). Returns how many. */
 function fillPlaceholders(screen) {
   let n = 0;
   for (const wrap of instancesIn(screen.doc)) {
     const master = componentNamed(wrap.getAttribute(INSTANCE));
-    if (!master || master === screen || wrap.firstElementChild) continue; // placed and filled already
-    fillInstance(wrap, savedBody(master), overridesOf(wrap, null)); n++;
+    if (!master || master === screen || !isPlaceholder(wrap)) continue; // placed and filled already (a layer-form text has no element in it, and has its key)
+    sameId(screen, wrap, fillInstance(wrap, savedBody(master), overridesOf(wrap, null), { form: "layer" }).el); n++;
   }
   return n;
 }
@@ -1217,54 +1647,111 @@ function followComponents(screen) {
   let n = 0;
   for (const wrap of instancesIn(screen.doc)) {
     const master = componentNamed(wrap.getAttribute(INSTANCE));
-    if (!master || master === screen || !wrap.firstElementChild || wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
-    const was = wrap.outerHTML;
-    fillInstance(wrap, savedBody(master), overridesOf(wrap, null));
-    if (wrap.outerHTML !== was) n++;
+    if (!master || master === screen || isPlaceholder(wrap) || wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
+    const was = wrap.outerHTML, edges = edgeless(wrap), kids = [...wrap.childNodes];
+    const put = sameId(screen, wrap, fillInstance(wrap, savedBody(master), overridesOf(wrap, null)).el); // in the form it is in: opening converts nothing (C8, Q-c)
+    // Nothing follows: its own nodes go back, so the screen's layers, the session ids and a selection inside it stay on live nodes
+    // (C7, C17), as a write-out does (suite43: a screen kept through a re-read had its layers on the fill's nodes, and a select of
+    // an inner part climbed to the instance). So is a fill that differs only in the white space at its edges (suite38).
+    if (put.outerHTML === was || (put === wrap && edgeless(put) === edges)) { if (put === wrap) wrap.replaceChildren(...kids); continue; }
+    n++;
   }
   return n;
 }
+/** An instance's markup without the white space at the edges inside it. A component's body read from a file ends in a line
+ *  break (what follows </html> is the body's), which a wrapped instance written out from it holds and one written by hand or by
+ *  a model may not: the two are the same instance, so opening or a save writes nothing for it (C8; suite38 check-instance-form). */
+function edgeless(el) {
+  const c = el.cloneNode(true);
+  const blank = (n) => n?.nodeType === 3 && !n.data.trim();
+  while (blank(c.childNodes[0])) c.childNodes[0].remove();
+  while (blank(c.childNodes[c.childNodes.length - 1])) c.childNodes[c.childNodes.length - 1].remove();
+  return c.outerHTML;
+}
 /** A component that changed since it was saved is written out again into every instance of it in the file, each with
- *  its overrides (what it differs in from the component as it was). Said: overrides whose layer the component lost. */
+ *  its overrides (what it differs in from the component as it was). Said: how many instances changed, and overrides whose layer
+ *  the component lost.
+ *  The write-outs join the undo step of the component's edit they follow when that edit is the newest step, so one ⌘Z takes the
+ *  change off the component and puts every instance back (owner, 2026-12-17, Q3 of the component links spec, V8); otherwise
+ *  (another edit came between) they are a step of their own, as before. Each records what its instances were written from and
+ *  to (from), so an undo or a redo leaves the next save reading their overrides against the version they show (fromBody). */
 function writeOutComponents() {
-  const lost = [], group = Date.now() + Math.random();
+  const lost = [], said = [], own = Date.now() + Math.random(), written = new Set(), keptOlder = new Set();
+  // The newest step's group, and the screens it changed by hand or by a model (not a follow): taken before any write-out is added.
+  const top = state.done ? state.history[state.done - 1] : null, newest = new Set();
+  if (top && top.group != null && !top.pageStep && !top.gap) for (let i = state.done - 1; i >= 0 && state.history[i].group === top.group; i--) if (!state.history[i].followed) newest.add(state.history[i].screen);
   for (const f of componentFrames()) {
     const master = state.screens.find((s) => s.file === f.file);
-    if (!master || !master.touched || serialize(master) === master.saved) continue;
-    const before = new DOMParser().parseFromString(master.saved || "", "text/html").body;
+    if (!master) continue;
+    const now = serialize(master), then = master.writtenFrom ?? master.saved ?? "";
+    if (!(master.touched && now !== master.saved) && then === now) continue;
+    const before = new DOMParser().parseFromString(then, "text/html").body, group = newest.has(master) ? top.group : own, from = { master, before: then, after: now };
+    let n = 0;
     for (const other of state.screens) {
       if (other === master) continue;
       let changed = false;
       for (const wrap of instancesIn(other.doc, f.component)) {
-        const was = wrap.outerHTML, id = idOf(other, wrap) || (snapshot(other, wrap), idOf(other, wrap)), snap = snapshot(other, wrap);
-        const gone = fillInstance(wrap, master.doc.body, overridesOf(wrap, before));
+        const was = wrap.outerHTML, edges = edgeless(wrap), id = idOf(other, wrap) || (snapshot(other, wrap), idOf(other, wrap)), snap = snapshot(other, wrap), kids = [...wrap.childNodes];
+        // An instance in the older, wrapped form becomes the layer form at this write-out when it can (Q-c, C19): its component has
+        // one top element, it is not inside another instance, and its wrap has no style or class of its own. Its wrap's other
+        // attributes become its top element's override (fillInstance). It is this instance's “Followed” step, undone with it, and
+        // the save's “Also changed in …” counts it. A wrap with a style or class of its own keeps the older form (Q2), said once.
+        // Only when something follows: a write-out that changes nothing on it (a save after an undo, its own override covering the
+        // change) converts nothing, so it pushes no step and never cuts off a redo (suite38, H5).
+        const form = turnsIntoLayer(wrap) ? "layer" : null, older = !form && keepsOlderForm(wrap), over = overridesOf(wrap, before);
+        let { el: put, lost: gone } = fillInstance(wrap, master.doc.body, over);
+        // Nothing follows (its own overrides cover the change): its own nodes go back, so the screen's layers, the session ids
+        // and a selection inside it stay on live nodes (C7, C17). Unchanged markup means the same element was filled in place.
+        // So is a fill that differs only in the white space at its edges inside (edgeless).
+        if (put.outerHTML === was || (put === wrap && edgeless(put) === edges)) { if (put === wrap) wrap.replaceChildren(...kids); continue; }
+        if (form) ({ el: put, lost: gone } = fillInstance(put, master.doc.body, over, { form }));
+        if (older) keptOlder.add(`${other.file}|${wrap.getAttribute(LAYER) || idOf(other, wrap)}|${wrap.getAttribute(INSTANCE)}`);
+        sameId(other, wrap, put);
         if (gone.length) lost.push(`${nameOf(other.file).label}: ${gone.length} ${gone.length === 1 ? "change" : "changes"} to ${f.component} could not be kept: that layer is no longer in the component.`);
-        if (wrap.outerHTML === was) continue;
         state.history.length = state.done; // undone like any edit: the instance goes back, and follows again at the next save
-        state.history.push({ screen: other, id, before: snap, after: snapshot(other, wrap), label: `Followed ${f.component}`, group, followed: true });
-        state.done++; changed = true;
+        state.history.push({ screen: other, id, before: snap, after: snapshot(other, put), label: `Followed ${f.component}`, group, followed: true, from });
+        state.done++; changed = true; n++;
       }
       if (changed) { other.layers = null; stampLayers(other, true); other.layers = null; other.touched = true; refresh(other, null, false, true); }
     }
+    master.writtenFrom = null; written.add(master);
+    // Said once per save, for a change made by hand; never for a model's (C6).
+    const last = state.history.slice(0, state.done).findLast((x) => x.screen === master && !x.followed);
+    if (n && !BY_MODEL.test(last?.label || "")) said.push(`Also changed in ${n} ${n === 1 ? "instance" : "instances"} of ${f.component}.`);
   }
-  // Every instance saved now says what it changes on its component (its overrides), against the component as saved:
-  // what the Claude canvas draws an instance from, and what a file opened again writes it out from.
+  // Every instance saved now says what it changes on its component (its overrides), against the component as its instances
+  // were written from: what the Claude canvas draws an instance from, and what a file opened again writes it out from.
   for (const f of componentFrames()) {
     const master = state.screens.find((s) => s.file === f.file);
-    if (!master || (master.touched && serialize(master) !== master.saved)) continue; // written out above, overrides and all
+    if (!master || written.has(master)) continue; // written out above, overrides and all
     for (const other of state.screens) {
       if (other === master || !other.touched || serialize(other) === other.saved) continue;
       for (const wrap of instancesIn(other.doc, f.component)) {
         if (wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
-        const o = overridesOf(wrap, savedBody(master));
+        const o = overridesOf(wrap, fromBody(master));
         if (Object.keys(o).length) wrap.setAttribute(OVERRIDES, JSON.stringify(o)); else wrap.removeAttribute(OVERRIDES);
       }
     }
   }
-  if (lost.length) notify(lost.slice(0, 3).join(" "));
+  // Said once per instance in a session (Q2): the ones that keep the older form because their wrap has a style or class of its own.
+  const fresh = [...keptOlder].filter((k) => !olderSaid.has(k));
+  for (const k of fresh) olderSaid.add(k);
+  const byName = new Map();
+  for (const k of fresh) { const name = k.split("|").slice(2).join("|"); byName.set(name, (byName.get(name) || 0) + 1); }
+  for (const [name, n] of byName) said.push(KEPT_OLDER(n, name)); // one sentence per component, in the same toast
+  if (said.length || lost.length) notify([...said, ...lost.slice(0, 3)].join(" "));
 }
-async function sectionChange(url, body, done) { // read the file again after: what is unsaved is saved first
+// Q2's words, said once per instance per session (olderSaid, by screen and layer id: page memory only): nothing of the wrap's own
+// style is lost (D4).
+const KEPT_OLDER = (n, name) => (n === 1 ? `One instance of ${name} stays in the older form, so what was set on it isn’t lost.` : `${n} instances of ${name} stay in the older form, so what was set on them isn’t lost.`); // ux, 2026-12-17
+const olderSaid = new Set();
+/** An older wrapped instance that would become the layer form but for a style or class on its wrap (Q2). */
+const keepsOlderForm = (wrap) => (wrap.hasAttribute("style") || wrap.hasAttribute("class")) && !wrap.parentElement?.closest(`[${INSTANCE}]`) && (() => { const body = bodyOfComponent(wrap.getAttribute(INSTANCE)); return !!body && !!oneTopOf(body) && formOf(wrap, body) === "wrap"; })();
+async function sectionChange(url, body, done) { return written(sectionChangeNow(url, body, done)); } // in flight, a quit waits for it (written)
+async function sectionChangeNow(url, body, done) { // read the file again after: what is unsaved is saved first
   if (unsaved().length) await save({ auto: true });
+  const refused = refusedIn(state.screens);
+  if (refused.length) return notify(`“${screenLabel(refused[0])}” isn’t saved, so nothing was changed. ${WHY_ONE}`, ["⌘Z", "Undo"]); // as pageChange (#39 §2)
   const res = await post(url, { flow: state.flow, page: state.page, ...body });
   if (!res.ok) return notify(`It could not be done: ${await refusal(res)}`);
   const out = await res.json();
@@ -1283,14 +1770,16 @@ function addFrame(section) {
   for (const x of [w, hh]) x.addEventListener("input", () => { preset.value = SIZES.find(([, f]) => f().join() === `${w.value},${hh.value}`)?.[0] || "custom"; });
   const error = h("p", { class: "error", hidden: true });
   dialog.append(h("form", { method: "dialog", onsubmit: (e) => { e.preventDefault(); whileBusy($("frame-create"), async () => {
-    const out = await post("/api/frame/create", { flow: state.flow, page: state.page, section: section.id, name: name.value.trim(), width: Number(w.value), height: Number(hh.value) });
+    const out = await written(post("/api/frame/create", { flow: state.flow, page: state.page, section: section.id, name: name.value.trim(), width: Number(w.value), height: Number(hh.value) }));
     if (!out.ok) { error.textContent = await refusal(out); error.hidden = false; return; }
     const made = await out.json(); dialog.close();
     if (unsaved().length) await save({ auto: true });
     await openFlow(state.flow, true);
     const item = canvas.items.find((it) => it.frame.screen.file === made.file);
     if (item) { select(item); canvas.focus(item); }
-    notify(`“${made.name}” added. Select it and say in the chat what to build there.`);
+    // The chat only when a model is ready to be asked (C3 §2): otherwise nothing about the chat, a model or a reason (M1, M2).
+    const ready = chosen(state.model).status === "ready" && modelState()?.network?.status !== "offline";
+    notify(ready ? `“${made.name}” added. Select it and say in the chat what to build there.` : `“${made.name}” added.`);
   }, "Adding…"); } },
     h("h2", {}, section.title ? `New frame in “${section.title}”` : "New frame"),
     h("label", { class: "field" }, h("span", {}, "Name"), name),
@@ -1324,7 +1813,7 @@ function renameSection(section) {
   const finish = async (keep) => {
     if (done) return; done = true;
     if (!keep || field.value.trim() === section.title) return renderLeft();
-    const res = await whileBusy(field, () => post("/api/section/rename", { flow: state.flow, page: state.page, section: section.id, title: field.value.trim() }));
+    const res = await whileBusy(field, () => written(post("/api/section/rename", { flow: state.flow, page: state.page, section: section.id, title: field.value.trim() })));
     if (!res.ok) { notify(`It could not be renamed: ${await refusal(res)}`); return renderLeft(); }
     section.title = (await res.json()).title; renderLeft(); build();
   };
@@ -1348,7 +1837,7 @@ async function frameEdit(f, fields, label) {
   const step = { pageStep: true, frameEdit: true, file: f.file, before, after: fields, instances: null, label };
   pageBusy = true;
   try {
-    if (!(await frameSet(step, true))) return;
+    if (!(await written(frameSet(step, true)))) return;
     state.history.length = state.done; state.history.push(step); state.done++;
     renderEdits();
   } finally { pageBusy = false; }
@@ -1363,12 +1852,319 @@ async function frameSet(step, forward) {
     step.instances = [];
     for (const s of state.screens) for (const w of instancesIn(s.doc, was)) {
       const before = snapshot(s, w);
-      now ? w.setAttribute(INSTANCE, now) : detach(w);
+      now ? w.setAttribute(INSTANCE, now) : detach(w, bodyOfComponent);
       step.instances.push({ screen: s, id: idOf(s, w), before, after: snapshot(s, w) });
     }
   } else for (const x of step.instances) putBack(x.screen, x.id, forward ? x.after : x.before);
   for (const s of new Set(step.instances.map((x) => x.screen))) { s.touched = true; refresh(s, null, false, true); }
   return true;
+}
+// ── Create component (⌥⌘K) and Replace with component…, by hand (canvas-create-component-spec.md; owner, 2026-12-17, "ok";
+// PRINCIPLES C20, C21). No model call (M1); all of it works offline (M2). A layer becomes a component as Figma's ⌥⌘K makes one,
+// except where the main goes: a Baker component is a whole frame, so the main is a new frame in a section titled “Components”
+// on the layer's page, and the layer's place becomes its first instance, in the layer form (C19), with the layer's own id
+// (departure 1, §9). One undo step: the frame, the section if it was made, and the place (componentSet).
+const COMPONENTS_TITLE = "Components";
+// What a layer takes from the elements around it in its screen, that the main frame's body is given (Q3): text only.
+const INHERITS = ["font-family", "font-size", "font-weight", "line-height", "letter-spacing", "color", "direction"];
+const CREATE_WORDS = {
+  none: "Select a layer to make it a component.",
+  screen: "A screen can’t be a component. Select a layer in it, or a frame.",
+  root: "The screen’s top layer can’t be a component. Select a layer inside it.",
+  many: "Select one layer to make it a component.",
+  drawn: "Drawn by the design system. It can’t be made a component.",
+  self: (name) => `${name} can’t hold an instance of itself.`,
+  already: (frame, name) => `“${frame}” is already the component ${name}.`,
+  made: (name) => `${name} is a component now. Its main is in “${COMPONENTS_TITLE}”.`,
+  gone: "Claudesign didn’t answer. Check that it’s still running.",
+  // A layer that isn't drawn (display:none, its own or around it): its main would be an empty box (ux ruling 3, 2026-12-18). A
+  // departure from Figma, where a hidden layer can be made a component: here the main's size is the layer's drawn box.
+  hidden: "This layer isn’t shown on the screen, so it can’t be made a component.",
+};
+/** A component's name from a layer's name (§5): accents off, each word capitalised and joined, at most 40 characters, “Component”
+ *  when nothing is left or it starts with a digit; then made unique in the file (TabBar2, TabBar3…). */
+function componentNameFrom(name, taken = new Set(componentFrames().map((f) => f.component))) {
+  const words = String(name || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").split(/[^A-Za-z0-9]+/).filter(Boolean);
+  let base = words.map((w) => w[0].toUpperCase() + w.slice(1)).join("").slice(0, 40);
+  if (!/^[A-Z]/.test(base)) base = "Component";
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n++) { const next = `${base.slice(0, 40 - String(n).length)}${n}`; if (!taken.has(next)) return next; }
+}
+/** The components a part of the file holds, through the instances in it and the instances in those components' mains. */
+function componentsHeld(root, seen = new Set()) {
+  for (const w of [root, ...root.querySelectorAll(`[${INSTANCE}]`)]) {
+    const n = w.getAttribute?.(INSTANCE);
+    if (!n || seen.has(n)) continue;
+    seen.add(n);
+    const m = componentNamed(n);
+    if (m) componentsHeld(m.doc.body, seen);
+  }
+  return seen;
+}
+/** Why ⌥⌘K can't act on the selection, or "" (§3.3): the key's toast and the menu row's tooltip. A frame is no refusal (§3.2). */
+function createOff(sel = state.sel) {
+  if (!sel) return CREATE_WORDS.none;
+  if (state.multi?.length > 1) return CREATE_WORDS.many;
+  const screen = sel.item.frame.screen, el = sel.el;
+  if (sel.item.held) return HELD_FIRST;
+  if (!el) return frameOf(screen.file) ? "" : CREATE_WORDS.screen;
+  if (sel.item.frame.stuck) return reloading(sel.item.frame) ? RELOAD_LAYER : STUCK_LAYER;
+  if (isDrawn(el)) return CREATE_WORDS.drawn;
+  const part = el.parentElement?.closest(`[${INSTANCE}]`);
+  if (part) return PART_OF(part.getAttribute(INSTANCE));
+  if (el.parentElement === screen.doc.body) return CREATE_WORDS.root;
+  const own = frameOf(screen.file)?.component;
+  if (own && componentsHeld(el).has(own)) return CREATE_WORDS.self(own);
+  return "";
+}
+/** ⌥⌘K and the menus' Create component: the selected layer made a component, or the selected frame. Nothing is written when it
+ *  is refused, and the reason is said where the designer is looking (F6, F7). */
+/** The main being made by createFromLayer, while the file is read again and saved: { flow, file, fill(screen), done }. */
+let makingMain = null;
+/** A read of the file (openFlowNow) puts the main's layer into its screen before anything is drawn: once per screen object. */
+function fillMain(screens) {
+  const m = makingMain, s = m && state.flow === m.flow && screens.find((x) => x.file === m.file); // its own file only
+  if (!s || m.done.has(s)) return;
+  m.fill(s); m.done.add(s);
+}
+/** The styles in force for a layer, for its main's head (ux ruling, 2026-12-19): every <style> in the screen outside the layer, in
+ *  document order (the head's, then each one in the body wherever it sits: a <style> applies to the whole page, D2), and each
+ *  stylesheet <link> in the head. One inside the layer travels in its body. Never the title, a script, or anything of Baker's own
+ *  (D3). Selectors are not rewritten (C8): a rule through an ancestor (.app > nav) doesn't match in the main. */
+function sheetsFor(doc, el) {
+  const own = (n) => [...n.attributes].some((a) => a.name.startsWith("data-bk-"));
+  const sheet = (n) => n.localName === "link" && (n.getAttribute("rel") || "").toLowerCase().split(/\s+/).includes("stylesheet");
+  const head = [...(doc.head?.children || [])].filter((n) => (n.localName === "style" || sheet(n)) && !own(n));
+  return [...head, ...[...doc.body.querySelectorAll("style")].filter((n) => !el.contains(n) && !own(n))];
+}
+async function createComponent() {
+  if (looking() || focus || state.ui === "comments" || state.view !== "editor" || pageBusy) return;
+  const why = createOff();
+  if (why) return void notify(why);
+  const sel = state.sel, screen = sel.item.frame.screen;
+  if (!sel.el) { // a whole frame becomes the component (§3.2): its Component field's own step
+    const f = frameOf(screen.file);
+    if (f.component) return void notify(CREATE_WORDS.already(f.name, f.component));
+    return setComponent(f, componentNameFrom(f.name));
+  }
+  return written(createFromLayer(sel.item, screen, sel.el));
+}
+async function createFromLayer(item, screen, el) {
+  const layer = findLayer(layersOf(screen), el), name = componentNameFrom(layer?.name), lid = el.getAttribute(LAYER);
+  const label = `Create component ${name}`, flow = state.flow;
+  pageBusy = true;
+  try {
+    // Read first, nothing written yet: its box (the frame's size) and what it inherits (the main's body, Q3).
+    const [box, inherits, shown] = await Promise.all([rectOf(item.frame, el), inheritedOf(item.frame, el, INHERITS), shownOf(item.frame, el)]);
+    if (shown === false) return void notify(CREATE_WORDS.hidden); // nothing saved, written or stepped yet (C8, V11); a box of no size is allowed (the 40 px floor)
+    const size = (v) => Math.max(40, Math.min(4000, Math.round(v || 0)));
+    const page = pageOfFile(screen.file) || shownPage(), before = new Set(page.sections.map((x) => x.id));
+    if (unsaved().length) await save({ auto: true }); // the file is read again below: what is unsaved is saved first, as Add frame does
+    if (refusedIn(state.screens).length) return void notify(`“${screenLabel(refusedIn(state.screens)[0])}” isn’t saved, so nothing was changed. ${WHY_ONE}`);
+    let res = await post("/api/frame/create", { flow, page: page.id, title: COMPONENTS_TITLE, name, width: size(box?.width), height: size(box?.height) }).catch(() => null);
+    if (!res) return void notify(CREATE_WORDS.gone);
+    if (!res.ok) return void notify(`${name} wasn’t made: ${await refusal(res)}`);
+    const made = await res.json();
+    res = await post("/api/frame/update", { flow, file: made.file, component: name }).catch(() => null);
+    if (!res?.ok) { await post("/api/frame/delete", { flow, file: made.file }).catch(() => null); return void notify(res ? `${name} wasn’t made: ${await refusal(res)}` : CREATE_WORDS.gone); }
+    // The main: the layer's markup, its ids kept, as its body's only child; its body takes what the layer inherited (Q3); its head
+    // the styles in force for it (sheetsFor). Put into the main's screen by the read below, before its frame is first drawn
+    // (fillMain), so the frame is drawn once, from what it holds. suite43: a redraw after the save still left the main's frame
+    // empty in Chromium. One stays filled until it is saved: a re-read meanwhile fills its own copy too.
+    const source = el, sheets = sheetsFor(screen.doc, el), decls = INHERITS.map((p) => [p, inherits?.[p]]).filter(([, v]) => v);
+    const filled = new WeakSet();
+    makingMain = { flow, file: made.file, done: filled, fill: (s) => {
+      s.doc.body.replaceChildren(s.doc.importNode(source, true));
+      if (decls.length) s.doc.body.setAttribute("style", [...declarations(s.doc.body.getAttribute("style") || "").filter(([p]) => !INHERITS.includes(p)), ...decls].map(([p, v]) => `${p}: ${v}`).join("; "));
+      // Copied once, here, verbatim; a link the main's head already has (the system's own, from its shell) isn't copied again.
+      const has = new Set([...s.doc.head.children].map((n) => n.outerHTML));
+      for (const n of sheets) if (!has.has(n.outerHTML)) s.doc.head.append(s.doc.importNode(n, true));
+      s.layers = null; s.touched = true;
+    } };
+    const placeIn = () => { const x = state.screens.find((s) => s.file === screen.file); return x && lid ? x.doc.querySelector(`[${LAYER}="${CSS.escape(lid)}"]`) : null; };
+    let master, place;
+    try {
+      await openFlow(flow, true, true); // the new frame and section, as the server has them; the view stays (L5)
+      master = state.screens.find((s) => s.file === made.file);
+      if (!master || !filled.has(master) || !placeIn()) return void notify(CREATE_WORDS.gone);
+      await save({ auto: true });
+      master = state.screens.find((s) => s.file === made.file) || master; // a re-read during the save filled its own copy
+      place = placeIn();
+    } finally { makingMain = null; }
+    if (!place || serialize(master) !== master.saved) return void notify(CREATE_WORDS.gone);
+    const at = state.screens.find((s) => s.file === screen.file);
+    master.writtenFrom = null; // written: its first save makes no write-out (§6)
+    // The place: the first instance, in the layer form, with no overrides, its own id (§3.1). Its states follow where identical.
+    const wrap = place.cloneNode(true);
+    wrap.setAttribute(INSTANCE, name);
+    // Tied by its main's key as the layer form is, so it is filled as an instance already in that form: its own attributes are its
+    // main's, not overrides (a model's placeholder's own become overrides; suite42: aria-label “Main” was one).
+    const key = rootKeyOf(master.doc.body);
+    if (key !== null) wrap.setAttribute(OF, key);
+    const next = fillInstance(wrap, master.doc.body, {}, { form: "layer" }).el, from = state.done;
+    // Its states' sentence joins the toast below, so one notice says both (§3.1 step 5, §11 check 13): written as a batch, drawn after.
+    const b = (batch = { screens: new Set(), states: 0 });
+    let done;
+    try { done = replace(at, place, next, label, next); } finally { batch = null; }
+    for (const s of b.screens) refresh(s, s === at ? next : null, s === at, s !== at);
+    if (!done) return;
+    // The place's change and the states that followed are one step with the frame: taken out of the history into a page step.
+    const edits = state.history.splice(from), f = frameOf(made.file), sec = page.sections.find((x) => x.id === made.section);
+    const step = { pageStep: true, componentStep: true, label, frame: f, page: page.id, section: made.section, index: sec ? sec.frames.indexOf(f) : 0, screen: master, edits,
+      madeSection: before.has(made.section) ? null : { id: made.section, title: sec?.title ?? COMPONENTS_TITLE, index: page.sections.indexOf(sec) } };
+    state.history.push(step); state.done = from + 1;
+    renderEdits();
+    notify(b.states ? `${CREATE_WORDS.made(name)} ${alsoIn(b.states)}` : CREATE_WORDS.made(name), ["⌘Z", "Undo"]);
+  } finally { pageBusy = false; }
+}
+/** Create component undone (forward false) or done again: the frame goes to the file's history and comes back with the same file,
+ *  the section made with it goes and comes back with the same id, and the place is put back or written again. The selection
+ *  ends on the place (C7). */
+async function componentSet(step, forward) {
+  const page = state.pages.find((p) => p.id === step.page);
+  if (!forward) {
+    if (!(await frameGone(step))) return false;
+    if (step.madeSection && page) {
+      const res = await post("/api/section/delete", { flow: state.flow, page: step.page, section: step.madeSection.id });
+      if (res.ok) { page.sections = page.sections.filter((x) => x.id !== step.madeSection.id); build({ still: true }); renderLeft(); }
+    }
+    for (const e of [...step.edits].reverse()) refresh(e.screen, putBack(e.screen, e.id, e.before), false, e.followed || false);
+  } else {
+    if (step.madeSection && page && !page.sections.some((x) => x.id === step.madeSection.id)) {
+      const res = await post("/api/section/create", { flow: state.flow, page: step.page, title: step.madeSection.title, id: step.madeSection.id });
+      if (!res.ok) { notify(`${step.label.replace(/^Create component /, "")} wasn’t made again: ${await refusal(res)}`); return false; }
+      page.sections.splice(Math.min(step.madeSection.index, page.sections.length), 0, { id: step.madeSection.id, title: step.madeSection.title, frames: [] });
+    }
+    if (!(await frameBack(step))) return false; // the canvas is built again there, with the section and the frame
+    for (const e of step.edits) refresh(e.screen, putBack(e.screen, e.id, e.after), false, e.followed || false);
+  }
+  return true;
+}
+// ── Replace with component… (§4): each selected layer becomes an instance of a component of the file, what differs from the main
+// kept as its overrides (texts, attributes, style by declaration, classes by name), matched by structure, never by class or name
+// (D1). A departure from Figma, whose Swap takes only instances (§9, 2; Q2 yes): it is the one way by hand that keeps each
+// screen's own current tab.
+const REPLACE_WORDS = {
+  whole: "Select a layer to replace it with a component.",
+  none: "This file has no components yet. Make one with ⌥⌘K.",
+  other: "This file has no other component yet. Make one with ⌥⌘K.",
+  one: (layer, name) => `Replace “${layer}” with ${name}`,
+  many: (n, name) => `Replace ${n} layers with ${name}`,
+  done: (n, name) => (n === 1 ? `Replaced with ${name}.` : `Replaced ${n} layers with ${name}.`),
+  lost: (n, name) => (n === 1 ? `1 part wasn’t kept: ${name} has nothing in its place.` : `${n} parts weren’t kept: ${name} has nothing in their place.`),
+};
+/** What Replace acts on: the selected layers, or the one selected. */
+const replaceTargets = () => (state.multi?.length > 1 ? state.multi : state.sel ? [state.sel] : []);
+/** The components a list of layers can be replaced with, sorted by name: not one that would hold itself (a layer in its own main,
+ *  or in a main it holds), nor the one every selected layer is already an instance of. */
+function pickable(list = replaceTargets()) {
+  return componentFrames().filter((f) => {
+    const master = state.screens.find((s) => s.file === f.file);
+    if (!master || list.every((m) => m.el?.getAttribute(INSTANCE) === f.component)) return false;
+    return !list.some((m) => { const own = frameOf(m.item.frame.screen.file)?.component; return own && (own === f.component || componentsHeld(master.doc.body).has(own)); });
+  }).sort((a, b) => a.component.localeCompare(b.component));
+}
+/** Why Replace with component… is off for the selection, or "" (§4.3, §4.5): the row's tooltip, and said if it is chosen. */
+function replaceOff(list = replaceTargets()) {
+  if (!list.length) return CREATE_WORDS.none;
+  for (const m of list) {
+    if (m.item.held) return HELD_FIRST;
+    if (!m.el) return REPLACE_WORDS.whole;
+    if (m.item.frame.stuck) return reloading(m.item.frame) ? RELOAD_LAYER : STUCK_LAYER;
+    if (isDrawn(m.el)) return CREATE_WORDS.drawn;
+    const part = m.el.parentElement?.closest(`[${INSTANCE}]`);
+    if (part) return PART_OF(part.getAttribute(INSTANCE));
+    if (m.el.parentElement === m.item.frame.screen.doc.body) return CREATE_WORDS.root;
+  }
+  if (!componentFrames().length) return REPLACE_WORDS.none;
+  if (!pickable(list).length) { const own = list.map((m) => frameOf(m.item.frame.screen.file)?.component).find(Boolean); return own ? CREATE_WORDS.self(own) : REPLACE_WORDS.other; }
+  return "";
+}
+/** A layer as an instance of a component (its main's body as saved): the layer and the component walked side by side, child by
+ *  child, scripts aside; two elements match when they have the same tag at the same place under matched parents. What a matched
+ *  element differs in is kept as an override (overridesOf, the save's own rule); an element with no match is not kept, and
+ *  counted. The instance keeps the layer's id and where it sits. Returns { el, lost }. */
+function asInstanceOf(el, body, name) {
+  const doc = el.ownerDocument, skip = (c) => /^(script|noscript)$/i.test(c.localName), kids = (e) => [...e.children].filter((c) => !skip(c));
+  const ph = doc.createElement("div");
+  ph.setAttribute(INSTANCE, name);
+  const keyed = fillInstance(ph, body, {}, { form: "layer" }).el; // the component's keys, laid out as its instance has them
+  if (!keyed.hasAttribute(OF) || keyed.localName !== el.localName) {
+    // Another tag at the top, or a component of several top elements: nothing of the layer matches; where it sits is kept.
+    const fresh = doc.createElement("div"), place = declarations(el.getAttribute("style") || "").filter(([p]) => isPlace(p));
+    fresh.setAttribute(INSTANCE, name);
+    if (el.hasAttribute(LAYER)) fresh.setAttribute(LAYER, el.getAttribute(LAYER));
+    if (place.length) fresh.setAttribute("style", place.map(([p, v]) => `${p}: ${v}`).join("; "));
+    return { el: fillInstance(fresh, body, {}, { form: "layer" }).el, lost: kids(el).length };
+  }
+  let lost = 0;
+  const copy = el.cloneNode(true);
+  copy.removeAttribute(OVERRIDES); // an instance swapped: its old overrides are of another component's keys
+  const match = (a, b) => {
+    a.setAttribute(OF, b.getAttribute(OF));
+    if (a !== copy) { a.removeAttribute(LAYER); a.removeAttribute(INSTANCE); }
+    const bk = kids(b);
+    kids(a).forEach((c, i) => {
+      const d = bk[i];
+      if (!d || d.localName !== c.localName) { lost++; c.remove(); }
+      else if (d.hasAttribute(INSTANCE)) c.replaceWith(d.cloneNode(true)); // an instance inside the component: as the component has it
+      else match(c, d);
+    });
+  };
+  match(copy, keyed);
+  copy.setAttribute(INSTANCE, name);
+  return { el: fillInstance(copy, body, overridesOf(copy, body), { form: "layer" }).el, lost };
+}
+/** Replace the selected layers with an instance of a component: one undo step for all of them, on one screen or several (V8),
+ *  each default's states following; the selection stays on the same places, now instances (C7); the view doesn't move. */
+function replaceWith(name, list = replaceTargets()) {
+  const why = replaceOff(list);
+  if (why) return void notify(why);
+  const master = componentNamed(name);
+  if (!master || !pickable(list).some((f) => f.component === name)) return;
+  const body = savedBody(master), group = Date.now() + Math.random(), from = state.done, keep = list.map((m) => ({ item: m.item, id: idOf(m.item.frame.screen, m.el) }));
+  const b = (batch = { screens: new Set(), states: 0 });
+  let lost = 0, done = 0;
+  try {
+    for (const { item, el } of list) {
+      const screen = item.frame.screen, layer = findLayer(layersOf(screen), el)?.name || el.localName, made = asInstanceOf(el, body, name);
+      if (replace(screen, el, made.el, REPLACE_WORDS.one(layer, name), made.el, group)) { done++; lost += made.lost; }
+    }
+  } finally { batch = null; }
+  if (!done) return;
+  if (done > 1) for (const st of state.history.slice(from, state.done)) if (!st.followed) st.label = REPLACE_WORDS.many(done, name);
+  notify([REPLACE_WORDS.done(done, name), lost ? REPLACE_WORDS.lost(lost, name) : "", b.states ? alsoIn(b.states) : ""].filter(Boolean).join(" "), ["⌘Z", "Undo"]);
+  Promise.all([...b.screens].map((s) => refresh(s, null, false, true))).then(() => {
+    const els = keep.map(({ item, id }) => { const n = [...item.frame.screen.doc.querySelectorAll("*")].find((x) => item.frame.screen.ids.get(x) === id); return n && { item, el: n }; }).filter(Boolean);
+    if (els.length > 1) setMany(els); else if (els.length) select(els[0].item, els[0].el);
+  });
+}
+/** The picker (§4.3): a menu of the file's components at the point the menu was, a search field heading it past 8. ↑↓ move,
+ *  Enter or a press chooses, Esc or a press outside closes it with nothing changed; the focus goes back where it was (F3). */
+function componentPicker(x, y, back = null) {
+  document.querySelector(".page-menu")?.remove();
+  const list = replaceTargets(), all = pickable(list), pageOf = (f) => state.pages.find((p) => p.sections.some((sec) => sec.frames.includes(f))), here = state.pages.find((p) => p.id === state.page);
+  const close = (choose = null) => { menu.remove(); removeEventListener("pointerdown", away, true); (back?.isConnected ? back : document.body).focus?.({ preventScroll: true }); if (choose) replaceWith(choose, list); };
+  const rows = h("div", { class: "rows" });
+  const fill = (q = "") => rows.replaceChildren(...all.filter((f) => f.component.toLowerCase().includes(q.trim().toLowerCase())).map((f) => {
+    const p = pageOf(f);
+    return h("button", { type: "button", role: "menuitem", onclick: () => close(f.component) }, h("span", {}, icon("component", { size: 14 }), h("span", { class: "name" }, f.component)), p && p !== here ? h("span", { class: "page" }, p.name) : null);
+  }));
+  const find = all.length > 8 ? h("input", { type: "search", class: "find", placeholder: "Find a component", "aria-label": "Find a component", spellcheck: "false", oninput: (e) => fill(e.target.value) }) : null;
+  fill();
+  const menu = h("div", { class: "menu page-menu component-pick", role: "menu", "aria-label": "Replace with component" }, find, rows);
+  document.body.append(menu);
+  const m = menu.getBoundingClientRect();
+  menu.style.left = Math.max(4, Math.min(x, innerWidth - m.width - 4)) + "px"; menu.style.top = Math.max(4, Math.min(y, innerHeight - m.height - 4)) + "px";
+  (find || rows.querySelector("button"))?.focus();
+  const away = (e) => { if (!menu.contains(e.target)) close(); };
+  addEventListener("pointerdown", away, true);
+  menu.addEventListener("keydown", (e) => {
+    const buttons = [...rows.querySelectorAll("button")], at = buttons.indexOf(document.activeElement);
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const n = e.key === "ArrowDown" ? (at < 0 ? 0 : Math.min(at + 1, buttons.length - 1)) : at <= 0 ? -1 : at - 1; (n < 0 ? find || buttons[0] : buttons[n])?.focus(); }
+    else if (e.key === "Enter" && e.target === find && buttons.length) { e.preventDefault(); buttons[0].click(); }
+  });
 }
 /** A frame's name, size or component name, on the server. False, the field shown again as it was, when it is refused. */
 async function updateFrame(file, fields) {
@@ -1391,7 +2187,7 @@ let startWrites = Promise.resolve(); // one after another: an undo never overtak
 /** Writes a page's start ("" takes it off), and draws what shows it. Resolves null when written, else why not. */
 function writeStart(pageId, file) {
   const flow = state.flow;
-  const run = startWrites.then(async () => {
+  const run = written(startWrites.then(async () => {
     let res = null;
     try { res = await post("/api/page/update", { flow, page: pageId, start: file }); } catch {}
     if (!res) return "Claudesign did not answer. Check that it is still running";
@@ -1399,7 +2195,7 @@ function writeStart(pageId, file) {
     const out = await res.json(), page = state.flow === flow && state.pages?.find((p) => p.id === out.page);
     if (page) { keepStart(page, out.start); renderRight(); canvas.draw(); }
     return null;
-  });
+  }));
   startWrites = run.catch(() => {});
   return run;
 }
@@ -1495,7 +2291,7 @@ async function setPreviewDevice(page, id, field) {
   if (!page || id === (previewOf(page)?.id || "")) return;
   const why = await whileBusy(field, async () => {
     let res = null;
-    try { res = await post("/api/page/update", { flow, page: page.id, previewDevice: id }); } catch {}
+    try { res = await written(post("/api/page/update", { flow, page: page.id, previewDevice: id })); } catch {}
     if (!res) return "Claudesign did not answer. Check that it is still running";
     if (!res.ok) return refusal(res);
     const out = await res.json(), kept = state.flow === flow && state.pages?.find((p) => p.id === out.page);
@@ -1548,24 +2344,25 @@ const frameLabel = (f) => f.name || readable(f.file.replace(/\.html$/, ""));
 async function frameGone(step) {
   const why = await saveBeforeGone();
   if (why) { notify(`“${frameLabel(step.frame)}” wasn’t deleted. ${why}`); return false; }
-  const res = await post("/api/frame/delete", { flow: state.flow, file: step.frame.file });
+  const res = await written(post("/api/frame/delete", { flow: state.flow, file: step.frame.file }));
   if (!res.ok) { notify(`“${frameLabel(step.frame)}” wasn’t deleted. ${await refusal(res)}`); return false; }
   const out = await res.json(), page = state.pages.find((p) => p.id === out.page);
   step.removed = out.removed;
   if (page && "start" in out) keepStart(page, out.start);
   for (const p of state.pages) for (const x of p.sections) x.frames = x.frames.filter((f) => f.file !== step.frame.file);
   state.screens = state.screens.filter((s) => s !== step.screen);
+  if (step.screen.held) { step.heldEntry = heldOf(step.frame.file) || step.heldEntry; state.held.delete(step.frame.file); } // a held frame deletes as any frame (#39 §5); it comes back held
   select(null); build(); renderLeft();
   return true;
 }
 async function frameBack(step) {
-  const res = await post("/api/frame/restore", { flow: state.flow, removed: step.removed });
+  const res = await written(post("/api/frame/restore", { flow: state.flow, removed: step.removed }));
   if (!res.ok) { notify(`“${frameLabel(step.frame)}” wasn’t brought back. ${await refusal(res)}`); return false; }
   const out = await res.json(), back = state.pages.find((p) => p.id === out.page);
   if (back && "start" in out) keepStart(back, out.start);
   const page = state.pages.find((p) => p.id === step.page) || state.pages[0], section = page.sections.find((x) => x.id === step.section) || page.sections[0];
   section.frames.splice(Math.min(step.index, section.frames.length), 0, step.frame);
-  state.screens.push(step.screen);
+  if (step.screen.held) state.held.set(step.frame.file, step.heldEntry); else state.screens.push(step.screen);
   if (state.page !== page.id) state.page = page.id;
   select(null); build(); renderLeft();
   return true;
@@ -1578,7 +2375,7 @@ async function deleteFrame(item) {
   try {
     const page = state.pages.find((p) => p.sections.some((x) => x.frames.includes(f))), section = page.sections.find((x) => x.frames.includes(f));
     const step = { pageStep: true, frameStep: true, frame: f, page: page.id, section: section.id, index: section.frames.indexOf(f), screen: item.frame.screen, label: `Delete frame “${f.name}”` };
-    if (!(await frameGone(step))) return;
+    if (!(await written(frameGone(step)))) return; // the whole step, its screen save included (Canvas)
     state.history.length = state.done; state.history.push(step); state.done++;
     renderEdits(); notify(`“${f.name}” deleted. ⌘Z brings it back.`);
   } finally { pageBusy = false; }
@@ -1593,7 +2390,7 @@ function renamePage(page) {
     if (done) return; done = true;
     const name = field.value.trim();
     if (!keep || !name || name === page.name) return renderLeft();
-    const res = await whileBusy(field, () => post("/api/page/rename", { flow: state.flow, page: page.id, name }));
+    const res = await whileBusy(field, () => written(post("/api/page/rename", { flow: state.flow, page: page.id, name })));
     if (!res.ok) { notify(`It could not be renamed: ${await refusal(res)}`); return renderLeft(); }
     page.name = (await res.json()).name; renderLeft();
   };
@@ -1602,12 +2399,13 @@ function renamePage(page) {
   row.replaceWith(field); field.focus(); field.select();
 }
 /** A blank screen is hidden only while page memory says a build that will fill it is running in this file (4b.1 §7, S4-B4): a
- *  build whose rows have it not yet built, or a quick start making its file. Nothing stored counts (not the chat, nor a failed
+ *  build whose rows have it not yet built. A quick start's blank shows from the file's open and while its request is asked,
+ *  until the build claims it (done-when 5): it was hidden while the file opened, and nothing drew it again until the request
+ *  ended (check-s4-hand-start D, 2026-12-16). Nothing stored counts (not the chat, nor a failed
  *  or stopped answer), so after a reload every screen on disk shows; a shared link shows them all (owner, 2026-12-15, "Yes to
  *  both", superseding "A blank screen is not shown" of 2026-12-01 there). A page's frame is shown empty: it was made to be filled. */
 const hiddenBlank = (s) => {
   if (frameOf(s.file) || !isBlank(s)) return false;
-  if (quickStarting) return true;
   const b = builds.get(state.flow);
   return !!b && !b.done && b.rows.some((x) => x.file === s.file && x.status !== "built");
 };
@@ -1627,7 +2425,7 @@ function ghostsOf(placeOf) {
 function showGhosts() {
   const b = builds.get(state.flow);
   // A blank that has just begun to be built has no place on the canvas yet: draw the canvas again, and it gets one.
-  if (b && !b.done && state.screens.some((s) => hiddenBlank(s) && b.rows.some((x) => x.file === s.file && x.status !== "built") && !canvas.ghosts.some((g) => g.file === s.file))) return build();
+  if (b && !b.done && state.screens.some((s) => hiddenBlank(s) && b.rows.some((x) => x.file === s.file && x.status !== "built") && !canvas.ghosts.some((g) => g.file === s.file))) return build({ still: true }); // a build's progress: the view stays (C6)
   for (const g of canvas.ghosts) { const row = b?.rows.find((x) => x.file === g.file); if (row) Object.assign(g, { state: row.status === "building" ? "building" : row.status === "failed" ? "failed" : !b.done && row.status === "waiting" ? "waiting" : "planned", note: row.status === "failed" ? rowReason(row) : "" }); }
   canvas.draw();
 }
@@ -1645,15 +2443,32 @@ function labelOf(screen, theme, both) {
 /** The labels drawn again after a screen's <title> changed (a rename, its undo): its states', its frames' readers' names, focus. */
 function relabel() {
   const both = new Set(canvas.items.map((i) => i.frame.theme)).size > 1;
-  for (const it of canvas.items) { Object.assign(it, labelOf(it.frame.screen, it.frame.theme, both)); it.frame.iframe.title = readerName(it.frame.screen, it.frame.theme); }
+  for (const it of canvas.items) { Object.assign(it, labelOf(it.frame.screen, it.frame.theme, both)); if (it.frame.iframe) it.frame.iframe.title = readerName(it.frame.screen, it.frame.theme); }
   for (const g of canvas.ghosts) Object.assign(g, { name: nameOf(g.file).label, head: nameOf(g.file).screen });
   canvas.draw();
 }
 const readerName = (screen, theme) => `${nameOf(screen.file).label}${theme && theme !== "default" ? `, ${theme}` : ""}`;
 
-/** (Re)build the frames for the current flow and theme mode. */
-function build() {
+/** The selection as layers, to find again once the frames are made anew: its screen's file, its frame's theme, its element
+ *  (a screen kept as it was still holds it) and the data-layer of it and of each layer above it, nearest first. */
+const pickOf = (m) => { const ids = []; for (let n = m.el; n; n = n.parentElement) if (n.hasAttribute?.(LAYER)) ids.push(n.getAttribute(LAYER)); return { file: m.item.frame.screen.file, theme: m.item.frame.theme, el: m.el, ids }; };
+const picksNow = () => (state.multi?.length > 1 ? state.multi : state.sel ? [state.sel] : []).map(pickOf);
+/** A pick on the canvas as it is now: its frame (of the same theme, where that is shown), its element if its screen still holds
+ *  it, else the nearest layer with the same data-layer, else the screen. Null when its screen is not on the canvas. */
+function pickBack(p) {
+  const items = canvas.items.filter((it) => it.frame.screen.file === p.file), item = items.find((it) => it.frame.theme === p.theme) || items[0];
+  if (!item) return null;
+  if (item.held) return { item, el: null }; // a held place has no layers: the place itself (C7)
+  const doc = item.frame.screen.doc;
+  if (p.el && doc.contains(p.el)) return { item, el: p.el };
+  for (const id of p.ids) { const el = doc.querySelector(`[${LAYER}="${CSS.escape(id)}"]`); if (el) return { item, el }; }
+  return { item, el: null };
+}
+/** (Re)build the frames for the current flow and theme mode. still: the view stays where it is (a model's work or a pull, C6),
+ *  unless the canvas had nothing on it; picks: the selection to put back, by layer (the file read again). */
+function build(opts = {}) {
   commitEdit(); // the frames are made again: a text being edited is ended first
+  const had = canvas.items.length + canvas.ghosts.length > 0;
   // A frame already on the canvas, of the same screen and theme and made with the same design system and device, is kept
   // as it is: building again for a page, a frame or a screen added loads only what is new (owner, 2026-12-03).
   const old = canvas.items.map((it) => it.frame), kept = new Set();
@@ -1662,60 +2477,64 @@ function build() {
     if (f) { kept.add(f); return f; }
     return null;
   };
-  const keep = state.sel && { file: state.sel.item.frame.screen.file, el: state.sel.el };
+  const picks = opts.picks || (state.sel ? [{ ...pickOf(state.sel), ids: [] }] : []); // drawn again as it is: the selected element only, as before
   const themes = state.mode === "single" ? ["default"] : state.mode === "both" ? state.ds.themes.values : [state.mode];
   const shown = state.screens.filter((s) => !hiddenBlank(s) && onPage(s.file));
+  // A held screen (#39 §2) keeps its place: the box its frame would have, in its section and order, drawn by the canvas for its
+  // stand-in (no document, no frame). all: what takes a place.
+  const all = [...shown, ...[...(state.held || new Map()).values()].map((x) => x.screen).filter((s) => onPage(s.file))];
   // The page, section by section, top to bottom (pages step 2, 2026-12-02): a heading if the section has a title; then its
   // screens as the flow reads, left to right, each screen's states (and, with both themes shown, each one's other theme)
   // under it, a planned state in its place too; then its frames in a row, each at its own size. A screen not placed in a
   // section yet is in the first.
   const page = (state.pages || []).find((p) => p.id === state.page) || state.pages?.[0];
-  const sections = page?.sections?.length ? page.sections : [{ id: "s1", title: "", frames: shown.map((s) => ({ file: s.file, kind: "screen" })) }];
+  const sections = page?.sections?.length ? page.sections : [{ id: "s1", title: "", frames: all.map((s) => ({ file: s.file, kind: "screen" })) }];
   const placed = new Set(sections.flatMap((x) => x.frames.map((f) => f.file)));
   const rows = [[]], ghosts = [], headings = [], W = DEVICE.width, H = DEVICE.height, GX = 80, GY = 140, SECTION_GAP = 200;
   let pending = 0, top = 0;
   window.__ready = !shown.length;
   const place = (screen, theme, x, y, w, h) => {
+    if (screen.held) return void rows[0].push({ frame: old.find((f) => f.held && f.screen === screen && f.theme === theme) || { screen, theme, iframe: null, held: true }, held: true, x, y, w, h, ...labelOf(screen, theme, themes.length > 1), bitmapUrl: null });
     let frame = frameFor(screen, theme);
     if (!frame) {
       frame = createFrame(screen, theme);
       watchLayout(frame, (found) => layoutAnswered(frame, found)); // its layout is checked as each of its documents is drawn (C2 step 5)
       pending++;
-      frame.iframe.addEventListener("load", () => { if (--pending === 0) { window.__ready = true; followLayers(); } }, { once: true }); // drawn: the pins on its layers can be placed
+      frame.iframe.addEventListener("load", () => { if (--pending === 0) { window.__ready = true; followLayers(); tellRemotePictures(shown); } }, { once: true }); // drawn: the pins on its layers can be placed; a picture its frame refused is said (C3 §4.2)
     }
     frame.iframe.title = readerName(screen, theme);
     rows[0].push({ frame, x, y, w, h, ...labelOf(screen, theme, themes.length > 1), bitmapUrl: screen.edited ? null : screen.bitmaps[theme] || null });
   };
   sections.forEach((section, si) => {
-    if (!section.title && !section.frames.length && (si > 0 || shown.every((s) => placed.has(s.file)) && !ghostFiles().some((f) => !placed.has(f)))) return; // an empty section with no heading takes no room
+    if (!section.title && !section.frames.length && (si > 0 || all.every((s) => placed.has(s.file)) && !ghostFiles().some((f) => !placed.has(f)))) return; // an empty section with no heading takes no room
     if (section.title) { headings.push({ x: 0, y: top, text: section.title }); top += HEADING_H; }
     const files = new Set(section.frames.filter((f) => f.kind !== "frame").map((f) => f.file));
-    if (si === 0) for (const s of shown) if (!placed.has(s.file)) files.add(s.file);
-    const screens = shown.filter((s) => files.has(s.file)), waiting = ghostFiles().filter((f) => files.has(f) || (si === 0 && !placed.has(f)));
+    if (si === 0) for (const s of all) if (!placed.has(s.file)) files.add(s.file);
+    const screens = all.filter((s) => files.has(s.file)), waiting = ghostFiles().filter((f) => files.has(f) || (si === 0 && !placed.has(f)));
     const slugs = [...new Set([...screens.map((s) => slugOf(s.file)), ...waiting.map(slugOf)])].sort(), next = new Map(slugs.map((slug) => [slug, 0]));
     let tall = 0;
     for (const s of screens) for (const theme of themes) { const c = slugs.indexOf(slugOf(s.file)), r = next.get(slugOf(s.file)); next.set(slugOf(s.file), r + 1); place(s, theme, c * (W + GX), top + r * (H + GY), W, H); tall = Math.max(tall, (r + 1) * (H + GY)); }
     for (const file of waiting) { const c = slugs.indexOf(slugOf(file)), r = next.get(slugOf(file)); next.set(slugOf(file), r + 1); ghosts.push({ file, x: c * (W + GX), y: top + r * (H + GY) }); tall = Math.max(tall, (r + 1) * (H + GY)); }
     let x = slugs.length * (W + GX);
     for (const f of section.frames.filter((f) => f.kind === "frame")) {
-      const screen = shown.find((s) => s.file === f.file);
+      const screen = all.find((s) => s.file === f.file);
       if (!screen) continue;
       themes.forEach((theme, ti) => place(screen, theme, x, top + ti * (f.height + GY), f.width, f.height));
       tall = Math.max(tall, themes.length * (f.height + GY)); x += f.width + GX;
     }
     top += (tall || 120) + SECTION_GAP;
   });
-  for (const f of old) if (!kept.has(f)) destroyFrame(f);
+  for (const f of old) if (!kept.has(f) && !f.held) destroyFrame(f); // a held place has no frame to destroy
   if (!pending) window.__ready = true;
   canvas.setFrames(rows, ghostsOf((file) => { const g = ghosts.find((x) => x.file === file) || { x: 0, y: 0 }; return { x: g.x, y: g.y, col: 0, row: 0 }; }), headings);
   for (const b of $("theme").children) b.setAttribute("aria-checked", String(b.dataset.mode === state.mode));
   markFit();
-  const item = keep && canvas.items.find((it) => it.frame.screen.file === keep.file);
+  const back = picks.map(pickBack).filter(Boolean);
   state.sel = null;
-  if (item) select(item, keep.el); else { select(null); canvas.fit(); }
+  if (back.length) setMany(back); else { select(null); if (!(opts.still && had)) canvas.fit(); }
   renderEdits();
   syncPins(); // the pins of the screens now on the canvas, a page switched to included (design-exp-bugs.md 4b); placed on their layers once drawn
-  syncLinks(); for (const it of canvas.items) measureLinks(it.frame); // the arrows between frames (proto-spec.md step 3)
+  syncLinks(); for (const it of canvas.items) if (!it.held) measureLinks(it.frame); // the arrows between frames (proto-spec.md step 3)
 }
 
 // ── Editing ─────────────────────────────────────────────────────────────────
@@ -1727,7 +2546,7 @@ const idOf = (screen, el) => screen.ids.get(el);
 async function refresh(screen, el, prefer = false, quiet = false) { // quiet: drawn again, the selection left where it is; "model": a change the model made
   if (batch) return void batch.screens.add(screen); // several layers changed together: drawn once, when they all are (together)
   state.refreshing = (state.refreshing || 0) + 1; // lets app/check.mjs wait for the re-render
-  try { await rerender(screen, el, prefer, quiet); } finally { state.refreshing--; syncFindingRows(); placeMarkers(); } // a finding's layer may have gone, or its review gone out of date: its dots leave (C2 step 2, §6), and come back on an undo
+  try { await rerender(screen, el, prefer, quiet); } finally { state.refreshing--; syncFindingRows(); placeMarkers(); tellRemotePictures([screen], true); } // a finding's layer may have gone, or its review gone out of date: its dots leave (C2 step 2, §6), and come back on an undo
 }
 
 async function rerender(screen, el, prefer, quiet) {
@@ -1765,16 +2584,75 @@ async function rerender(screen, el, prefer, quiet) {
 let editGroup = null;
 let typedNow = null; // what was typed in the Design field being committed, for a notice that names it
 const alsoIn = (n) => `Also changed in ${n} other ${n === 1 ? "state" : "states"} of this screen, where the layer was the same.`;
+// A layer inside an instance takes its words and its link, nothing else: its structure and its style are its component's (owner,
+// 2026-12-17, Q1 of the component links spec). A link is written through linkEdit, and an icon or image swapped from the instance's
+// own Icons section as before through asPart; any other edit of such a layer is refused here, with the words arrange says, whatever
+// control asked (F6). A text in it, and what is part of its words, edits as before.
+const PART_OF = (name) => `This is part of ${name}. Change it on ${name}.`;
+/** The instance a layer is part of (not the instance itself, and not a text in it), or null. */
+const partOfInstance = (el) => (el && !textOf(el) && el.parentElement?.closest(`[${INSTANCE}]`)) || null;
+/** The texts among layers, the outermost, not into an instance inside: what an instance's layers were before Q1. */
+const textsOf = (list) => list.flatMap((l) => (l.instance ? [] : l.isText ? [l] : textsOf(l.children)));
+let partWrite = false;
+// An instance's layers come from its component (ux's instance root ruling, 2026-12-17, 4): an edit that adds, removes or moves an
+// element of an instance (a drop or a paste into it, a drag out of it, a Property or Inspect write) is put back and said, whatever
+// control asked. Its words and attributes are overrides and pass. And a component with instances keeps one top element, so its
+// instances keep the layer form (owner, 2026-12-17, Q-b).
+const INSTANCE_SHAPE = (name) => `${name} is an instance, so its layers come from ${name}. Change them on ${name}, or Detach it.`;
+const ONE_TOP = (name) => `${name} has instances, so it keeps one top layer. Put this inside its top layer instead.`;
+/** An element's structure: its elements, which of the component's each is (data-bk-of) and their order, not into a text (its
+ *  words and what formats them are an override). */
+const shapeOf = (n) => `${n.localName}:${n.getAttribute(OF) || ""}(${[...n.childNodes].some((c) => c.nodeType === 3 && c.data.trim()) ? "" : [...n.children].filter((c) => c.localName !== "br").map(shapeOf).join(",")})`;
+/** What an instance holds, by shapeOf (not its own key: a Detach around it gives a nested one its own again). */
+const shapeIn = (n) => shapeOf(n).replace(/^[^(]*/, n.localName);
+/** Before an edit of el: the instances it can change (around it, it, inside it) with their structures, and its component's top count. */
+function shapesAround(screen, el) {
+  const list = [];
+  for (let n = el.closest(`[${INSTANCE}]`); n; n = n.parentElement?.closest(`[${INSTANCE}]`)) list.push(n);
+  list.push(...el.querySelectorAll(`[${INSTANCE}]`));
+  const name = frameOf(screen.file)?.component;
+  return { inst: list.map((n) => [n, shapeIn(n)]), name, tops: name ? topsOf(screen) : 0 };
+}
+const topsOf = (screen) => [...screen.doc.body.children].filter((c) => !/^(script|noscript)$/i.test(c.localName)).length;
+/** After it: what it broke, in the designer's words, or null. An instance it removed whole is a removal, not a change of it. */
+function shapeBroken(screen, { inst, name, tops }) {
+  for (const [n, was] of inst) if (screen.doc.contains(n) && n.hasAttribute(INSTANCE) && shapeIn(n) !== was) return INSTANCE_SHAPE(n.getAttribute(INSTANCE));
+  if (name && tops === 1 && topsOf(screen) > 1 && instancesOf(name)) return ONE_TOP(name);
+  return null;
+}
+/** An edit refused after it ran: el's attributes and what it holds put back as the snapshot taken before, el itself kept (and the
+ *  session ids of what is inside), so nothing the page holds goes stale; the selection follows its layer if it was inside. */
+function putBackInPlace(screen, el, html) {
+  const t = screen.doc.createElement("template");
+  t.innerHTML = html.replace(/^<body\b/i, "<div").replace(/<\/body>$/i, "</div>");
+  const copy = t.content.firstElementChild;
+  for (const n of copy.querySelectorAll("[data-bk-id]")) { screen.ids.set(n, n.getAttribute("data-bk-id")); n.removeAttribute("data-bk-id"); }
+  copy.removeAttribute("data-bk-id");
+  for (const a of [...el.attributes]) el.removeAttribute(a.name);
+  for (const a of [...copy.attributes]) el.setAttribute(a.name, a.value);
+  el.replaceChildren(...copy.childNodes);
+  screen.layers = null;
+  const was = state.sel?.item.frame.screen === screen ? state.sel.el : null;
+  if (was && !screen.doc.contains(was)) { const wid = screen.ids.get(was), n = wid && [...screen.doc.querySelectorAll("*")].find((x) => screen.ids.get(x) === wid); select(state.sel.item, n || null); }
+}
+const asPart = (run) => { partWrite = true; try { return run(); } finally { partWrite = false; } };
+const linkEdit = (...args) => asPart(() => edit(...args));
 function edit(screen, el, label, change, then = null, quiet = false) { // returns the redraw, when there was a change
+  if (outsideScreen(el)) return void refuseDrawn(el); // a part the system's script drew, or what holds it: nothing is written, no step (C15)
+  const part = !partWrite && partOfInstance(el);
+  if (part) return void notify(PART_OF(part.getAttribute(INSTANCE)));
   if (typing?.screen === screen) commitEdit(); // a text being edited on this screen is written first
-  const id = idOf(screen, el), was = el.outerHTML, before = snapshot(screen, el);
+  const id = idOf(screen, el), was = el.outerHTML, before = snapshot(screen, el), shape = !partWrite && shapesAround(screen, el);
   const anchor = el.closest(`[${LAYER}]`), anchorId = anchor?.getAttribute(LAYER), anchorWas = anchor?.outerHTML, group = editGroup || Date.now() + Math.random();
   try { change(); } catch (e) { notify(e.message); return; }
   if (el.outerHTML === was) return;
+  const broke = shape && shapeBroken(screen, shape);
+  if (broke) { putBackInPlace(screen, el, before); return void notify(broke); } // nothing written, no step (ux's instance root ruling 4; Q-b)
+  // A layer the change added is named before "after" is taken, so a redo puts it back with that id, not another (C4 part 5).
+  screen.layers = null; stampLayers(screen, true); screen.layers = null;
   state.history.length = state.done;
   state.history.push({ screen, id, before, after: snapshot(screen, el), label, group });
   state.done++;
-  screen.layers = null; stampLayers(screen, true); screen.layers = null;
   const n = follow(screen, anchorId, anchorWas, group);
   if (n) batch ? (batch.states += n) : notify(alsoIn(n));
   return refresh(screen, then || el, !!then, quiet);
@@ -1795,6 +2673,7 @@ function together(run, naming = true) { // naming: false for an undo or a redo, 
   const group = editGroup, start = state.done, b = (batch = { screens: new Set(), states: 0 });
   editGroup ||= Date.now() + Math.random();
   try { run(); } finally { batch = null; editGroup = group; }
+  if (b.drawn) notify(b.drawn === 1 ? "1 part drawn by the design system was left as it is." : `${b.drawn} parts drawn by the design system were left as they are.`); // C15 §5, as ruling 4 on media
   // Named for all of them: "3 layers fill", from "Card fill", "Title fill", "Row fill".
   const steps = state.done > start ? state.history.slice(start, state.done) : [], own = steps.filter((s) => !s.followed), count = new Set(own.map((s) => `${s.screen.file}|${s.id}`)).size;
   if (typeof naming === "string" ? own.length : naming && count > 1) { // naming as words: what the change is called for all ("position")
@@ -1807,13 +2686,14 @@ function together(run, naming = true) { // naming: false for an undo or a redo, 
     if (state.multi !== from) return; // the designer chose something else meanwhile
     const byId = new Map();
     for (const s of new Set(keep.map((k) => k.item.frame.screen))) { const ids = new Map(); for (const n of s.doc.querySelectorAll("*")) { const id = s.ids.get(n); if (id) ids.set(id, n); } byId.set(s, ids); }
-    setMany(keep.map(({ item, id }) => { const n = byId.get(item.frame.screen).get(id); return n && { item, el: layerEl(item.frame.screen, n) }; }).filter((m) => m?.el));
+    setMany(keep.map(({ item, id }) => { const n = byId.get(item.frame.screen).get(id) || item.frame.screen.drawnIds?.get(id); return n && { item, el: layerEl(item.frame.screen, n) }; }).filter((m) => m?.el)); // a drawn part by its address (C15): it stays selected
   });
 }
 
 /** Replace a source element with another and record it. The new element takes over the id,
  *  so undo finds it. `then` is what to select: the new element, or null for the frame. */
 function replace(screen, el, next, label, then = next, group = Date.now() + Math.random(), by = null) { // by "model": the selection stays the designer's
+  if (outsideScreen(el)) return void refuseDrawn(el); // C15: never written
   if (typing?.screen === screen) commitEdit(); // a text being edited on this screen is written first
   if (next.outerHTML === el.outerHTML) return false;
   const before = snapshot(screen, el), id = idOf(screen, el); // the snapshot first: it gives an element its id when it has none yet (a screen on another page, never drawn, has none; C2 step 6)
@@ -1821,10 +2701,10 @@ function replace(screen, el, next, label, then = next, group = Date.now() + Math
   const anchor = el.closest(`[${LAYER}]`), anchorId = anchor?.getAttribute(LAYER), anchorWas = anchor?.outerHTML;
   screen.ids.set(next, id);
   el.replaceWith(next);
+  screen.layers = null; stampLayers(screen, true); screen.layers = null; // named before "after" is taken, as in edit (C4 part 5)
   state.history.length = state.done;
   state.history.push({ screen, id, before, after: snapshot(screen, next), label, group });
   state.done++;
-  screen.layers = null; stampLayers(screen, true); screen.layers = null;
   const n = follow(screen, anchorId, anchorWas, group);
   if (n) batch ? (batch.states += n) : notify(alsoIn(n));
   refresh(screen, then, true, by === "model" ? "model" : false);
@@ -1839,16 +2719,18 @@ async function post(url, body, signal, onProgress = null) {
   const long = LONG_REQUESTS.includes(url);
   try {
     const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-baker-token": session, ...(long ? { "x-baker-wait": "1" } : {}) }, body: JSON.stringify(body), signal });
-    return long ? await keptAnswer(res, onProgress) : res;
+    const out = long ? await keptAnswer(res, onProgress, ASKS_A_MODEL.includes(url)) : res;
+    // A model's answer is written only once a free drag's preview is released or put back (CF1-c, D3).
+    if (ASKS_A_MODEL.includes(url)) await moveSettled();
+    return out;
   } catch (e) { if (e.name !== "AbortError") logToBaker("request failed", `${url}: ${e.message}`); throw e; }
-  finally { if (ASKS_A_MODEL.includes(url)) readRatesNow(); } // the server has put its calls in the record before it answered
 }
 // Requests that wait on a model or on Claude Code are kept open by the server with a space every few seconds, because
 // WebKit before macOS 15 gives up after 60 seconds without a byte (dev-server.mjs, keptOpen). The real answer is the last
 // line; it is made into the response again here, so whoever asked reads it as any other. Before it, lines that start with
 // "\u001e" say what the model is doing (what it read, what it is at): they go to onProgress as they come.
-const LONG_REQUESTS = [...ASKS_A_MODEL, "/api/model/test", "/api/artifact/sync", "/api/artifact/pull", "/api/artifact/comments"];
-async function keptAnswer(res, onProgress) {
+const LONG_REQUESTS = [...ASKS_A_MODEL, "/api/model/test", "/api/artifact/sync", "/api/artifact/pull", "/api/artifact/comments", "/api/web/search", "/api/web/site"]; // a web search and a site’s read: not a model of the composer’s choosing (no `model`), kept open for their steps
+async function keptAnswer(res, onProgress, model = false) {
   if (!/^application\/x-baker-wait\b/.test(res.headers.get("content-type") || "")) return res;
   let text = "", seen = 0;
   const reader = res.body.getReader(), decoder = new TextDecoder();
@@ -1866,6 +2748,8 @@ async function keptAnswer(res, onProgress) {
   let a = null;
   try { a = JSON.parse(text.slice(text.lastIndexOf("\n") + 1)); } catch {}
   if (!a || !Number.isInteger(a.status) || typeof a.body !== "string") throw new TypeError("The answer was cut off");
+  // A model's answer that carries M-1's warning gives it to onProgress as its progress line does (takeProgress keeps it once).
+  if (model && onProgress && a.status === 200 && a.body.includes('"warning"')) { try { const w = JSON.parse(a.body).warning; if (typeof w === "string" && w) onProgress({ warning: w }); } catch {} }
   const out = new Response([204, 205, 304].includes(a.status) ? null : a.body, { status: a.status, headers: { "content-type": String(a.type || "text/plain") } });
   Object.defineProperty(out, "url", { value: res.url });
   return out;
@@ -1924,25 +2808,55 @@ async function refusal(res) {
   if (!said || said === "Bad request") return "Claudesign couldn’t read that request. Reload the page, then try again.";
   return said;
 }
+/** A request the server never answered, because Baker stopped under it, is rejected with a TypeError in the engine's own words:
+ *  "Load failed" in WebKit, "Failed to fetch" in Chrome, "network error" for an answer cut mid-stream, or keptAnswer's own cut-off.
+ *  Those words never reach the designer (W1): they read the words of Shell's restart settle. A refusal with the server's reason,
+ *  a stop (AbortError) and any other error give "", and the caller keeps its own words. */
+const STOPPED_WHILE = "Claudesign stopped while this was running.";
+const NET_FAILED = /^(Load failed|Failed to fetch|network error|NetworkError when attempting to fetch resource\.?|The network connection was lost\.?|Could not connect to the server\.?|The answer was cut off)$/;
+const stoppedWhile = (e) => (e?.name === "TypeError" && NET_FAILED.test(String(e.message || "")) ? STOPPED_WHILE : "");
+/** Why a request was not finished, for a site that shows it. Baker stopped: the words above. A server's reason or Baker's own
+ *  sentence (a plain Error) gives "", and the caller keeps its words. Anything else (an error in Baker's code, an answer that
+ *  isn't JSON, getJson's path and status) goes to Baker's log and the site's own fallback is shown (W1, W3, F6). */
+function failedWhy(e, fallback) {
+  if (stoppedWhile(e)) return STOPPED_WHILE;
+  if (e?.name === "Error" && e.status === undefined) return "";
+  logToBaker("not finished", String(e?.stack || e?.message || e).slice(0, 1500));
+  return fallback;
+}
 
 // ── Prompt editing ──────────────────────────────────────────────────────────
 // The designer's instruction and the markup in scope go to Claude through the server, which runs
 // it with no tools. What comes back is a proposal: Baker checks it, applies it as one undoable
 // edit, and the designer keeps or discards it.
-const ask = { busy: false, thread: [], file: false }; // file: the talk with the file is waiting for the designer's answer
+// from: the "you" turn of the request a question is about (the message itself, not an index), so the answer's conversation
+// stops before it: the framing already carries that request and its questions (send once, canvas-send-once-design.md §1.2).
+const ask = { busy: false, thread: [], file: false, from: null }; // file: the talk with the file is waiting for the designer's answer
+// The composer's one lock (F15): the requests at work, in any file, each added as it starts and taken out as it ends, in a
+// finally. A build that ends doesn't free a request running in another file, nor the other way round, and a message that never
+// settled can't hold it (Shell's reviews of a964ab3 and 16fac05).
+const requests = new Set();
+const holdComposer = (seat = {}) => { requests.add(seat); ask.busy = true; return seat; };
+const freeComposer = (seat) => { requests.delete(seat); ask.busy = requests.size > 0; };
 /** What was said in this file's chat, oldest first, up to the request being made (owner, 2026-12-03: every prompt is given
  *  it, so the model knows what was decided). Across scopes: a prompt on a screen or a layer no longer ends the talk with the
  *  file. Each answer carries what came of it: its steps, a failed one with its reason, and its notes. What was done by hand
  *  goes only to the talk with the file (edits): a screen or a layer is told it as its own hand edits (editsFor), not twice.
  *  The server cuts it to each kind's size (dev-server.mjs, TALK); these bounds are only what it takes at all. */
-function conversation(count, edits = false) {
-  const out = [], cut = (v, n) => String(v ?? "").slice(0, n);
+// Each turn once, and only turns the model answered (owner, 2026-12-17, "ok", M6's sub-line): a pair marked unsent (its request
+// was refused, never reached the model, or was stopped before an answer) is left out, and the chat still shows it (F6). until: a
+// "you" turn the list stops before, the open question's request, which its framing carries. The key itself never goes to the
+// model: each turn is built here from known keys only, and the server refuses one it doesn't know (talkOf).
+function conversation(count, edits = false, until = null) {
+  const out = [], cut = (v, n) => String(v ?? "").slice(0, n), list = chat(), end = until ? list.indexOf(until) : -1;
   let about = ""; // what the request an answer is about was on, as its message says
-  for (const m of chat()) {
+  for (const m of end >= 0 ? list.slice(0, end) : list) {
+    if (m.unsent) continue;
     if (m.role === "you") about = m.scope || "";
     if (m.pending || !m.text || !["you", "model", "edit"].includes(m.role) || (m.role === "edit" && !edits)) continue;
     const on = m.role === "model" && m.scope ? m.scope : about; // an answer that says what it was on itself (a review's fix round)
-    out.push({ role: m.role, text: cut(m.text, 20000), ...(m.role === "edit" && m.detail && { detail: cut(m.detail, 20000) }), ...(m.role !== "edit" && on && { about: cut(on, 200) }),
+    // An edit's detail goes through quietCode (D12): a note kept before the rule has its refused values named only.
+    out.push({ role: m.role, text: cut(m.text, 20000), ...(m.role === "edit" && m.detail && { detail: cut(m.detail.split("\n").map(quietCode).join("\n"), 20000) }), ...(m.role !== "edit" && on && { about: cut(on, 200) }),
       ...(m.role === "model" && notesOf(m).length && { notes: notesOf(m).slice(0, 60).map((n) => cut(n, 4000)) }),
       ...(m.role === "model" && m.steps?.length && { steps: m.steps.slice(0, 60).map((s) => ({ label: cut(s.label, 300), status: s.status, ...(s.reason && { reason: cut(s.reason, 1000) }) })) }) });
   }
@@ -1950,6 +2864,11 @@ function conversation(count, edits = false) {
 }
 /** A step of a request that ends: what never finished goes back to waiting (a stop leaves no spinner), and a step that
  *  failed or was not reached says why, for the designer and for the next request. */
+// A request whose file was left while it worked (canvas-progress-block-ux.md §2.5, §7): the steps it didn't reach say why, in the
+// build's words (newflow.js AWAY), and one note under the answer says what to do; nothing is run for the file that was left.
+const AWAY_WHY = "you opened another file while it worked";
+const AWAY_SAID = `Not done: ${AWAY_WHY}. Ask again in this file to do it.`; // a layer's or a screen's prompt answered after a switch, its answer once (F6)
+const awayNote = (m, away, fields) => (away && (m.steps || []).some((s) => s.status === "waiting") ? { notes: [...(fields.notes || []), "The rest wasn’t done because another file was opened. Ask again in this file to finish it."] } : {});
 function settleSteps(steps, why) {
   for (const s of steps || []) {
     if (s.status === "active") s.status = "waiting";
@@ -1973,8 +2892,9 @@ const say = (message) => {
 // from its message after a reload).
 const chatSaved = new Map(); // flow → the text last written
 const chatTimers = new Map(); // flow → its pending save: each file waits only on itself, so a save queued for one never cancels another's
-const chatData = (flow) => (chats.get(flow) || []).filter((m) => !m.pending).map((m) => ({ role: m.role, text: m.text, ...(m.role === "edit" && m.detail && { detail: m.detail }), ...(Number.isFinite(m.cost) && { cost: m.cost }), ...(m.scope && { scope: m.scope }), ...(m.meta && { meta: m.meta }), ...(m.role === "model" && m.of && { of: m.of }), ...(m.at && { at: m.at }), ...(m.error && { error: true }),
+const chatData = (flow) => (chats.get(flow) || []).filter((m) => !m.pending).map((m) => m.kind === "research" ? webPages.kept(m) : ({ role: m.role, text: m.text, ...(m.role === "edit" && m.detail && { detail: m.detail }), ...(Number.isFinite(m.cost) && { cost: m.cost }), ...(m.scope && { scope: m.scope }), ...(m.role === "you" && m.pages?.length && { pages: m.pages }), ...(m.role === "you" && m.research?.length && { research: m.research }), ...(m.role === "you" && m.site && { site: m.site }), ...(m.meta && { meta: m.meta }), ...(m.role === "model" && m.of && { of: m.of }), ...(m.at && { at: m.at }), ...(m.error && { error: true }), ...(m.unsent === true && { unsent: true }),
   ...(notesOf(m).length && { notes: notesOf(m) }), ...(m.steps?.length && { steps: m.steps.map(({ label, status, reason, kind }) => ({ label, status, ...(reason && { reason }), ...(typeof kind === "string" && kind && { kind }) })) }), ...(m.reads?.length && { reads: m.reads }),
+  ...(m.role === "model" && typeof m.warning === "string" && m.warning && { warning: m.warning }), // M-1's sentence, drawn under the answer; never in a request's conversation
   ...(m.role === "model" && Number.isFinite(m.worked) && m.worked >= 0 && { worked: m.worked }), // the progress block's (canvas-progress-block-ux.md §2.6): a step's kind, the request's own time
   // A review's findings keep their screen and their layer's own name (not this session's ids), so they still open after a restart.
   ...(m.findings?.length && { findings: m.findings.map((f) => ({ n: f.n, severity: f.severity, fix: f.fix, file: m.screen?.file ?? f.file, layer: (m.screen ? layerIdOf(findingEl(m.screen, f)) : f.layer) || "", ...(f.rule && { rule: f.rule }), ...(f.evidence && { evidence: f.evidence }) })) }),
@@ -2062,14 +2982,18 @@ function changeOf(before, after) {
   if (!a || !b) return "";
   const decls = (e) => new Map((e.getAttribute("style") || "").split(";").map((d) => d.split(":")).filter((p) => p.length > 1 && p[0].trim()).map(([k, ...v]) => [k.trim(), v.join(":").trim()]));
   const sa = decls(a), sb = decls(b);
-  for (const k of new Set([...sa.keys(), ...sb.keys()])) if (sa.get(k) !== sb.get(k)) out.push(`${k}: ${cut(sa.get(k) ?? "none", 40)} → ${cut(sb.get(k) ?? "none", 40)}`);
+  // A value the gate would refuse (a handler, a script address, a style that runs; either side, tested whole before it is cut) is
+  // never given to a model: the change is named without it (D12, #39 §7, QA 2026-12-15). The rest is said as before.
+  const runs = (k, v, style) => v != null && (style ? valueRuns("style", `${k}: ${v}`) : valueRuns(k, v));
+  const pair = (k, va, vb, style) => (runs(k, va, style) || runs(k, vb, style) ? `${k} changed` : `${k}: ${cut(va ?? "none", 40)} → ${cut(vb ?? "none", 40)}`);
+  for (const k of new Set([...sa.keys(), ...sb.keys()])) if (sa.get(k) !== sb.get(k)) out.push(pair(k, sa.get(k), sb.get(k), true));
   const ca = new Set(a.classList), cb = new Set(b.classList), plus = [...cb].filter((c) => !ca.has(c)), minus = [...ca].filter((c) => !cb.has(c));
   if (plus.length) out.push(`class +${plus.join(" +")}`);
   if (minus.length) out.push(`class -${minus.join(" -")}`);
-  for (const n of new Set([...a.getAttributeNames(), ...b.getAttributeNames()])) if (!["style", "class", "data-layer"].includes(n) && a.getAttribute(n) !== b.getAttribute(n)) out.push(`${n}: ${cut(a.getAttribute(n) ?? "none", 40)} → ${cut(b.getAttribute(n) ?? "none", 40)}`);
+  for (const n of new Set([...a.getAttributeNames(), ...b.getAttributeNames()])) if (!["style", "class", "data-layer"].includes(n) && a.getAttribute(n) !== b.getAttribute(n)) out.push(pair(n, a.getAttribute(n), b.getAttribute(n), false));
   if (a.localName !== b.localName) out.push(`<${a.localName}> → <${b.localName}>`);
   const ta = cut(a.textContent, 400), tb = cut(b.textContent, 400);
-  if (ta !== tb) out.push(`text “${cut(ta, 40)}” → “${cut(tb, 40)}”`);
+  if (ta !== tb) out.push(textRuns(a) || textRuns(b) ? "text changed" : `text “${cut(ta, 40)}” → “${cut(tb, 40)}”`); // a script's text is never said (D12)
   return cut(out.join("; "), 240);
 }
 /** Write what was done by hand (and what was undone) since the chat last said, as one note: added to the last one if the
@@ -2087,7 +3011,7 @@ function tellEdits(flow = state.flow, history = state.history, done = state.done
   }
   const hand = new Map(); // one line per layer: from what it was before the first edit to what it is after the last
   for (const step of history.slice(0, done)) {
-    if (step.followed || told.has(step)) continue;
+    if (step.gap || step.followed || told.has(step)) continue; // a gap marker is no step (keepHistory)
     told.set(step, "done");
     if (BY_MODEL.test(step.label || "")) continue; // a request's own change: the model knows it
     if (step.pageStep) { lines.push(step.label); plain.push(step.label); continue; }
@@ -2113,16 +3037,19 @@ function editsFor(screen) {
   const lines = [];
   for (const m of [...chat()].reverse()) {
     if (m.pending) continue;
+    if (m.kind === "research") continue; // a web search holds no edits and answers nothing: what was done by hand before it still goes
     if (m.role === "model") break;
-    if (m.role === "edit") lines.unshift(...(m.detail ?? m.text).split("\n")); // the model's words; an old note has its text only
+    if (m.role === "edit") lines.unshift(...(m.detail ?? m.text).split("\n").map(quietCode)); // the model's words; an old note has its text only; a refused value named only (D12)
   }
-  const mine = lines.filter((l) => l.includes(whereOf(screen)) || !/ · /.test(l)).join("\n").slice(-3000);
+  const mine = lines.filter((l) => l.includes(whereOf(screen)) || !/ · /.test(l)).join("\n").slice(-20000); // the server keeps the newest 3,000 and marks the cut (M-2); 20,000 is what it takes
   return mine ? { edits: mine } : {};
 }
 addEventListener("visibilitychange", () => { if (document.hidden && state.view === "editor") tellEdits(); }); // the window put away: the app may be quit
 
 /** A message's progress, from the request it waits on: what the model read, what it is at. Drawn when its chat is the one shown. */
 const progressTo = (m) => (p) => { if (takeProgress(m, p) && state.flow && chat().includes(m)) renderChat(); };
+/** Only a call's warning (M-1, F6), for a call whose reads and phase its reply doesn't draw: the warning still goes on the reply. */
+const warningTo = (progress) => progress && ((p) => { if (typeof p?.warning === "string") progress(p); });
 
 // The conversation, drawn the way chats with a model have settled: what you said in a bubble on the right, with what it
 // was about and what went with it; what the model said as plain text on the left, formatted (it writes Markdown); work
@@ -2153,9 +3080,10 @@ function chatMessage(m, top) {
   const cls = ["msg", m.role, m.error && "error", m.pending && "pending"].filter(Boolean).join(" ");
   // What was done by hand: a quiet note, not a request (tellEdits). The model is told it with the next request.
   if (m.role === "edit") return h("div", { class: cls, title: "Told to the model with your next request" }, h("div", { class: "edit-head" }, icon("edit"), h("span", {}, "By hand")), h("ul", {}, ...m.text.split("\n").map((l) => h("li", {}, m.detail ? l : shownText(l))))); // an old note (no detail) has file words: its screens are drawn with names
+  if (m.kind === "research") return webPages.message(m); // a web search: its block, its card (spec-web-research.md §3, §4, §6)
   if (m.role === "you") return h("div", { class: cls },
-    ((m.scope && m.scope !== "Whole file") || m.files?.length) && h("div", { class: "ctx" }, m.scope && m.scope !== "Whole file" && h("span", { class: "on" }, shownText(m.scope)), // what it was about, when something was selected (kept as the model reads it, drawn with names)
-      ...(m.files || []).map((n) => h("span", { class: "file" }, icon("doc"), h("span", { class: "name" }, n)))),
+    ((m.scope && m.scope !== "Whole file") || m.files?.length || m.pages?.length || m.research?.length || m.site) && h("div", { class: "ctx" }, m.scope && m.scope !== "Whole file" && h("span", { class: "on" }, shownText(m.scope)), // what it was about, when something was selected (kept as the model reads it, drawn with names)
+      ...(m.files || []).map((n) => h("span", { class: "file" }, icon("doc"), h("span", { class: "name" }, n))), ...(m.pages?.length ? webPages.pills(m.pages) : []), ...webPages.sitePills(m.site), ...webPages.researchPills(m.research)), // its web pages, after its files (§8), its site, then its answers
     h("div", { class: "bubble" }, h("p", {}, m.text)),
     m.text && kit.copyRow(m.text, notify, true));
   const parts = String(m.text || "").split("\n\n"), now = m.pending ? parts.pop() : "", said = m.pending ? parts.join("\n\n") : m.text;
@@ -2172,9 +3100,9 @@ function chatMessage(m, top) {
   // the answer wasn't kept, in the page's words (§13.1). After a reload (no run kept) its saved notes are drawn as any answer's.
   const repair = isRepair(m);
   const el = h("div", { class: cls, ...(answered && { "data-review": "" }), ...(build && { "data-build": "" }), ...(repair && { "data-repair": "" }) },
+    kit.block(m, now), // the work first, the answer its conclusion (canvas-progress-block-ux.md §2.1); running, its rows are fixed once the plan is known, so the answer under them never moves (L1)
     said && (m.error ? h("p", { class: "said" }, said) : Object.assign(markdown(said), { className: "md said" })),
     !m.pending && !m.error && m.text && !answered && kit.copyRow(m.text, notify), // a review's is in its foot (R3)
-    m.pending ? kit.working(m, now) : kit.trail(m),
     // A review's findings: one row each (C2 step 1), its screen's own frame if the answer is from this session, else found by its file.
     m.findings?.length > 0 && ((print) => h("ul", { class: "findings", "aria-label": "Findings" }, ...m.findings.map((f) => answered ? keptRow(m, f, print)
       : findingRow({ src: m.screen ? { screen: m.screen, item: m.item, f } : { f }, key: String(f.n), review: { n: f.n, severity: f.severity, fix: f.fix, of: m.of } }, print))))(fingerprints()),
@@ -2192,10 +3120,12 @@ function chatMessage(m, top) {
     }), ...(build ? m.built.map((file) => builtNote(m, file, noteFor(file))) : [])),
     build && fixBar(m),
     ...(repair ? [] : droppedNodes(lostHere, m.part || "screen", "meta note")), // before any other note (Canvas's review, 6)
-    ...(repair ? m.repair.left : loose).map((n) => h("p", { class: "meta note" }, n)),
+    ...(repair ? m.repair.left : loose).map((n) => h("p", { class: "meta note" }, repair ? n : shownText(n))),
+    ...(!repair && !build && m.step?.screen && answerAbout(m.step.screen) === m && refusedRow(m.step.screen) ? [h("p", { class: "meta note refused" }, refusedRow(m.step.screen))] : []), // a prompt or a Fix whose screen was then refused at a save (#39 §4)
+    !m.pending && typeof m.warning === "string" && m.warning && h("p", { class: "meta note" }, m.warning), // M-1 (F6): the model may have read only part of this request; once, under its answer, as its other notes
     // Only when it has something (ux review of step 2, fault 2): an error answer with nothing spent has no empty 22 px under it.
-    !m.pending && (m.meta || (m.step && m.step === top) || answered || repair) && h("div", { class: "foot" },
-      m.meta && kit.runNote(OLD_FOOT.test(m.meta) ? FINDINGS_FOOT : m.meta), h("span", { class: "spacer" }),
+    !m.pending && (m.meta || m.worked >= 1000 || (m.step && m.step === top) || answered || repair) && h("div", { class: "foot" },
+      (m.meta || m.worked >= 1000) && kit.runNote(OLD_FOOT.test(m.meta || "") ? FINDINGS_FOOT : m.meta, { worked: m.worked, steps: m.steps?.length > 0 }), h("span", { class: "spacer" }),
       answered && h("span", { class: "review-age", title: "The screen has changed since this review. Review it again to check it as it is now.", hidden: true }, "Out of date"),
       // An applied change can be taken back from here while it is still the latest step.
       m.step && m.step === top && h("button", { type: "button", class: "quiet", onclick: () => undo() }, "Undo"),
@@ -2235,6 +3165,7 @@ const partFor = (f) => (FIT_GROUPS[f.kind] ? "" : f.kind === "pinned" || f.kind 
 /** One built screen as the answer shows it now: { file, gone } | { file, screen, item, checking, rows, n, p, failed, away },
  *  rows as drawn (fixed ones in their place), n its open findings to fix, p its open placeholders (listed, never counted). */
 function builtState(m, file) {
+  if (heldOf(file)) return { file, held: true, rows: [], n: 0, p: 0 }; // Shell's held screen: not in state.screens, no document, nothing measured (#39 §7)
   const screen = state.screens.find((s) => s.file === file);
   if (!screen) return { file, gone: true };
   const memos = builtMemo.get(m) || builtMemo.set(m, new Map()).get(m), memo = memos.get(file) || memos.set(file, { rows: [], checked: false, open: false }).get(file);
@@ -2276,22 +3207,25 @@ function paintBuiltNote(det, st) {
   const { m, file, note, repair } = builtNotes.get(det), summary = det.firstElementChild, dot = summary.querySelector(".dot"), tag = summary.querySelector(".tag");
   // Green only when measured with nothing open: a failed run with nothing open is drawn as not known yet (ux review of part a, fault 2).
   // So is a built screen on a page that isn't open with nothing open: its layout isn't measured there (ux review of part b, §14.8).
-  const unknown = st.checking || (st.failed && !st.n) || (!repair && st.away && !st.n);
+  const unknown = st.checking || st.held || (st.failed && !st.n) || (!repair && st.away && !st.n);
   dot.className = `dot${st.gone ? " gone" : unknown ? " checking" : st.n ? " open" : ""}`;
-  tag.textContent = st.gone || unknown ? "" : st.n ? `${st.n} to fix` : st.p ? counted(st.p, "placeholder") : st.rows.length ? "Fixed" : "";
-  const shown = st.gone ? null : st.rows.slice(0, BUILT_ROWS);
-  const sig = JSON.stringify([!!st.gone, !!st.checking, shown?.map((r) => [r.key, r.words, r.fixed]), st.rows?.length, !!st.failed, !!st.away]);
+  tag.textContent = st.held ? "Not opened" : st.gone || unknown ? "" : st.n ? `${st.n} to fix` : st.p ? counted(st.p, "placeholder") : st.rows.length ? "Fixed" : ""; // held: in the tag's place and size (#39 §7, L1)
+  const shown = st.gone || st.held ? null : st.rows.slice(0, BUILT_ROWS); // a held screen's rows are folded and not counted
+  const refusedNote = !st.gone && !st.held && answerAbout(st.screen) === m ? refusedRow(st.screen) : ""; // its screen refused at a save: said in its row, live (#39 §4)
+  const sig = JSON.stringify([!!st.gone, !!st.checking, shown?.map((r) => [r.key, r.words, r.fixed]), st.rows?.length, !!st.failed, !!st.away, !!st.held, refusedNote]);
   if (builtSig.get(det) === sig) return;
   builtSig.set(det, sig);
   const had = document.activeElement, mine = det.contains(had) && had !== summary, ring = mine && had.matches(":focus-visible");
   const key = mine ? had.closest("[data-finding]")?.dataset.finding : null, onGoto = mine && had.matches(".goto");
   const print = fingerprints();
   const rowOf = (r) => findingRow({ key: r.key, words: r.words, ...(r.fixed ? { fixed: true, src: { screen: st.screen, item: st.item, check: true, part: r.part, f: { layer: r.layer, named: r.named } } } : { src: { screen: st.screen, item: st.item, part: r.part, f: r.f } }) }, print);
-  const show = () => { const it = st.item && canvas.items.includes(st.item) ? st.item : st.screen && primaryOf(st.screen); if (it) { select(it); canvas.focus(it); } else notify("That screen is not on the canvas."); };
+  const show = () => { const it = st.item && canvas.items.includes(st.item) ? st.item : st.screen ? primaryOf(st.screen) : st.held ? canvas.items.find((i) => i.held && i.frame.screen.file === st.file) : null; if (it) { select(it); canvas.focus(it); } else notify("That screen is not on the canvas."); }; // a held screen's row: its place (#39 §7)
   det.replaceChildren(...[summary,
     note && !st.gone ? h("p", { class: "meta" }, note) : null,
     !repair && !st.gone && m.taken?.includes(file) ? h("p", { class: "note" }, builtWords("code-taken")) : null, // F: built with code taken out, after its note (§4.5)
     ...(repair?.extra || []).map((t) => h("p", { class: "note" }, t)), // what of its answer wasn't kept (§13.1)
+    refusedNote ? h("p", { class: "note" }, refusedNote) : null,
+    st.held ? h("p", { class: "note" }, "It holds code. Take the code out on the canvas to see it.") : null,
     st.gone ? h("p", { class: "meta" }, "This screen isn’t in this file any more.") : null,
     shown?.length ? h("ul", { class: "findings", "aria-label": `Findings on ${nameOf(file).label}` }, ...shown.map(rowOf)) : null,
     st.rows?.length > BUILT_ROWS ? h("p", { class: "note" }, `and ${st.rows.length - BUILT_ROWS} more`) : null,
@@ -2301,16 +3235,15 @@ function paintBuiltNote(det, st) {
   const to = key ? [...det.querySelectorAll("[data-finding]")].find((r) => r.dataset.finding === key)?.firstElementChild : onGoto ? det.querySelector(".goto") : null;
   if (to) to.focus({ preventScroll: true, focusVisible: ring });
 }
-/** The bar under a build answer's screens (§3, §3.1): its status line, the cost line and Fix all, drawn from the first paint in
+/** The bar under a build answer's screens (§3, §3.1): its status line and Fix all, drawn from the first paint in
  *  every state, so a state changing changes words only (L1). Fix all keeps its label (F11); off is aria-disabled with why in its
  *  tooltip, so the keyboard stays on it (F7). */
 function fixBar(m) {
   const kept = barOf.get(m);
   if (kept) { paintFixBar(kept); return kept; } // renderChat draws every message anew: a Fix all at work stays the button its busy state is on
-  const status = h("p", { class: "fix-status" }), cost = h("span", {}), ready = h("span", { class: "fix-ready" });
+  const status = h("p", { class: "fix-status" }), ready = h("span", { class: "fix-ready" });
   const button = h("button", { type: "button", class: "quiet fix-all", onclick: (e) => fixAll(m, e.currentTarget), onkeydown: (e) => { if (e.code === "Space") e.stopPropagation(); } }, "Fix all"); // Space is the button's (C5)
-  const bar = h("div", { class: "fix-bar" }, status, cost, ready, button);
-  cost.redraw = () => paintFixBar(bar); // drawEstimates: the rates came, or the model changed
+  const bar = h("div", { class: "fix-bar" }, status, ready, button);
   fixBars.set(bar, m); barOf.set(m, bar);
   paintFixBar(bar);
   return bar;
@@ -2419,7 +3352,7 @@ function fixAllSends(list, sent) {
   const screens = [];
   let stuck = 0, total = 0, sentOpen = 0, anySent = false;
   for (const st of list) {
-    if (st.gone || st.checking) continue;
+    if (st.gone || st.checking || st.held || modelKept(st.screen)) continue; // a screen that holds code is never given to a model (D12, #39 §7)
     if (!rootOf(st.screen)) { if (st.n) stuck++; continue; }
     const seen = new Set(), findings = [];
     for (const r of st.rows) {
@@ -2438,14 +3371,15 @@ function fixAllSends(list, sent) {
 /** §14.4's two sentences about the screens a press can't send, or "". */
 const stuckWords = (k) => (k ? `${k === 1 ? "1 screen can’t" : `${k} screens can’t`} go to the model. ${k === 1 ? "It has" : "Each has"} more than one layer at the top of the screen.` : "");
 function paintFixBar(bar) {
-  const m = fixBars.get(bar), [status, cost, ready, button] = bar.children;
-  const list = m.built.map((file) => builtState(m, file)), here = list.filter((st) => !st.gone);
+  const m = fixBars.get(bar), [status, ready, button] = bar.children;
+  const list = m.built.map((file) => builtState(m, file)), all = list.filter((st) => !st.gone), here = all.filter((st) => !st.held); // a held screen is left out (#39 §7)
   const N = here.reduce((sum, st) => sum + st.n, 0), M = here.filter((st) => st.n > 0).length, send = fixAllSends(here, sentIds());
   const failed = here.filter((st) => !st.checking && st.failed).length, away = here.filter((st) => !st.checking && st.away && !st.n).length;
   const model = (state.models || []).find((x) => x.id === state.model), on = chosen(state.model), off = OFF.includes(on.status); // the reason the chosen model carries (MS-3), never one picked here
   const checking = here.some((st) => st.checking);
   let line, why = "";
-  if (!here.length) why = line = "None of these screens is in the file any more.";
+  if (!here.length && all.length) why = line = `Take the code out of “${nameOf(all[0].file).label}” first.`; // all that was left is held (#39 §7)
+  else if (!here.length) why = line = "None of these screens is in the file any more.";
   else if (bar.sending) line = `Fixing ${counted(bar.sending.n, "thing")} on ${counted(bar.sending.m, "screen")}…`; // its own run: whileBusy holds the button
   else if (checking) { line = `Checking ${counted(here.length, "screen")}…`; why = "Checking the screens…"; }
   else if (!N && failed) why = line = `Nothing found to fix, but ${failed === 1 ? "1 screen’s layout" : `${failed} screens’ layouts`} couldn’t be measured.`; // never "passes" unmeasured (ux review of part a, fault 2)
@@ -2463,11 +3397,7 @@ function paintFixBar(bar) {
   }
   if (status.textContent !== line) { status.textContent = line; status.title = line; } // the whole, when it's cut (V2)
   const waiting = !!send.n && !checking && !bar.sending; // a press would send, but for the model or a request
-  ready.textContent = waiting && off ? wordsFor(on.reason, { name: model?.name }).line || "" : ""; // in the cost line's slot (M2)
-  // The figure exactly when a press would send (ux ruling 4): unsent findings, the model ready, no request here or elsewhere.
-  const priced = waiting && !why && !!modelChoice("file"), view = priced ? costOf({ what: "repair", count: send.m, findings: send.n }, "file") : null;
-  cost.view = view;
-  const changed = paintCost(h, cost, view, { anchor: "right" });
+  ready.textContent = waiting && off ? wordsFor(on.reason, { name: model?.name }).line || "" : ""; // the model's reason, beside Fix all (M2)
   if (button.getAttribute("aria-busy") !== "true") { // busy: whileBusy holds it
     if (why || !send.n || bar.sending) button.setAttribute("aria-disabled", "true"); else button.removeAttribute("aria-disabled");
     const usual = "Fix them all at once with the model, as one step a screen you can undo"; // §13.4: past 8 screens, and past 30 on one
@@ -2475,21 +3405,6 @@ function paintFixBar(bar) {
     // Its name counts what a press would send, only when that is something (ux ruling 5): else "Fix all", the reason in its title.
     if (send.n) button.setAttribute("aria-label", `Fix ${counted(send.n, "finding")} on ${counted(send.m, "screen")} with the model`); else button.removeAttribute("aria-label");
   }
-  if (changed || bar.dataset.fitted !== String(bar.clientWidth)) fitFixCost(bar);
-}
-/** A narrow chat (ux review of part a, fault 1; of part b, §14.2): a line with a figure drops the models not in use (Model's fitCost),
- *  then its prefix, and then the status gives up its floor of min(its whole width, 96 px): the price is never hidden before a press
- *  (M1). A line with no figure takes no room from the status: it leaves unless the status fits whole. */
-function fitFixCost(bar) {
-  const [status, cost, , button] = bar.children, px = (el) => parseFloat(getComputedStyle(el).width) || 0;
-  bar.dataset.fitted = String(bar.clientWidth);
-  cost.classList.remove("short", "out");
-  if (!cost.firstChild || !bar.isConnected) return;
-  const figure = !!cost.view?.rows?.some((r) => r.figure); // Model's view, read only
-  const room = px(bar) - px(button) - 16 - Math.min(status.scrollWidth, figure ? 96 : Infinity);
-  fitCost(cost, room);
-  if (px(cost) > room) cost.classList.add("short");
-  if (px(cost) > room && !figure) cost.classList.add("out");
 }
 
 // ── Fix all's run (§4.2–§4.4): one request to /api/repair, the answer applied one step a screen ──
@@ -2526,14 +3441,18 @@ async function runRepair(bar, send) {
   // Each screen's fragment as sent, kept to tell a hand edit made while the model works (§4.2).
   const sent = send.screens.map(({ screen, findings }) => ({ screen, html: rootOf(screen).outerHTML, findings }));
   const names = sent.map((s) => nameOf(s.screen.file).label);
-  ask.busy = true; bar.sending = { n, m: count };
-  const reply = say({ role: "model", kind: "repair", text: `Fixing ${counted(n, "thing")} on ${counted(count, "screen")}…`, pending: true, since: Date.now(), stop: () => ctl.abort() }); // no Stop in it: the composer's stops it (§4.3)
+  let seat; bar.sending = { n, m: count }; // the composer's seat, taken first thing in the try
+  // One call: every screen's step at work together (canvas-progress-block-ux.md §2.8), in the message as it is said, so its first
+  // draw has them (header “Fixing {m} screens”); set after, they waited for a redraw that a held answer never brought.
+  const reply = say({ role: "model", kind: "repair", text: `Fixing ${counted(n, "thing")} on ${counted(count, "screen")}…`, pending: true, since: Date.now(), stop: () => ctl.abort(), // no Stop in it: the composer's stops it (§4.3)
+    steps: names.map((label) => ({ kind: "change", label: `Fix ${label}`, status: "active" })) });
   paintFixBar(bar);
-  const done = (fields) => { Object.assign(reply, { pending: false, stop: null }, fields); if (state.flow === flow) renderChat(); else queueChatSave(flow); }; // a file not shown keeps its answer (as a build's)
-  // The refusal rule: a lead naming what wasn't fixed, then the reason as its own sentence (§4.4).
-  const fail = (why, meta = "") => done({ text: `${sent.length === 1 ? `“${names[0]}” wasn’t fixed.` : `${sent.length} screens weren’t fixed.`} ${why}`, error: true, ...(meta && { meta }) });
+  const done = (fields) => { settleSteps(reply.steps, "it was stopped before this"); Object.assign(reply, { pending: false, stop: null, worked: Date.now() - reply.since }, fields); if (state.flow === flow) renderChat(); else queueChatSave(flow); }; // a file not shown keeps its answer (as a build's); a step still at work was stopped
+  // The refusal rule: a lead naming what wasn't fixed, then the reason as its own sentence (§4.4). Each screen's step says it too.
+  const fail = (why, meta = "") => (reply.steps.forEach((st) => { if (st.status === "active") Object.assign(st, { status: "failed", reason: why }); }), done({ text: `${sent.length === 1 ? `“${names[0]}” wasn’t fixed.` : `${sent.length} screens weren’t fixed.`} ${why}`, error: true, ...(meta && { meta }) }));
   try {
-    const talk = conversation(8);
+    seat = holdComposer(); paintFixBar(bar); renderPrompt();
+    const talk = conversation(13); // as a screen's (Q3; M-5, owner's yes), one more than the server keeps (M-2)
     const res = await post("/api/repair", { flow, screens: sent.map((s) => ({ file: s.screen.file, html: s.html, findings: s.findings.map((x) => x.o) })), ...(talk.length && { conversation: talk }) }, ctl.signal, progressTo(reply));
     // A 413 can only be too much markup (the page keeps to the counts): the page's words; the server's go to the log (§14.5).
     if (res.status === 413) { await refusal(res); return fail(sent.length === 1 ? "It’s larger than Claudesign can send to the model in one request. Fix its findings by hand." : "Together they’re larger than Claudesign can send to the model in one request. Fix some by hand first."); }
@@ -2542,7 +3461,7 @@ async function runRepair(bar, send) {
     reply.cost = out.costUsd || 0;
     const runs = [], screens = [], files = sent.map((s) => s.screen.file), dropped = droppedOf(out, files);
     let changed = 0;
-    for (const s of sent) {
+    for (const [j, s] of sent.entries()) {
       const a = (out.screens || []).find((x) => x && x.file === s.screen.file), ids = s.findings.map((x) => x.o.id), file = s.screen.file;
       const rows = s.findings.map(({ o, row }) => ({ id: o.id, key: row.key, words: row.words, layer: row.layer, named: row.named, part: row.part, group: row.group, f: row.f, fixed: false }));
       let kept = false; // whether the page applied any of it: under a "Not changed." note, of any case, there is no "Not all…" line (§14.6)
@@ -2564,6 +3483,7 @@ async function runRepair(bar, send) {
         return a.note ? asSentence(a.note) : "";
       })();
       screens.push({ file, screen: s.screen, note, rows, open: false, kept });
+      Object.assign(reply.steps[j], kept ? { status: "done" } : { status: "failed", reason: note || NO_CHANGE }); // its step, from the answer for its screen
     }
     repairRuns.set(reply, runs);
     // What wasn't kept, once per screen in its row, once for the rest at the answer's level (§13.1, the interim): `left` itself is
@@ -2578,7 +3498,7 @@ async function runRepair(bar, send) {
   } catch (e) {
     if (e.name === "AbortError") done({ text: sayFor("stopped"), error: true }); else fail(LOST); // nothing sent in either
   } finally {
-    ask.busy = false; bar.sending = null;
+    freeComposer(seat); bar.sending = null;
     renderPrompt();
   }
 }
@@ -2596,6 +3516,7 @@ function repairNote(m, s) {
 /** A repair answer's screen as it stands now: what it sent, each row open while the check still finds its id. A check not yet
  *  answered (the system's rules unread, a frame drawn anew) leaves the rows as they were. */
 function repairState(s) {
+  if (heldOf(s.file)) return { file: s.file, held: true, rows: [], n: 0, p: 0 }; // as builtState (#39 §7)
   const screen = state.screens.includes(s.screen) ? s.screen : state.screens.find((x) => x.file === s.file);
   if (!screen) return { file: s.file, gone: true };
   const item = primaryOf(screen), frame = item?.frame, found = checkFound(screen, item);
@@ -2637,7 +3558,6 @@ function paintBuilds() {
 }
 let sentSaved = "";
 const repairOf = new WeakMap(); // a repair answer's element → its message
-new ResizeObserver(() => { for (const bar of document.querySelectorAll("#chat .fix-bar")) if (bar.dataset.fitted !== String(bar.clientWidth)) fitFixCost(bar); }).observe($("chat"));
 /** A review as plain text, in the designer's names (§3.4): the sentence, each finding with why, then the gaps and what works. */
 function reviewCopy(m) {
   const list = (title, items) => (items?.length ? [`${title}:`, ...items.map((g) => `- ${g}`)].join("\n") : "");
@@ -2670,19 +3590,22 @@ function reviewFolds(m) {
   return out.length ? h("div", { class: "review-folds" }, ...out) : null;
 }
 // Whether the chat follows its end: it does until the reader scrolls away from it, and again once they come back. Told by
-// what they do (wheel, touch, keys, the scrollbar), not by where the list is: the chat scrolls smoothly, and a redraw in the
-// middle of that (a step of a build, a read of the design system) would take the way there for reading further up.
+// what they do (wheel, touch, keys, a press in the list, Baker's own thumb: its "handscroll"), not by where the list is: the
+// chat scrolls smoothly, and a redraw in the middle of that (a step of a build, a read of the design system) would take the
+// way there for reading further up. Within 60 px of the end is the end.
 let chatFollow = true, chatHand = 0; // chatHand: when the reader last moved the list themselves (Infinity while holding the scrollbar)
 function renderChat() {
   const box = $("chat"), list = state.flow ? chat() : [];
   const top = state.history[state.done - 1];
-  // The view follows the talk only while it is at its end: reading further up is not interrupted by an answer arriving.
-  // It goes to the end whenever there is something new (a message, an answer arriving, a step of a build); drawn again with nothing new, it stays where it was being read.
-  const end = list.at(-1), sig = [state.flow, list.length, end?.pending ? 1 : 0, (end?.text || "").length, (end?.notes || []).length].join(":");
-  const atEnd = chatFollow || box.dataset.sig !== sig, was = box.scrollTop, mine = end?.role === "you";
-  box.dataset.sig = sig;
+  // The view follows the talk only while the reader is at its end: reading further up is not interrupted by an answer arriving,
+  // a step of a build or anything else new, and stays exactly where it was (L1, L5). The designer's own message, the jump
+  // button and another file's chat go to the end.
+  const end = list.at(-1), of = String(state.flow ?? "");
+  const atEnd = chatFollow || box.dataset.of !== of, was = box.scrollTop, mine = end?.role === "you";
+  box.dataset.of = of;
   // A control kept across the redraw (a Fix all, at work or not) keeps the keyboard, and its ring (§14.1, F2).
   const had = box.contains(document.activeElement) ? document.activeElement : null, ring = !!had?.matches(":focus-visible");
+  const fold = had ? [...box.querySelectorAll(".run summary")].indexOf(had) : -1; // a block's header or row has the keyboard: the same one after (§2.4)
   box.replaceChildren(...(list.length ? list.map((m) => chatMessage(m, top))
     : [h("div", { class: "chat-start" },
         h("strong", {}, "What should change?"),
@@ -2691,8 +3614,13 @@ function renderChat() {
           h("button", { type: "button", class: "starter", onclick: () => { const box = $("prompt-text"); box.value = t; box.dispatchEvent(new Event("input")); if (!box.disabled) box.focus(); else notify("Select a screen or a layer first: the prompt changes what is selected."); } }, t))),
         h("p", { class: "empty keys" }, h("kbd", {}, "⌘K"), " writes a prompt · ", h("kbd", {}, "⌘\\"), " hides the side bars · ", h("kbd", {}, "?"), " lists every key"))]));
   if (had?.isConnected && document.activeElement !== had) had.focus({ preventScroll: true, focusVisible: ring });
+  else if (fold >= 0) box.querySelectorAll(".run summary")[fold]?.focus({ preventScroll: true, focusVisible: ring });
+  // The chat's one live region (canvas-progress-block-ux.md §4): outside the list, so a redraw doesn't make it anew. It speaks
+  // when the work does and once when an answer arrives (team ruling, 2026-12-16), never with the time or on a redraw.
+  kit.tell($("chat-live"), kit.speak(list));
   for (const n of box.querySelectorAll(".screen-note summary .name")) if (n.scrollWidth > n.clientWidth) n.title = n.textContent; // a cut name, whole (V2)
-  if (atEnd || mine) { box.scrollTop = box.scrollHeight; chatFollow = true; } else box.scrollTop = was;
+  if (atEnd || mine) { box.scrollTop = box.scrollHeight; chatFollow = true; }
+  else if (box.scrollTop !== was) { box.style.scrollBehavior = "auto"; box.scrollTop = was; box.style.scrollBehavior = ""; } // put back at once, never smoothly: nothing moves under the reader (L1)
   $("chat-jump").hidden = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
   renderPrompt(); // the send button is the way to stop what is running
   const spent = list.reduce((n, m) => n + (Number.isFinite(m.cost) ? m.cost : 0), 0);
@@ -2734,68 +3662,138 @@ $("layers-toggle").addEventListener("click", () => setLeft(document.body.dataset
 const rootOf = (screen) => { const roots = [...screen.doc.body.children].filter((c) => c.localName !== "script"); return roots.length === 1 ? roots[0] : null; };
 function promptScope() {
   const sel = state.sel;
+  if (state.multi?.length > 1 && !looking() && state.multi.some((m) => isDrawn(m.el))) return { kind: "none", name: `${state.multi.length} layers`, drawn: true }; // C15: one of them is drawn by the system
   if (state.multi?.length > 1 && !looking()) { const layers = state.multi.some((m) => m.el); return { kind: "many", name: `${state.multi.length} ${layers ? "layers" : "screens"}`, list: state.multi }; }
   // Nothing selected: the talk is with the file itself (add screens, change them all, make a variation).
   if (!sel) return state.flow && (state.screens.length || state.pending.length) && !looking() ? { kind: "all", name: "Whole file" } : null;
+  if (sel.item.held) return { kind: "none", name: "", held: true }; // never sent (D12): nothing to ask about until its code is taken out
   const screen = sel.item.frame.screen;
   const el = layerEl(screen, sel.el); // the selection may be mid-replacement
   // name: what the composer's chip says; about: what the request is kept as, for the model (the file's own words), drawn with names.
+  if (isDrawn(el)) return { kind: "none", name: findLayer(layersOf(screen), el).name, drawn: true }; // a part the system's script drew is not changed, by hand or by a model (C15)
   if (el) { const name = findLayer(layersOf(screen), el).name; return { kind: "layer", screen, el, name, about: name, title: `${name}, on ${nameOf(screen.file).label}` }; }
   const roots = [...screen.doc.body.children].filter((c) => c.localName !== "script");
   return roots.length === 1 ? { kind: "screen", screen, el: roots[0], name: nameOf(screen.file).label, about: `${slugOf(screen.file)} · ${stateOf(screen.file)}`, title: nameOf(screen.file).label } : { kind: "none", name: "" };
 }
 
+/** Why the composer can't take a request for what is selected, or null when it can: the text box's placeholder and Send's
+ *  tooltip read it, so they never differ (F7). */
+const boxReason = (scope) => !scope ? "Select a screen or a layer" : scope.held ? HELD_FIRST : scope.drawn ? DRAWN : scope.kind === "none" ? "Select a layer on this screen" : null;
+
+// ── Works offline (C3 §0): why a request to the chosen model can't go now, read in one place ──
+/** The reason every model control reads (Send, Review, a finding's Fix, the design system's chat): null when nothing turns off
+ *  (no state yet, the models not read yet, checking, ready, a limit, unknown: M2), else { key, name } for Model's words
+ *  (`wordsFor`, `sayFor`). Offline first, then the chosen model's own reason (Settings' accountOf order); `no-model` comes from
+ *  `chosen` when the list is empty. Canvas picks the key, never the words. Busy ranks above it where a control takes busy. */
+function offReason() {
+  const s = modelState(), on = chosen(state.model);
+  if (!s || !state.models || on.reason === "checking") return null;
+  if (s.network?.status === "offline") return { key: "offline" };
+  if (OFF.includes(on.status)) return { key: on.reason, name: state.models.find((m) => m.id === state.model)?.name };
+  return null;
+}
+/** The composer's line for the reason (C3 §1.1): Model's line at the chip row's right, then Model's action as a quiet button.
+ *  Not a live region: the 30 s poll would talk. Send and Review are described by it. */
+const promptHeld = h("span", { id: "prompt-held", hidden: true }, h("span", { id: "prompt-ready" }),
+  h("button", { type: "button", id: "prompt-act", class: "quiet", hidden: true, onclick: (e) => { const a = e.currentTarget.dataset.action; if (a && e.currentTarget.getAttribute("aria-busy") !== "true") whileBusy(e.currentTarget, async () => { const s = await dashboard.openAction(a, { model: state.model }); if (a === "check-again" && s?.refused) notify(s.refused); }); } })); // a check the server refused says why (F6)
+$("prompt-top").append(promptHeld);
+/** Send, the line and its action, as the reason says, in place: the text box, its draft and caret are never touched (C3 §5). */
+function paintOff(running, scope = promptScope()) {
+  const send = $("prompt-send"), text = $("prompt-text"), act = $("prompt-act"), ready = $("prompt-ready");
+  const why = !$("prompt-top").hidden ? offReason() : null;
+  // The box's own reason (a held place, nothing selected, a screen with no one root) wins over the model's: nothing can be sent
+  // from there whatever the model does. Stop still wins over both.
+  const box = running ? null : boxReason(scope);
+  const off = !!why && !running && !ask.busy && !text.disabled; // the reason never replaces Stop
+  // An empty box is the lowest reason. A request still running with no Stop (a build stopping) says why, as off does (F7).
+  // A web page still being read (spec-add-a-page.md §6): after the model's reasons and busy, before an empty box; the line says it.
+  const reading = (!running && !box && !off && !ask.busy && webPages.readingWords()) || null; // a site’s words when a site reads (spec-add-website.md §3.3)
+  const empty = !running && !box && !off && !ask.busy && !reading && !text.value.trim() ? "Type a message first" : null;
+  const busy = !running && !box && ask.busy ? sayFor("busy-here") : null;
+  // Off: aria-disabled, never disabled, so it keeps the keyboard and its tooltip shows in WebKit (F7); the reason wins over an
+  // empty text box. Its name stays "Send" (F11).
+  send.disabled = running || off || box || empty || busy || reading ? false : ask.busy || text.disabled || !text.value.trim();
+  send.title = running ? "Stop" : box || busy || (off ? sayFor(why.key, why) : reading?.title || empty || "Send (Enter)");
+  // The box's reason or an empty box: no aria-describedby, as the line under it is the model's; the title describes it.
+  if (box || empty || busy) { send.setAttribute("aria-disabled", "true"); send.removeAttribute("aria-describedby"); }
+  else if (off || reading) { send.setAttribute("aria-disabled", "true"); send.setAttribute("aria-describedby", "prompt-ready"); }
+  else { send.removeAttribute("aria-disabled"); send.removeAttribute("aria-describedby"); }
+  const w = why ? wordsFor(why.key, why) : null, had = !promptHeld.hidden;
+  const pasted = webPages.note(); // why links of a paste went in as text (review-links-in-chat.md (c)), until the next key
+  // The paste's note wins over a standing reason while it lives, then the reason's line comes back; Send's title keeps the reason
+  // (spec-add-website.md, addendum 6 (b): offline, the note holds the offline line word for word and says what the paste did).
+  const line = pasted?.line || w?.line || reading?.line || "";
+  if (ready.textContent !== line) ready.textContent = line;
+  if (pasted) ready.title = pasted.title; else if (why) ready.title = sayFor(why.key, why); else if (reading) ready.title = reading.title; else ready.removeAttribute("title"); // the whole, when it's cut (V2)
+  const label = w && w.action !== "none" ? w.label : null;
+  if (act.getAttribute("aria-busy") !== "true") { // busy: whileBusy holds it, with its label
+    const leaving = !label && document.activeElement === act;
+    act.hidden = !label;
+    if (label) { if (act.textContent !== label) act.textContent = label; act.title = w.todo || ""; act.dataset.action = w.action; }
+    if (leaving) text.focus({ preventScroll: true }); // its button left with the keyboard on it: to the text box (C3 §5)
+  }
+  promptHeld.hidden = !line && act.hidden;
+  if (had !== !promptHeld.hidden || !promptHeld.hidden) fitPromptHeld();
+  for (const ed of systemEditors.values()) ed.modelMoved?.(); // the design system's chat reads the same reason
+}
+/** At a narrow chat (C3 §1.1): the chip keeps min(its own width, 96 px); then the line cuts with
+ *  "…"; the action button is never cut. Review, over the row's right, keeps its room. Measured in CSS px, zoom aside.
+ *  The button's room is kept before the chip's floor: at the chat's floor (300 px), with Review on the row, "Check again" ran
+ *  20 px under Review (QA, 2026-12-15), so there the chip gives way below 96 px and cuts with "…". */
+function fitPromptHeld() {
+  const row = $("prompt-top"), chip = row.querySelector(".chip"), act = $("prompt-act"), line = $("prompt-ready");
+  if (promptHeld.hidden || row.hidden) { promptHeld.style.maxWidth = ""; return; }
+  const px = (el) => parseFloat(getComputedStyle(el).width) || 0, shown = getComputedStyle(chip).display !== "none" && !!$("prompt-scope").textContent;
+  let own = 0;
+  if (shown) { const was = chip.style.cssText; chip.style.maxWidth = "none"; chip.style.flex = "none"; own = px(chip); chip.style.cssText = was; }
+  const review = parseFloat(getComputedStyle($("prompt")).getPropertyValue("--review-room")) || 0;
+  const need = act.hidden ? 0 : Math.ceil(px(act)) + (line.textContent ? 4 : 0); // the button whole, and the line's gap before it
+  promptHeld.style.maxWidth = `${Math.max(need, px(row) - review - (shown ? Math.min(own, 96) + 8 : 0))}px`;
+  thinLine(line);
+}
+new ResizeObserver(() => fitPromptHeld()).observe($("prompt-top"));
+/** The state moved, the model list was read, or another model was chosen: every control that reads the reason, in place. */
+function modelReadyMoved() {
+  if (VIEW || DS_VIEW) return;
+  const running = state.flow ? chat().find((m) => m.pending && m.stop) : null, scope = promptScope();
+  paintOff(running, scope);
+  // The “+”'s words follow the state too (they name “a website” only when sites are on: spec-add-website.md §1), unless a reason
+  // holds it off (renderPrompt's addOff, which keeps its own title).
+  const add = $("prompt-attach"); if (add.getAttribute("aria-disabled") !== "true" && add.title !== ADD.title) add.title = ADD.title;
+  $("prompt-top").hidden = !scope;
+  renderReviewButton(); paintFixes();
+}
+
 function renderPrompt() {
   const scope = promptScope(), text = $("prompt-text");
   // A question from Claude belongs to what was selected when it was asked.
-  if (ask.thread.length && ask.about !== scope?.el) ask.thread = [];
+  if (ask.thread.length && ask.flow === state.flow && ask.about !== scope?.el) ask.thread = []; // in another file it waits for its own
   $("prompt-scope").textContent = scope && scope.kind !== "all" ? scope.name : ""; // nothing selected is the plain case: only a selection is named
   if (scope?.title) $("prompt-scope").title = scope.title; else $("prompt-scope").removeAttribute("title");
   text.disabled = !scope || scope.kind === "none";
-  text.placeholder = !scope ? "Select a screen or a layer"
-    : scope.kind === "none" ? "Select a layer on this screen"
-    : scope.kind === "all" ? (ask.file ? "Answer the model…" : "Ask for anything in this file") : ask.thread.length ? "Answer the model…" : scope.kind === "layer" ? "Change this layer…" : "Change this screen…"; // short: a placeholder does not wrap in every browser
+  // Nothing selected, a held place (#39 §7), a screen with no one root: Send's tooltip says the same (boxReason).
+  text.placeholder = boxReason(scope)
+    || (scope.kind === "all" ? (ask.file ? "Answer the model…" : "Ask for anything in this file") : ask.thread.length && ask.flow === state.flow ? "Answer the model…" : scope.kind === "layer" ? "Change this layer…" : "Change this screen…"); // short: a placeholder does not wrap in every browser
   if (scope?.kind === "many") text.placeholder = "Change each of these…";
   $("prompt-unscope").hidden = scope?.kind === "all"; // there is nothing wider to go back to
   // While the model works, the send button stops it: one place for both, where the hand already is.
   const running = state.flow ? chat().find((m) => m.pending && m.stop) : null;
-  $("prompt-send").disabled = running ? false : ask.busy || text.disabled || !text.value.trim();
   $("prompt-send").classList.toggle("stop", !!running);
-  $("prompt-send").title = running ? "Stop" : "Send (Enter)";
-  $("prompt-send").replaceChildren(icon(running ? "stop" : "send"), h("span", { class: "sr" }, ask.busy ? "Asking…" : "Send"));
-  $("prompt-attach").disabled = ask.busy || text.disabled;
+  $("prompt-send").replaceChildren(icon(running ? "stop" : "send"), h("span", { class: "sr" }, running ? "Asking…" : "Send"));
+  paintOff(running, scope); // Send's state and title, and the reason's line (C3 §1)
+  // The “+” (spec-add-a-page.md §1): off as Attach was, aria-disabled and never disabled, so its reason shows in WebKit (F7).
+  const add = $("prompt-attach"), addOff = ask.busy ? sayFor("busy-here") : text.disabled ? boxReason(scope) : null; // Send's words, busy or not
+  if (addOff) { add.setAttribute("aria-disabled", "true"); add.title = addOff; webPages.closeMenu(); }
+  else { add.removeAttribute("aria-disabled"); add.title = ADD.title; }
   if (state.models) showModelMore(); // the model and effort kept for this kind of selection
-  renderCost(scope);
-  renderReviewButton(); // after the row is shown or hidden: Review's group, its estimate and the room they leave the chip
+  // The chip's row is there whenever the composer has something to talk to, so the text box never moves when the selection
+  // changes (L1; the composer is 30 px taller with nothing selected, owner 2026-12-07).
+  $("prompt-top").hidden = !scope;
+  renderReviewButton(); // after the row is shown or hidden: Review and the room it leaves the chip
   paintFixes(); // a request started or ended: a review answer's Fix waits for it
   if (requestRunning() !== fixBarsBusy) { fixBarsBusy = requestRunning(); paintFixBars(); } // and a build answer's Fix all (C2 step 6), only when that changes: this runs on every key typed
 }
-/** The estimate on the chip's row: for several screens, layers on several screens, or the whole file; nothing for one. The row
- *  is there whenever the composer has something to talk to, whether or not there is a figure, so the text box never moves
- *  when the selection changes (L1; the composer is 30 px taller with nothing selected, owner 2026-12-07). */
-function renderCost(scope) {
-  $("prompt-top").hidden = !scope;
-  const layers = scope?.kind === "many" && scope.list.some((m) => m.el);
-  const ask = scope?.kind === "all" ? { what: "file", count: state.screens.length }
-    : scope?.kind === "many" && !layers ? { what: "screens", count: scope.list.length }
-    : layers && new Set(scope.list.map((m) => m.item.frame.screen)).size > 1 ? { what: "layers", count: scope.list.length } : null;
-  const changed = paintCost(h, $("prompt-cost"), ask && costOf(ask, ask.what === "layers" ? "layer" : ask.what === "file" ? "file" : "screen"));
-  const chip = $("prompt-scope").textContent;
-  if (changed || chip !== fitCostAt.chip) { fitCostAt.chip = chip; fitPromptCost(); }
-}
-/** At a narrow width the models not in use leave the line (spec §2): the chip keeps at least min(its own width, 96 px). Measured
- *  in CSS px, zoom aside, on a redraw that changed the line or the chip, and when the row's width changes (--chat-w). */
-const fitCostAt = { chip: null };
-function fitPromptCost() {
-  const row = $("prompt-top"), line = $("prompt-cost"), chip = row.querySelector(".chip");
-  if (row.hidden || !line.firstChild) return;
-  const px = (el) => parseFloat(getComputedStyle(el).width) || 0, shown = getComputedStyle(chip).display !== "none";
-  let own = 0;
-  if (shown) { const was = chip.style.cssText; chip.style.maxWidth = "none"; chip.style.flex = "none"; own = px(chip); chip.style.cssText = was; }
-  fitCost(line, px(row) - (shown ? Math.min(own, 96) + 8 : 0));
-}
-new ResizeObserver(() => fitPromptCost()).observe($("prompt-top"));
-/** Review and its estimate sit on the chip's row, at its right: the chip may run up to 8 px short of them. The group's width in CSS px, zoom aside. */
+/** Review sits on the chip's row, at its right: the chip may run up to 8 px short of it. Its group's width in CSS px, zoom aside. */
 function reviewRoom() {
   const r = $("review-start"), cs = getComputedStyle(r);
   const w = cs.display === "none" || cs.position !== "absolute" ? 0 : parseFloat(cs.width);
@@ -2811,11 +3809,24 @@ const ATTACH = { count: 20, image: 3 * 1024 * 1024, text: 400 * 1024, pdf: 8 * 1
   // Documents whose words Baker reads on the server: by ending, the type a request names them with.
   office: { docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", odt: "application/vnd.oasis.opendocument.text", epub: "application/epub+zip", rtf: "application/rtf" },
   officeNames: { docx: "a Word file", xlsx: "an Excel file", odt: "an OpenDocument file", epub: "an EPUB", rtf: "an RTF file" }, texts: /\.(md|markdown|txt|csv|tsv|json|html?|css|svg|xml|ya?ml|pen|bake)$/i }; // .pen: a pen.dev design, to rebuild with a design system's components
+// The web pages added to the next request (“Add a web page…” in the “+” menu): chips after the files, read as text by Baker.
+const webPages = makeWebPages({ h, post, about: () => ({ flow: state.flow }), button: () => $("prompt-attach"), attach: () => $("prompt-file").click(),
+  changed: () => renderAttached(), focusText: () => $("prompt-text").focus(), settled: () => renderPrompt(), id: "prompt", kit, notify,
+  // A web search (spec-web-research.md §3): one pending message in the chat of the file it was typed in, holding the composer’s
+  // one request (F15) until it ends, whichever file is open by then; Send is its Stop.
+  research: { busy: () => ask.busy, begin: (fields, where) => { // in the chat it was typed in (where, at Enter), even if another file is open now (§2.2)
+    const flow = where?.flow ?? state.flow, list = flow === state.flow ? null : chats.get(flow) || chats.set(flow, []).get(flow);
+    const m = list ? (list.push({ at: new Date().toISOString(), ...fields }), list.at(-1)) : say(fields);
+    researchRuns.set(m, { flow, seat: holdComposer() }); renderPrompt(); return m; },
+    redraw: (m) => { if (state.flow === researchRuns.get(m)?.flow) renderChat(); },
+    end: (m) => { const r = researchRuns.get(m); researchRuns.delete(m); if (r) freeComposer(r.seat); if (r && state.flow === r.flow) renderChat(); else if (r) queueChatSave(r.flow); renderPrompt(); } } });
+const researchRuns = new Map(); // a web search’s message → its file and its seat on the composer
 function renderAttached() {
   $("prompt-files").replaceChildren(...attached.map((a, i) => h("span", { class: "file" },
     a.kind === "image" ? h("img", { src: `data:${a.type};base64,${a.data}`, alt: "" }) : icon("doc"),
     h("span", { class: "name", title: a.kind === "text" ? a.data.slice(0, 400) : a.name }, a.name),
-    h("button", { type: "button", "aria-label": `Remove ${a.name}`, title: "Remove", onclick: () => { attached.splice(i, 1); renderAttached(); } }, icon("close", { size: 12 })))));
+    h("button", { type: "button", "aria-label": `Remove ${a.name}`, title: "Remove", onclick: () => { attached.splice(i, 1); renderAttached(); } }, icon("close", { size: 12 })))),
+    ...webPages.chips()); // the page chips, then the address field while it is open
 }
 const attach = async (files) => { await takeFiles(files, attached); renderAttached(); };
 /** Read the files someone chose into a list of attachments, leaving out (and saying) what cannot go with a request. */
@@ -2836,8 +3847,10 @@ async function takeFiles(files, attached) {
     if (data) attached.push({ name: f.name || (image ? "picture" : "file"), kind: image ? "image" : pdf || docx ? "document" : "text", type: pdf ? ATTACH.PDF : docx ? ATTACH.office[ext] : f.type || "text/plain", data }); else notify(`${f.name} could not be read.`);
   }
 }
-$("prompt-attach").append(icon("attach"));
-$("prompt-attach").addEventListener("click", () => $("prompt-file").click());
+// The “+” (its menu has “Attach files…” and “Add a web page…”, spec-add-a-page.md §0.1, §1) once pages are sent; until then Attach.
+$("prompt-attach").append(icon(ADD.icon)); $("prompt-attach").setAttribute("aria-label", ADD.label); $("prompt-files").setAttribute("aria-label", ADD.files);
+webPages.bindButton($("prompt-attach"));
+webPages.bindText($("prompt-text")); // a paste of nothing but links becomes page chips (review-links-in-chat.md (c)): bound before the paste handler below, which it stops when it takes the paste
 $("prompt-file").addEventListener("change", (e) => { attach([...e.target.files]); e.target.value = ""; });
 $("prompt-text").addEventListener("paste", (e) => {
   const files = [...(e.clipboardData?.files || [])];
@@ -2871,7 +3884,8 @@ function vet(screen, html) {
   for (const el of t.content.querySelectorAll("*")) {
     for (const a of el.attributes) {
       const name = a.name.toLowerCase();
-      if (name.startsWith("on") || name === "srcdoc") throw new Error(`it sets ${a.name}`);
+      if (name.startsWith("on")) throw new Error("it would have run code in the screen");
+      if (name === "srcdoc") throw new Error("it contains an embedded document");
       if (["href", "src", "action", "formaction", "xlink:href"].includes(name) && /^\s*(javascript|vbscript):/i.test(a.value)) throw new Error("it contains a script URL");
     }
   }
@@ -2883,54 +3897,67 @@ function vet(screen, html) {
 }
 
 async function sendPrompt() {
-  const scope = promptScope(), text = $("prompt-text"), typed = text.value.trim();
-  if (ask.busy || !scope || scope.kind === "none" || !typed) return;
+  const scope = promptScope(), text = $("prompt-text"), typed = text.value.trim(), flow = state.flow;
+  if (!scope || scope.kind === "none" || !typed) return;
+  if (requestRunning()) return void notify(sayFor("busy-here")); // one request at a time (F15); Enter reaches here past Send's Stop
   if (scope.kind === "all") return sendToFile(typed);
   if (scope.kind === "many") return sendToMany(typed, scope);
+  if (modelKept(scope.screen)) return void notify(`“${screenLabel(scope.screen)}” wasn’t sent to the model. ${modelKeptWhy(scope.screen)}`); // D12, #39: the draft stays
   // A question from Claude continues the same request: the answer goes back with its context.
-  const instruction = (ask.thread.length ? ask.thread.map((t) => `Earlier instruction: ${t.instruction}\nYour question: ${t.question}`).join("\n") + "\nDesigner's answer: " : "") + typed;
-  ask.busy = true;
-  renderPrompt();
-  const files = attached.splice(0), talk = conversation(scope.kind === "layer" ? 4 : 8); // what was said before this request (a layer is given the least)
+  if (ask.flow !== flow) ask.thread = []; // a question asked in another file isn't this request's: cleared as this one starts
+  // The chain is framed once from what was typed: the request, then each answer, each followed by the question it answered. A
+  // second question no longer nests the framed instruction inside itself (owner, 2026-12-17, "ok", Q2); one question reads as before.
+  const chain = ask.thread.map((t, i) => `${i ? "Designer's answer" : "Earlier instruction"}: ${t.said}\nYour question: ${t.question}`).join("\n");
+  const instruction = (chain ? chain + "\nDesigner's answer: " : "") + typed;
+  let seat; // the composer's seat, taken first thing in the try
+  const files = attached.splice(0), pages = webPages.take(), talk = conversation(scope.kind === "layer" ? 5 : 13, false, ask.thread.length ? ask.from : null); // what was said before this request (a layer is given the least), one more than the server keeps, so it can say what it left out (M-2)
   renderAttached();
-  say({ role: "you", text: typed, scope: scope.about ?? scope.name, ...(files.length ? { files: files.map((f) => f.name) } : {}) });
+  const you = say({ role: "you", text: typed, scope: scope.about ?? scope.name, ...(files.length ? { files: files.map((f) => f.name) } : {}), ...(pages.shown.length ? { pages: pages.shown } : {}), ...webPages.said(pages) });
+  if (!ask.thread.length) ask.from = you;
+  let answered = false; // the model's answer was read: anything else (refused, not reached, stopped) leaves the pair unsent
   // While the model works the chat shows how long it has been, and a way to stop: stopping drops
   // the request, and the server then stops the model, so nothing more is spent and nothing is applied.
   const stopper = new AbortController();
   const reply = say({ role: "model", text: "Thinking…", pending: true, since: Date.now(), stop: () => stopper.abort() });
-  const done = (fields) => { Object.assign(reply, { pending: false, stop: null }, fields); renderChat(); };
+  const done = (fields) => { Object.assign(reply, { pending: false, stop: null, worked: Date.now() - reply.since }, fields); if (!answered) you.unsent = reply.unsent = true; if (state.flow === flow) renderChat(); else queueChatSave(flow); }; // a file left keeps its answer, saved with it
   const fail = (message) => done({ text: message, error: true });
   text.value = ""; text.style.height = "auto";
   try {
+    seat = holdComposer(); renderPrompt();
     session ||= (await getJson("/api/session")).token;
-    const res = await post("/api/prompt", { flow: state.flow, file: scope.screen.file, scope: scope.kind, html: scope.el.outerHTML, instruction: instruction.slice(0, 2000), ...componentsFor(scope.screen), ...editsFor(scope.screen), ...(talk.length ? { conversation: talk } : {}), ...(files.length ? { attachments: files } : {}) }, stopper.signal, progressTo(reply));
+    const res = await post("/api/prompt", { flow: state.flow, file: scope.screen.file, scope: scope.kind, html: scope.el.outerHTML, instruction: instruction.slice(0, 2000), ...componentsFor(scope.screen), ...editsFor(scope.screen), ...(talk.length ? { conversation: talk } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(pages) }, stopper.signal, progressTo(reply));
     if (!res.ok) return fail(`The model could not be asked: ${await refusal(res)}`);
     const out = await res.json();
+    answered = true;
     const meta = [usedBy(out), out.components?.length && `used ${out.components.join(", ")}`].filter(Boolean).join(" · ");
     reply.cost = out.costUsd || 0;
+    // Another file opened meanwhile: a question is still said, in this file's chat, as changeLayer and changeScreen keep it, but
+    // none of it is carried into the other file's composer; a change is not applied, so no step goes on that file's history
+    // (C7, V8). Its cost still counts.
     if (out.action === "ask") {
-      ask.thread.push({ instruction, question: out.summary });
-      ask.about = scope.el;
+      ask.thread.push({ said: typed, question: out.summary }); // after a switch too: kept with its file and layer for the answer
+      ask.about = scope.el; ask.flow = flow;
       return done({ text: out.summary, meta });
     }
     ask.thread = [];
+    if (state.flow !== flow) return done({ text: AWAY_SAID, meta });
     if (!scope.screen.doc.contains(scope.el)) return fail("The selection changed while the model was working; nothing was applied.");
     // What the server took out of the answer, or didn't keep, for its code (#39): drawn under the summary from this data (chatMessage).
     const lost = { dropped: droppedIn(out).map((d) => ({ ...d, file: scope.screen.file })), part: scope.kind };
     if (out.changes?.length && scope.kind === "screen") {
       const did = applyChanges(scope.screen, out.changes, `Prompt: ${typed.slice(0, 40)}`);
-      if (!did.n) return done({ text: did.left.length ? `The model's answer was not applied: ${did.left[0]}.` : `The model made no change. ${out.summary}`, meta, error: did.left.length > 0, ...lost });
+      if (!did.n) return done({ text: did.left.length ? `The model’s answer was not applied: ${did.left[0]}.` : `The model made no change. ${out.summary}`, meta, error: did.left.length > 0, ...lost });
       return done({ text: out.summary, meta, notes: did.left.length ? [`${did.left.length} of its changes left out: ${did.left[0]}`] : undefined, step: state.history[state.done - 1], ...lost });
     }
     if (!out.html?.trim() && allCode(lost.dropped)) return done({ text: nothingKept(lost.dropped, scope.kind), meta, error: true }); // the summary would claim a change (§1)
     let next;
-    try { next = vet(scope.screen, out.html); } catch (e) { return fail(`The model's answer was not applied: ${e.message}.`); }
+    try { next = vet(scope.screen, out.html); } catch (e) { return fail(`The model’s answer was not applied: ${e.message}.`); }
     if (!replace(scope.screen, scope.el, next, `Prompt: ${typed.slice(0, 40)}`, next, undefined, "model")) return done({ text: `The model made no change. ${out.summary}`, meta, ...lost });
     done({ text: out.summary, meta, step: state.history[state.done - 1], ...lost });
   } catch (e) {
-    fail(e.name === "AbortError" ? "Stopped. Nothing was changed." : `The model could not be asked: ${e.message}`);
+    fail(e.name === "AbortError" ? "Stopped. Nothing was changed." : failedWhy(e, "Something went wrong in Claudesign, so this wasn’t finished.") || `The model could not be asked: ${e.message}`);
   } finally {
-    ask.busy = false;
+    freeComposer(seat);
     renderPrompt();
   }
 }
@@ -3025,58 +4052,64 @@ function applied(screen, el, out, label, { dropped = droppedIn(out), part = "scr
     return { ...r, own: r.note, dropped: all, note: [r.note && lines.length ? stopped(r.note) : r.note, ...lines].filter(Boolean).join("\n") }; };
   if (out.changes?.length) {
     const did = applyChanges(screen, out.changes, label);
-    if (did.n) return said({ changed: true, note: did.left.length ? `${did.left.length} of its changes left out: ${did.left[0]}` : "" }, did.dropped);
+    if (did.n) return said({ changed: true, note: did.left.length === 1 ? `1 of its changes was not applied because ${did.left[0]}` : did.left.length ? `${did.left.length} of its changes were not applied, the first because ${did.left[0]}` : "" }, did.dropped);
     const why = did.left[0];
-    return said({ changed: false, note: !why ? NO_CHANGE : !/^it named a layer/.test(why) ? `the answer was not applied: ${why}` : why }, did.dropped);
+    return said({ changed: false, note: !why ? NO_CHANGE : !/^it named a layer/.test(why) ? `the model’s answer was not applied because ${why}` : why }, did.dropped);
   }
   if (!out.html?.trim() && allCode(dropped)) return { changed: false, own: "the model’s change would have run code in the screen", note: "the model’s change would have run code in the screen", dropped }; // §4.3: the reason says it all
   let next;
-  try { next = vet(screen, out.html); } catch (e) { return said({ changed: false, note: `the answer was not applied: ${e.message}` }); }
+  try { next = vet(screen, out.html); } catch (e) { return said({ changed: false, note: `the model’s answer was not applied because ${e.message}` }); }
   return said(replace(screen, el, next, label, next, undefined, "model") ? { changed: true, note: "" } : { changed: false, note: NO_CHANGE });
 }
 /** One layer changed by a prompt, as one of several. Says what became of it; never throws for a refusal. */
 async function changeLayer(screen, el, instruction, files, run) {
+  if (modelKept(screen)) return { changed: false, cost: 0, note: MODEL_KEPT }; // never given to a model (D12, #39)
   if (!screen.doc.contains(el)) return { changed: false, cost: 0, note: "it is no longer on the screen" };
+  const flow = state.flow; // another file opened meanwhile: its answer is not applied, nor its step pushed on that file's history (C7, V8)
   run.ctl = new AbortController();
-  const res = await post("/api/prompt", { flow: state.flow, file: screen.file, scope: "layer", html: el.outerHTML, instruction: instruction.slice(0, 2000), ...componentsFor(screen), ...editsFor(screen), ...(run.talk?.length ? { conversation: run.talk.slice(-4) } : {}), ...(files.length ? { attachments: files } : {}) }, run.ctl.signal, run.progress);
+  const res = await post("/api/prompt", { flow: state.flow, file: screen.file, scope: "layer", html: el.outerHTML, instruction: instruction.slice(0, 2000), ...componentsFor(screen), ...editsFor(screen), ...(run.talk?.length ? { conversation: run.talk.slice(-5) } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(run.pages) }, run.ctl.signal, run.progress);
   if (!res.ok) return { changed: false, cost: 0, note: await refusal(res) };
   const out = await res.json(), cost = out.costUsd || 0;
+  run.answered = true; // the request is not unsent once any of its calls was answered
   if (out.action === "ask") return { changed: false, cost, note: "", asked: out.summary };
+  if (state.flow !== flow) return { changed: false, cost, note: "", away: true }; // its step waits, and the request's end says why (AWAY_WHY)
   if (!screen.doc.contains(el)) return { changed: false, cost, note: "it was changed meanwhile, so it was left as it is" };
   return { ...applied(screen, el, out, `Prompt: ${instruction.slice(0, 40)}`, { part: "layer" }), cost };
 }
 /** A prompt on several selected screens or layers, where it can be seen, and it can be stopped. Screens go together, in one
  *  call (changeGroup; up to 8 a call); layers, as before, one call each. */
 async function sendToMany(typed, scope) {
-  const text = $("prompt-text"), files = attached.splice(0), flow = state.flow, named = (f) => f.replace(/\.html$/, ""), list = [...scope.list];
-  const talk = conversation(8); // what was said before this request
+  const text = $("prompt-text"), files = attached.splice(0), pages = webPages.take(), flow = state.flow, named = (f) => f.replace(/\.html$/, ""), list = [...scope.list];
+  const talk = conversation(13); // what was said before this request, one more than the server keeps (M-2)
   renderAttached();
-  ask.busy = true; ask.thread = [];
-  say({ role: "you", text: typed, scope: scope.about ?? scope.name, ...(files.length ? { files: files.map((f) => f.name) } : {}) });
-  const run = { stop: false, ctl: new AbortController(), talk };
+  let seat; ask.thread = []; // the composer's seat, taken first thing in the try
+  const you = say({ role: "you", text: typed, scope: scope.about ?? scope.name, ...(files.length ? { files: files.map((f) => f.name) } : {}), ...(pages.shown.length ? { pages: pages.shown } : {}), ...webPages.said(pages) });
+  const run = { stop: false, ctl: new AbortController(), talk, pages };
   const reply = say({ role: "model", text: "Working…", pending: true, since: Date.now(), stop: () => { run.stop = true; run.ctl?.abort(); } });
   run.progress = progressTo(reply);
   const whatOf = (m) => { const screen = m.item.frame.screen; return m.el ? `${named(screen.file)} · ${findLayer(layersOf(screen), m.el)?.name || "layer"}` : named(screen.file); };
-  reply.steps = list.map((m) => ({ label: `Change ${whatOf(m)}`, status: "waiting" }));
+  reply.steps = list.map((m) => ({ kind: "change", label: `Change ${whatOf(m)}`, status: "waiting" }));
   text.value = ""; text.style.height = "auto";
   renderPrompt();
   let cost = 0, done = 0, asked = "";
   const notes = [];
-  const finish = (fields) => { settleSteps(reply.steps, run.stop ? "it was stopped before this" : asked ? "the model asked a question first" : ""); Object.assign(reply, { pending: false, stop: null }, fields); ask.busy = false; renderChat(); renderPrompt(); };
+  const finish = (fields) => { const away = !run.stop && !asked && state.flow !== flow; settleSteps(reply.steps, run.stop ? "it was stopped before this" : asked ? "the model asked a question first" : away ? AWAY_WHY : ""); Object.assign(reply, { pending: false, stop: null, worked: Date.now() - reply.since }, fields, awayNote(reply, away, fields)); if (!run.answered) you.unsent = reply.unsent = true; freeComposer(seat); renderChat(); renderPrompt(); if (state.flow !== flow) queueChatSave(flow); }; // another file opened: the rest says why, and the answer is kept with its own file (F6)
   // What became of one: its step, and a note under the answer (a "not changed" one always says why). What its answer lost to
   // code is kept as data, on its step and, for a screen, on the answer, which words it in the screen's row when drawn (#39).
   const result = (i, r) => {
     const step = reply.steps[i], what = whatOf(list[i]), lost = !list[i].el && r.dropped?.length && r.note !== r.own ? r.dropped : null, note = lost ? r.own : r.note; // its lines, when it has any
-    step.status = r.changed ? "done" : r.asked ? "waiting" : "failed";
+    step.status = r.changed ? "done" : r.asked || r.away ? "waiting" : "failed"; // away: no reason here, so the end gives AWAY_WHY
     if (r.dropped?.length) step.dropped = r.dropped;
     if (lost) (reply.dropped ||= []).push(...lost);
-    if (!r.changed && !r.asked) step.reason = note || NO_CHANGE;
+    if (r.asked) step.reason = "the model asked a question first"; // kept through a switch of files: the end gives AWAY_WHY only to a step with no reason
+    if (!r.changed && !r.asked && !r.away) step.reason = note || NO_CHANGE;
     if (r.changed) done++;
     if (r.changed && (note || lost)) notes.push(`${what}: ${note}`); // with only lost lines, the row is drawn and they are its body
-    if (!r.changed && !r.asked) notes.push(`${what}: not changed: ${note || NO_CHANGE}`);
+    if (!r.changed && !r.asked && !r.away) notes.push(`${what}: not changed: ${note || NO_CHANGE}`);
     if (r.asked) notes.push(`${what}: the model asked: ${r.asked}`);
   };
   try {
+    seat = holdComposer(); renderPrompt();
     if (list.some((m) => m.el)) {
       for (const [i, m] of list.entries()) {
         if (run.stop || state.flow !== flow) break;
@@ -3108,18 +4141,24 @@ async function sendToMany(typed, scope) {
     if (reply.dropped) reply.dropped = reply.dropped.slice(0, 40);
     finish({ text: asked || `${run.stop ? "Stopped. " : ""}Changed ${done} of ${list.length}.`, notes: notes.slice(0, 40), meta: `$${cost.toFixed(2)}`, cost });
   } catch (e) {
-    finish(e.name === "AbortError" ? { text: "Stopped. Nothing more was changed." } : { text: `It could not be finished: ${e.message}`, error: true });
+    finish(e.name === "AbortError" ? { text: "Stopped. Nothing more was changed." } : { text: failedWhy(e, "Something went wrong in Claudesign, so this wasn’t finished.") || `It could not be finished: ${e.message}`, error: true });
+  } finally {
+    freeComposer(seat); // a throw in finish itself never keeps the lock
   }
 }
 /** One screen changed by a prompt, as part of a larger request. Says what became of it; never throws for a refusal. */
 async function changeScreen(screen, instruction, files, run, kind = null) { // kind "file": a step of a request about the whole file
+  if (modelKept(screen)) return { changed: false, cost: 0, note: MODEL_KEPT }; // never given to a model (D12, #39)
   const el = rootOf(screen);
   if (!el) return { changed: false, cost: 0, note: "it has more than one root element" };
+  const flow = state.flow; // as changeLayer: an answer that arrives in another file is not applied
   run.ctl = new AbortController();
-  const res = await post("/api/prompt", { ...(kind ? { [AS_KIND]: kind } : {}), flow: state.flow, file: screen.file, scope: "screen", part: true, html: el.outerHTML, instruction: instruction.slice(0, 2000), ...componentsFor(screen), ...editsFor(screen), ...(run.talk?.length ? { conversation: run.talk.slice(-8) } : {}), ...(files.length ? { attachments: files } : {}) }, run.ctl.signal); // a step of a file request on the model chosen for the file (AS_KIND); several screens selected, the one for a screen
+  const res = await post("/api/prompt", { ...(kind ? { [AS_KIND]: kind } : {}), flow: state.flow, file: screen.file, scope: "screen", part: true, html: el.outerHTML, instruction: instruction.slice(0, 2000), ...componentsFor(screen), ...editsFor(screen), ...(run.talk?.length ? { conversation: run.talk.slice(-13) } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(run.pages) }, run.ctl.signal, warningTo(run.progress)); // a step of a file request on the model chosen for the file (AS_KIND); several screens selected, the one for a screen
   if (!res.ok) return { changed: false, cost: 0, note: await refusal(res) };
   const out = await res.json(), cost = out.costUsd || 0;
+  run.answered = true; // the request is not unsent once any of its calls was answered
   if (out.action === "ask") return { changed: false, cost, note: "", asked: out.summary };
+  if (state.flow !== flow) return { changed: false, cost, note: "", away: true };
   if (!screen.doc.contains(el)) return { changed: false, cost, note: "it was changed meanwhile, so it was left as it is" };
   return { ...applied(screen, el, out, `Prompt: ${instruction.slice(0, 40)}`), cost };
 }
@@ -3165,14 +4204,24 @@ const lowered = (v) => String(v || "").replace(/\s+/g, " ").trim().replace(/^\p{
  *  changed; or asked, the model's question, with nothing applied. cost: the call's, once. left: what was left out that is
  *  about no screen of the group. Never throws for a refusal. */
 async function changeGroup(group, { kind, request, reply = "", files, run }) {
+  // A screen that holds code is left out of the call and says so in its row (D12, #39); with none left, no call is made.
+  const kept = group.filter((it) => modelKept(it.screen));
+  if (kept.length) {
+    const rest = group.filter((it) => !kept.includes(it)), r = rest.length ? await changeGroup(rest, { kind, request, reply, files, run }) : { cost: 0, rows: [], left: [] };
+    if (r.asked) return r;
+    return { ...r, rows: group.map((it) => (kept.includes(it) ? { changed: false, note: MODEL_KEPT } : r.rows[rest.indexOf(it)])) };
+  }
+  const flow = state.flow; // as changeLayer: an answer that arrives in another file is not applied
   run.ctl = new AbortController();
   const res = await post("/api/prompt/many", { flow: state.flow, kind, request: request.slice(0, 2000),
     screens: group.map((it) => ({ file: it.screen.file, html: it.html, ...(kind === "file" && it.instruction ? { instruction: it.instruction.slice(0, 2000) } : {}), ...editsFor(it.screen) })),
-    ...(kind === "file" && reply ? { reply: reply.slice(0, 4000) } : {}), ...(run.talk?.length ? { conversation: run.talk.slice(-8) } : {}),
-    ...componentsFor(group.map((it) => it.screen)), ...(files.length ? { attachments: files } : {}) }, run.ctl.signal, run.progress);
+    ...(kind === "file" && reply ? { reply: reply.slice(0, 4000) } : {}), ...(run.talk?.length ? { conversation: run.talk.slice(-13) } : {}),
+    ...componentsFor(group.map((it) => it.screen)), ...(files.length ? { attachments: files } : {}), ...webPages.body(run.pages) }, run.ctl.signal, run.progress);
   if (!res.ok) { const why = await refusal(res); return { cost: 0, rows: group.map(() => ({ changed: false, note: why })), left: [] }; }
   const out = await res.json(), cost = out.costUsd || 0;
+  run.answered = true; // as changeLayer's
   if (out.action === "ask") return { cost, asked: out.summary || "", rows: [], left: [] };
+  if (state.flow !== flow) return { cost, away: true, rows: group.map(() => ({ changed: false, note: "", away: true })), left: [] }; // its steps wait, and the end says why
   if (out.left?.length) logToBaker("prompt left", out.left.join("\n").slice(0, 4000)); // the log's, never shown (#39, §1)
   const rows = group.map((it) => {
     const mine = droppedIn(out, it.screen.file); // what the server took out of this screen's answer, or didn't keep
@@ -3188,7 +4237,7 @@ async function changeGroup(group, { kind, request, reply = "", files, run }) {
 }
 /** What a screen is, in a few lines, for a model that is deciding what to do to the file: its state, its components, its words. */
 function outlineOf(screen) {
-  const names = [], walk = (list) => { for (const l of list) { if (l.known && !names.includes(l.name)) names.push(l.name); walk(l.children); } };
+  const names = [], walk = (list) => { for (const l of list) { if (l.drawn) continue; if (l.known && !names.includes(l.name)) names.push(l.name); walk(l.children); } }; // a model is given the markup's layers only (C15, M6)
   walk(layersOf(screen));
   return `state: ${stateOf(screen.file)}\n${tappableOf(screen)}components: ${names.slice(0, 20).join(", ") || "none"}\nwords: ${(screen.doc.body.textContent || "").replace(/\s+/g, " ").trim()}`.slice(0, 1600);
 }
@@ -3221,6 +4270,7 @@ function treeOf(screen) {
   const walk = (list, depth) => {
     for (const l of list) {
       if (full) return;
+      if (l.drawn) continue; // a model is given the markup's layers only (C15, M6)
       const el = l.el, inner = new Set(l.instance ? [] : l.children.map((c) => c.el)), words = [], fields = FIELD.has(el.localName) ? [el] : []; // an instance says its words; its texts have no ids of the screen's
       // What it holds itself: its text and its fields, outside the layers inside it (a design system whose layers are only its
       // components keeps a label or an input in plain elements under the component).
@@ -3262,15 +4312,18 @@ function outlineFor(request) {
  *  cannot go on without the designer's word. */
 async function startQuick({ request, project, profile, device, files = [] }) {
   const words = request.split("\n")[0].trim(), name = words.length > 40 ? words.slice(0, 40).replace(/\s+\S*$/, "") || words.slice(0, 40) : words;
-  quickStarting = true; // its blank first screen is not shown: the model is about to design it
-  let made; try { made = await newFlow.startEmpty({ name, project, profile, device, unique: true }); } finally { quickStarting = false; }
+  const made = await newFlow.startEmpty({ name, project, profile, device, unique: true }); // its blank shows: the model is only asked yet
   if (!made) return;
   if (state.sel) select(null); // nothing selected: the talk is with the file
   attached.splice(0, attached.length, ...files); renderAttached();
+  // The pages in the composer were added in another file (spec-add-a-page.md §6): they go as its files do, a read still running
+  // stopped, and the toast says so (F6). The new file's request is not held for them: their chip is not where the designer is.
+  const left = webPages.take(), dropped = droppedWeb(left); // its answers and its site too (§14.4; spec-add-website.md §6)
+  if (dropped) notify(dropped);
   // Not ready to send (the composer busy, or the chosen model off since the page was drawn, 4b.1 §6): the request waits in the
   // box with what was attached, the blank is there to see, and nothing is said or stored in the chat. The composer's own guards
-  // say why it can't be sent.
-  if (ask.busy || OFF.includes(chosen(state.model).status) || !promptScope() || promptScope().kind !== "all") { $("prompt-text").value = request.slice(0, 2000); build(); return; }
+  // say why it can't be sent. Send is painted again for the box's new text, as typing would (its empty-box reason, F7).
+  if (ask.busy || OFF.includes(chosen(state.model).status) || !promptScope() || promptScope().kind !== "all") { $("prompt-text").value = request.slice(0, 2000); renderPrompt(); build(); return; }
   await sendToFile(request.slice(0, 2000));
 }
 // What was attached to the talk with a file goes with every message of that talk, not only the one it came with: an
@@ -3279,15 +4332,15 @@ async function startQuick({ request, project, profile, device, files = [] }) {
 const talkFiles = new Map(); // flow → the files of its talk
 async function sendToFile(typed) {
   tellEdits(); // before the talk is read, so what was done by hand is in it
-  const text = $("prompt-text"), fresh = attached.splice(0), flow = state.flow, named = (f) => f.replace(/\.html$/, ""), talk = conversation(12, true), said = conversation(8); // said: for the model changing the screens (no hand edits: each screen gets its own)
+  const text = $("prompt-text"), fresh = attached.splice(0), flow = state.flow, named = (f) => f.replace(/\.html$/, ""), talk = conversation(13, true), said = conversation(13); // one more than the server keeps (M-2); said: for the model changing the screens (no hand edits: each screen gets its own)
   if (fresh.length) talkFiles.set(flow, fresh); else if (!talk.length) talkFiles.delete(flow); // a new talk starts with nothing
-  const files = fresh.length ? fresh : talkFiles.get(flow) || [];
+  const files = fresh.length ? fresh : talkFiles.get(flow) || [], pages = webPages.take(flow, talk.length > 0); // its pages as its files: kept for the talk (§6)
   renderAttached();
-  ask.busy = true; ask.thread = []; ask.file = false;
+  let seat; ask.thread = []; ask.file = false; // the composer's seat, taken first thing in the try
   // The blank stays on the canvas while the model is asked (4b.1 §7): it leaves only when this file's build claims it
   // (hiddenBlank), and comes back if that build ends with it not built.
-  say({ role: "you", text: typed, scope: "Whole file", ...(files.length ? { files: files.map((f) => f.name) } : {}) }); // with what was attached before, if the talk goes on
-  const run = { stop: false, ctl: new AbortController(), build: {}, talk: said };
+  const you = say({ role: "you", text: typed, scope: "Whole file", ...(files.length ? { files: files.map((f) => f.name) } : {}), ...(pages.shown.length ? { pages: pages.shown } : {}), ...webPages.said(pages) }); // with what was attached before, if the talk goes on
+  const run = { stop: false, ctl: new AbortController(), build: {}, talk: said, pages };
   const reply = say({ role: "model", text: "Thinking…", pending: true, since: Date.now(), stop: () => { run.stop = true; run.ctl?.abort(); run.build.stop?.(); } });
   run.progress = progressTo(reply);
   text.value = ""; text.style.height = "auto";
@@ -3295,28 +4348,45 @@ async function sendToFile(typed) {
   let cost = 0, question = null; // the model's question, and the screen it is about when there is one
   const made = []; // the screens the plan added or filled and the build made: a build answer's (C2 step 6, §1)
   let builtRows = []; // the build's rows, for the screens it made with code taken out (§4.5)
-  // The screens it changes: its chat waits for them to be written (ab777cf). openFlow(flow, true) starts a new history, so
-  // they are gathered segment by segment: each reading again adds up the steps before it, then counts from the new history.
-  // With them, a screen it added that reading it again changed (an instance filled), which no server wrote.
-  let hist = state.history, from = state.done;
-  const gathered = new Set(), ours = new Set();
-  const gather = () => { if (state.flow !== flow) return; if (state.history === hist) for (const x of hist.slice(from, state.done)) gathered.add(x.screen); hist = state.history; from = state.done; };
-  const reopen = async () => { gather(); await openFlow(flow, true); gather(); };
+  // The screens it changes: its chat waits for them to be written (ab777cf). Its steps are told apart from the steps before it
+  // as a set: a reading again keeps this same history, drops the steps of the screens the disk rewrote and leaves gap markers
+  // (keepHistory), so a count would point elsewhere. A step with no screen (a gap marker, a page's step) is not waited on.
+  // With them, a screen it added that reading it again changed (an instance filled), which no server wrote (66e509c).
+  const hist = state.history, from = new Set(hist.slice(0, state.done)), ours = new Set();
+  // Read again for the model's work: the view, the zoom and the selection stay (C6).
+  // Only while the designer is in this file's editor: from another file, the dashboard or a design system's page, a reopen would
+  // pull them back (C6). Elsewhere what was written is read at the file's next open (staleIfAway).
+  const reopen = () => (inEditorOf(flow) ? openFlow(flow, true, true) : staleIfAway(flow));
+  // Another file opened meanwhile: this file's history and its place are in its session (stash), and still counted.
   const changed = () => {
-    gather();
-    if (state.flow === flow) for (const s of state.screens) if (ours.has(s.file) && s.touched && serialize(s) !== s.saved) gathered.add(s);
-    return gathered.size ? { unsaved: new Set(gathered) } : {};
+    const here = state.flow === flow, done = here && state.history === hist ? state.done : !here && sessions.get(flow)?.history === hist ? sessions.get(flow).done : 0;
+    const mine = new Set(hist.slice(0, done).filter((x) => !from.has(x) && x.screen).map((x) => x.screen));
+    if (here) for (const s of state.screens) if (ours.has(s.file) && s.touched && serialize(s) !== s.saved) mine.add(s);
+    return mine.size ? { unsaved: mine } : {};
   };
   const money = () => `$${cost.toFixed(2)}`;
   // However it ends (refused, failed, stopped, a question, or a build that did not fill it), a blank no build holds is drawn
   // again in its place, with the view and the selection as they are (4b.1 §7; C6).
-  const blankBack = () => { if (state.flow === flow && state.view === "editor" && state.screens.some((s) => onPage(s.file) && isBlank(s) && !hiddenBlank(s) && !canvas.items.some((it) => it.frame.screen.file === s.file))) build(); };
+  const blankBack = () => { if (state.flow === flow && state.view === "editor" && state.screens.some((s) => onPage(s.file) && isBlank(s) && !hiddenBlank(s) && !canvas.items.some((it) => it.frame.screen.file === s.file))) build({ still: true }); };
   // blankBack before changed(): a step its redraw writes (a text being edited is ended) is in the set the chat save waits on (ab777cf).
-  const finish = (fields) => { settleSteps(reply.steps, run.stop ? "it was stopped before this" : question ? "the model asked a question first" : ""); blankBack(); Object.assign(reply, { pending: false, stop: null }, fields, changed()); ask.busy = false; renderChat(); renderPrompt(); if (state.flow !== flow) queueChatSave(flow); };
+  // The message settles and the lock goes first, so a throw in blankBack or changed() can't leave them held (F15); it is logged.
+  const finish = (fields) => {
+    const away = !run.stop && !question && state.flow !== flow;
+    settleSteps(reply.steps, run.stop ? "it was stopped before this" : question ? "the model asked a question first" : away ? AWAY_WHY : "");
+    Object.assign(reply, { pending: false, stop: null, worked: Date.now() - reply.since }, fields, awayNote(reply, away, fields));
+    if (!run.answered) you.unsent = reply.unsent = true; // refused, not reached or stopped before the plan came back: never in a later request's talk
+    freeComposer(seat);
+    try { blankBack(); Object.assign(reply, changed()); } catch (e) { logToBaker("request end", String(e?.stack || e).slice(0, 4000)); }
+    staleIfAway(flow); // what it wrote while another file was open is read at this file's next open
+    renderChat(); renderPrompt(); if (state.flow !== flow) queueChatSave(flow);
+  };
   try {
-    const res = await post("/api/file/ask", { flow, ...(state.page ? { page: state.page } : {}), request: typed.slice(0, 2000), outline: outlineFor(typed), ...(talk.length ? { talk } : {}), ...(files.length ? { attachments: files } : {}) }, run.ctl.signal, run.progress);
+    seat = holdComposer(); renderPrompt();
+    const held = [...(state.held || new Map()).keys()]; // D12: the server leaves these out by name; never their markup (#39, Model's contract)
+    const res = await post("/api/file/ask", { flow, ...(state.page ? { page: state.page } : {}), ...(held.length ? { held } : {}), request: typed.slice(0, 2000), outline: outlineFor(typed), ...(talk.length ? { talk } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(pages) }, run.ctl.signal, run.progress);
     if (!res.ok) return finish({ text: `The model could not be asked: ${await refusal(res)}`, error: true });
     const out = await res.json();
+    run.answered = true;
     cost += out.costUsd || 0;
     // A blank screen (a file just started has one) that the model fills while it adds others is built with them, as one
     // flow by one hand, not changed on its own: it comes first, where it is.
@@ -3327,26 +4397,31 @@ async function sendToFile(typed) {
     if (out.dropped) notes.push(`${out.dropped} ${out.dropped === 1 ? "thing it proposed was" : "things it proposed were"} left out: not something Claudesign can do to this file.${(out.droppedWhy || []).length ? " " + out.droppedWhy.join("; ") + "." : ""}`);
     if (!steps.length) { ask.file = /\?/.test(out.reply); return finish({ text: out.reply, notes, meta: usedBy(out), cost }); } // a question: the next message is its answer
     // The plan, as a checklist that follows the work: each action of the model's is a step.
-    const stepOf = new Map(steps.map((a) => [a, { label: a.kind === "add" ? `Add ${named(a.file)}` : a.kind === "copy" ? `Copy ${named(a.from)} as ${named(a.file)}` : a.kind === "frame" ? `Add the frame ${a.name}` : a.kind === "link" ? `Link ${named(a.file)} → ${a.to === "back" ? "back" : a.to}` : `Change ${named(a.file)}`, status: "waiting" }]));
+    const stepOf = new Map(steps.map((a) => [a, { kind: a.kind === "link" ? "link" : ["add", "copy", "frame"].includes(a.kind) ? "add" : "change", ...(typeof a.file === "string" && a.file && { file: a.file }), label: a.kind === "add" ? `Add ${named(a.file)}` : a.kind === "copy" ? `Copy ${named(a.from)} as ${named(a.file)}` : a.kind === "frame" ? `Add the frame ${a.name}` : a.kind === "link" ? `Link ${named(a.file)} → ${a.to === "back" ? "back" : a.to}` : `Change ${named(a.file)}`, status: "waiting" }]));
     reply.steps = [...stepOf.values()];
+    // Another file opened while the model was asked: nothing of the plan is run, and every step says why (AWAY_WHY, awayNote).
+    if (state.flow !== flow) return finish({ text: out.reply, notes, cost, meta: [`Done: 0 of ${steps.length} ${steps.length === 1 ? "step" : "steps"}`, out.model, money()].filter(Boolean).join(" · ") });
     for (const a of [...fills, ...adds, ...copies]) ours.add(a.file);
     const mark = (a, status, reason = "") => { const s = stepOf.get(a); if (s) { s.status = status; if (reason) s.reason = reason; else delete s.reason; } renderChat(); }; // a failed step always says why
     const saying = (now) => { reply.text = `${out.reply}\n\n${now}`; renderChat(); };
     let done = 0;
     // New screens first: they join the file's plan, take their place on the canvas, and are built. Then copies. Then changes.
-    if (adds.length || copies.length) {
+    // Each wait in it is followed by a look at which file is open: another one's screens are never read, saved or copied from.
+    if ((adds.length || copies.length) && state.flow === flow) {
       for (const a of [...fills, ...adds, ...copies]) mark(a, "active");
       saying(`Adding ${adds.length + copies.length} ${adds.length + copies.length === 1 ? "screen" : "screens"}…`);
       if (unsaved().length) await save({ auto: true }); // the file is read again below: what is unsaved is saved first
-      const joined = await post("/api/flow/extend", { flow, ...(state.flow === flow && state.page ? { page: state.page } : {}), screens: [...adds, ...copies].map((a) => ({ file: a.file, template: a.template, components: a.components, ...(a.section ? { section: a.section } : {}) })), notes: [...fills, ...adds].map((a) => ({ file: a.file, text: a.instruction })) });
-      if (!joined.ok) { const why = await refusal(joined); notes.push(`No screen was added: ${why}`); for (const a of [...fills, ...adds, ...copies]) mark(a, "failed", `no screen was added: ${why}`); }
+      const joined = state.flow === flow && await post("/api/flow/extend", { flow, ...(state.flow === flow && state.page ? { page: state.page } : {}), screens: [...adds, ...copies].map((a) => ({ file: a.file, template: a.template, components: a.components, ...(a.section ? { section: a.section } : {}) })), notes: [...fills, ...adds].map((a) => ({ file: a.file, text: a.instruction })) });
+      if (!joined) { /* another file opened: the steps wait, and the end says why */ }
+      else if (!joined.ok) { const why = await refusal(joined); notes.push(`No screen was added: ${why}`); for (const a of [...fills, ...adds, ...copies]) mark(a, "failed", `no screen was added: ${why}`); }
       else {
         for (const a of copies) {
+          if (state.flow !== flow) break;
           const from = state.screens.find((s) => s.file === a.from), kept = from && (await post("/api/save", { flow, file: a.file, html: copyTitled(from, a.file) }));
           if (kept?.ok) { done++; mark(a, "done"); } else { notes.push(`${named(a.file)}: the copy could not be made`); mark(a, "failed", "the copy could not be made"); }
         }
         await reopen();
-        if (adds.length && !run.stop) {
+        if (adds.length && !run.stop && state.flow === flow) {
           const together = [...fills.map((a) => ({ file: a.file, template: "", components: [] })), ...adds.map((a) => ({ file: a.file, template: a.template, components: a.components }))];
           saying(`Building ${together.length} ${together.length === 1 ? "screen" : "screens"}: watch the canvas.`);
           // Readiness asked again before each build request (4b.1 §8): a model turned off meanwhile sends nothing; the row says why.
@@ -3354,7 +4429,8 @@ async function sendToFile(typed) {
           // The build reports into this reply, never in a message of its own (canvas-progress-block-ux.md §7): its rows turn the
           // adds' and fills' steps, the line says where it is, and the canvas shows it as the new-file build's does.
           const report = (ref, p) => {
-            builds.set(ref, { ...p, msg: null });
+            if (p.warning) takeProgress(reply, { warning: p.warning }); // M-1 (F6): a build call's warning, on this reply
+            if (!builds.get(ref)?.msg?.pending) builds.set(ref, { ...p, msg: null }); // a build still drawing its own message keeps its entry (F15)
             for (const a of [...fills, ...adds]) { const row = p.rows.find((x) => x.file === a.file), s = stepOf.get(a); if (!row || !s) continue; s.status = row.status === "built" ? "done" : row.status === "building" ? "active" : row.status === "failed" ? "failed" : "waiting"; const why = row.status === "failed" ? rowReason(row) : row.status === "skipped" ? row.note : ""; if (why) s.reason = why; else delete s.reason; } // G from why (§4.5); the switch's words on a step not built again
             const now = p.rows.find((x) => x.status === "building"), n = p.rows.filter((x) => x.status === "built").length;
             if (!p.done) saying(now ? `Building ${n + 1} of ${p.rows.length}: ${named(now.file)}${p.stopping ? ". Stopping after this one" : ""}` : `Building ${p.rows.length} ${p.rows.length === 1 ? "screen" : "screens"}: watch the canvas.`);
@@ -3362,7 +4438,6 @@ async function sendToFile(typed) {
           };
           const built = await newFlow.build(flow, together, files, run.build, together.length === 1 ? nameOf(together[0].file).label : "", gate, report);
           cost += built.spent || 0;
-          gather(); // the build reads the file again as each screen is written (onBuilt): count from its history
           builtRows = built.rows;
           for (const row of built.rows) { if (row.status === "built") { done++; made.push(row.file); } else notes.push(`${named(row.file)}: ${notBuilt(row)}`); }
           for (const a of [...fills, ...adds]) { const row = built.rows.find((x) => x.file === a.file); mark(a, row?.status === "built" ? "done" : row?.status === "skipped" || !row ? "waiting" : "failed", !row || row.status === "built" ? "" : row.status === "skipped" ? row.note : rowReason(row)); } // a step stopped before keeps settleSteps' words
@@ -3375,6 +4450,7 @@ async function sendToFile(typed) {
       saying(`Adding ${frames.length} ${frames.length === 1 ? "frame" : "frames"}…`);
       if (unsaved().length) await save({ auto: true });
       for (const a of frames) {
+        if (state.flow !== flow) break; // its page is this file's: never another's
         const made = await post("/api/frame/create", { flow, page: state.page, title: a.section || "", name: a.name, width: a.width, height: a.height });
         if (made.ok) ours.add(a.file = (await made.json()).file); else { const why = `the frame could not be added: ${await refusal(made)}`; notes.push(`${a.name}: ${why}`); mark(a, "failed", why); }
       }
@@ -3402,12 +4478,12 @@ async function sendToFile(typed) {
       const r = await changeScreen(screen, a.instruction, files, run, "file");
       cost += r.cost;
       if (r.changed) done++;
-      mark(a, r.changed ? "done" : r.asked ? "waiting" : "failed", r.changed || r.asked ? "" : r.note || NO_CHANGE);
+      mark(a, r.changed ? "done" : r.asked || r.away ? "waiting" : "failed", r.changed || r.asked || r.away ? "" : r.note || NO_CHANGE);
       // A blank screen is kept off the canvas until it is designed (hiddenBlank): when a step has just designed it, it takes
       // its place now, not only when the file is opened again (seen 2026-12-02: two prompts, the screen saved, nothing shown).
-      if (r.changed && state.flow === flow && !canvas.items.some((it) => it.frame.screen === screen)) build();
+      if (r.changed && state.flow === flow && !canvas.items.some((it) => it.frame.screen === screen)) build({ still: true });
       if (r.changed && r.note) notes.push(`${named(a.file)}: ${r.note}`);
-      if (!r.changed && !r.asked) notes.push(`${named(a.file)}: not changed: ${r.note || NO_CHANGE}`);
+      if (!r.changed && !r.asked && !r.away) notes.push(`${named(a.file)}: not changed: ${r.note || NO_CHANGE}`);
       // A step that needs the designer's word stops the rest: the others would ask the same, each at its own cost.
       if (r.asked) { question = { file: named(a.file), text: r.asked }; break; }
     }
@@ -3434,9 +4510,10 @@ async function sendToFile(typed) {
         if (r.asked) { question = { file: group.length === 1 ? named(group[0].screen.file) : "", text: r.asked }; break; } // nothing of it was applied
         group.forEach((it, k) => {
           const row = r.rows[k], name = named(it.screen.file);
+          if (row.away) { for (const s of stepsOf(it)) { s.status = "waiting"; delete s.reason; } return; } // the end gives AWAY_WHY
           for (const s of stepsOf(it)) { s.status = row.changed ? "done" : "failed"; if (row.changed) { done++; delete s.reason; } else s.reason = row.note; }
           notes.push(...(row.changed ? (row.note ? [`${name}: ${row.note}`] : []) : [`${name}: not changed: ${row.note}`]));
-          if (row.changed && state.flow === flow && !canvas.items.some((x) => x.frame.screen === it.screen)) build();
+          if (row.changed && state.flow === flow && !canvas.items.some((x) => x.frame.screen === it.screen)) build({ still: true });
         });
         notes.push(...r.left);
         renderChat(); // the group's steps change together
@@ -3447,15 +4524,25 @@ async function sendToFile(typed) {
     finish({ text: `${out.reply}${question ? `\n\n${question.text}` : ""}`, notes: notes.slice(0, 40), cost, ...(made.length && { kind: "build", built: made, ...(takenFiles(builtRows).length && { taken: takenFiles(builtRows) }) }),
       meta: [run.stop && "Stopped", `Done: ${done} of ${steps.length} ${steps.length === 1 ? "step" : "steps"}`, question && `asks before going on${question.file ? ` with ${question.file}` : ""}`, out.model, money()].filter(Boolean).join(" · ") });
   } catch (e) {
-    finish(e.name === "AbortError" ? { text: "Stopped. Nothing more was changed." } : { text: `It could not be finished: ${e.message}`, error: true });
+    finish(e.name === "AbortError" ? { text: "Stopped. Nothing more was changed." } : { text: failedWhy(e, "Something went wrong in Claudesign, so this wasn’t finished.") || `It could not be finished: ${e.message}`, error: true });
+  } finally {
+    freeComposer(seat);
   }
 }
 
-$("prompt").addEventListener("submit", (e) => { e.preventDefault(); const running = state.flow && e.submitter === $("prompt-send") ? chat().find((m) => m.pending && m.stop) : null; if (running) running.stop(); else sendPrompt(); });
+// Stop always stops: a fresh press, at any time, and the keyboard (Enter or Space on the button, whose click counts 0). The
+// one press set aside is the rest of the double click that sent the request: Send turns into Stop under the pointer, and
+// the press that follows Send's in the same multi-click (its click count one more) lands on Stop (F5). The click count is
+// the system's own double-click time and distance, so no time of Baker's decides it (coordinator, 2026-12-19, F6, F7;
+// superseding 8863cfc's "Stop ignores a press in its first 500 ms", which also swallowed a single early Stop).
+let sendPress = 0; // the click count of the press now submitting, read once by the submit that follows it
+$("prompt-send").addEventListener("click", (e) => { sendPress = e.detail; });
+$("prompt").addEventListener("submit", (e) => { e.preventDefault(); const press = e.submitter === $("prompt-send") ? sendPress : 0; sendPress = 0; if ($("prompt-send").getAttribute("aria-disabled") === "true") return; /* a reason holds: nothing is sent, nothing said; the line and the tooltip say why (C3 §1.3) */ const running = state.flow && e.submitter === $("prompt-send") ? chat().find((m) => m.pending && m.stop) : null; if (running && press >= 2 && press === running.pressed + 1) { running.pressed = press; return; } /* the rest of the double click that sent it: never a Stop (F5) */ if (running) { running.stopping = true; running.stop(); renderChat(); } else { sendPrompt(); const sent = press && state.flow ? chat().find((m) => m.pending && m.stop) : null; if (sent) sent.pressed = press; } }); // stopping: its header says “Stopping” until it settles (§2.2); pressed: the click count that sent it (a run is made before sendPrompt's first await)
 $("chat-jump").append(icon("chevron-down"));
 $("chat-jump").addEventListener("click", () => { const box = $("chat"); box.scrollTop = box.scrollHeight; chatFollow = true; $("chat-jump").hidden = true; });
 for (const e of ["wheel", "touchmove", "keydown"]) $("chat").addEventListener(e, () => { chatHand = Date.now(); }, { passive: true });
 $("chat").addEventListener("pointerdown", () => { chatHand = Infinity; });
+$("chat").addEventListener("handscroll", (e) => { chatHand = e.detail?.held ? Infinity : Date.now(); }); // Baker's thumb, drawn outside the list (scrollbars.js)
 addEventListener("pointerup", () => { if (chatHand === Infinity) chatHand = Date.now(); });
 $("chat").addEventListener("scroll", () => {
   const box = $("chat"), end = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
@@ -3464,7 +4551,7 @@ $("chat").addEventListener("scroll", () => {
 }, { passive: true });
 $("prompt-text").addEventListener("input", (e) => { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; renderPrompt(); });
 $("prompt-text").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendPrompt(); }
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if ($("prompt-send").getAttribute("aria-disabled") !== "true" || requestRunning()) sendPrompt(); } // a reason holds: the draft stays (C3 §1.3); a request running says why (sendPrompt)
   else if (e.key === "Escape") e.target.blur(); // back to the canvas; the next Esc steps out of the selection
 });
 
@@ -3480,51 +4567,21 @@ let reviewing = false;
 
 /** Another request to the model is running (a prompt, a build, a review, a Fix): Review and Fix wait for it (C2 step 2, §2, §5). */
 const requestRunning = () => ask.busy || (!!state.flow && chat().some((m) => m.pending && m.stop));
-// Review and its estimate are one group at the chip row's right (C2 step 2, §1, §2; Model said yes, 2026-12-12). Review keeps
-// one label in every state (F11): busy is whileBusy's (a spinner alone, its width held), unavailable is aria-disabled, so its
-// tooltip shows in WebKit too. The group shows for one selected screen or layer in a file with reviewers; a run goes on out of sight.
+// Review is at the chip row's right (C2 step 2, §1, §2). It keeps one label in every state (F11): busy is whileBusy's (a
+// spinner alone, its width held), unavailable is aria-disabled, so its tooltip shows in WebKit too. The group shows for one
+// selected screen or layer in a file with reviewers; a run goes on out of sight.
 function renderReviewButton() {
   const start = $("review-start"), button = $("review"), screen = state.sel?.item.frame.screen;
   start.hidden = !screen || !critics().length || state.multi?.length > 1 || $("prompt-top").hidden || looking(); // several selected: hidden (owner, 2026-12-07: "Hide it"); a shared link or a viewer can't review
   if (screen && button.getAttribute("aria-busy") !== "true") { // busy: whileBusy holds it, and the tooltip it was pressed with
-    const why = !rootOf(screen) ? "This screen has more than one top layer, so it can’t be reviewed." : requestRunning() ? sayFor("busy-here") : "";
+    const off = offReason(); // the chosen model can't be asked (C3 §0), below busy
+    const why = modelKept(screen) ? modelKeptWhy(screen) : !rootOf(screen) ? "This screen has more than one top layer, so it can’t be reviewed." : requestRunning() ? sayFor("busy-here") : off ? sayFor(off.key, off) : ""; // held or holding code: never sent (D12, #39 §7)
     if (why) button.setAttribute("aria-disabled", "true"); else button.removeAttribute("aria-disabled");
+    if (off && !$("prompt-held").hidden) button.setAttribute("aria-describedby", "prompt-ready"); else button.removeAttribute("aria-describedby"); // the composer's line says it (C3 §1.1)
     button.title = why || (state.sel.el ? "Review the screen this layer is on" : "Review the selected screen"); // §1a: the label is "Review"; the tooltip says which screen
-  }
-  paintReviewCost();
-}
-/** The review's estimate (Model's line and card): its reviewers, on the model a review is sent with. Fitted again whenever it
- *  is drawn anew (a redraw brings the prefix back) or the row's room changes. */
-function paintReviewCost() {
-  const line = $("review-cost"), shown = !$("review-start").hidden;
-  // No model to price it with (none connected: M2): the line stays empty and takes no width; Review stays, and a press says why in the chat (§2).
-  const priced = shown && !!modelChoice(kindOf("/api/critique", {}));
-  const view = (paintReviewCost.view = priced ? costOf({ what: "review", count: critics().length }, "screen") : null); // kept for the fit: a figure or not
-  const changed = paintCost(h, line, view, { anchor: "right" });
-  const key = [shown, $("prompt-scope").textContent].join("|");
-  if (changed || key !== paintReviewCost.key) { paintReviewCost.key = key; fitReviewCost(); } else reviewRoom();
-}
-$("review-cost").redraw = paintReviewCost; // drawEstimates: the rates came, or the model changed
-/** At a narrow width (§1, option A, owner 2026-12-12): the models not in use leave (Model's fitCost), then the prefix ("1 reviewer: ");
- *  past that the line leaves the row. The chip keeps min(its own width, 96), Model's floor for #prompt-cost on this row. A line
- *  with no figure ("Not enough runs yet", the plan…) takes no room from the chip: it shows only beside the whole name. The prefix
- *  stays in its name and card. */
-function fitReviewCost() {
-  const row = $("prompt-top"), line = $("review-cost"), chip = row.querySelector(".chip");
-  line.classList.remove("short", "out");
-  if (!$("review-start").hidden && !row.hidden && line.firstChild) {
-    const px = (el) => parseFloat(getComputedStyle(el).width) || 0, shown = getComputedStyle(chip).display !== "none" && !!$("prompt-scope").textContent;
-    let own = 0;
-    if (shown) { const was = chip.style.cssText; chip.style.maxWidth = "none"; chip.style.flex = "none"; own = px(chip); chip.style.cssText = was; }
-    const figure = !!paintReviewCost.view?.rows?.some((r) => r.figure); // Model's view, read only
-    const room = px(row) - px($("review")) - 4 - (shown ? Math.min(own, figure ? 96 : Infinity) + 8 : 0);
-    fitCost(line, room);
-    if (px(line) > room) line.classList.add("short");
-    if (px(line) > room) line.classList.add("out");
   }
   reviewRoom();
 }
-new ResizeObserver(() => fitReviewCost()).observe($("prompt-top")); // Canvas's own: Model's observer on the row is left alone
 
 const reviewFresh = (screen) => !!screen.review && screen.review.of === serialize(screen);
 /** The layer a finding is about. Looked up by id each time: an undo restores the same ids on
@@ -3545,7 +4602,7 @@ function showSpots(on, say = true) {
 /** The dots come from the chat (C2 step 2, §4, §6): the latest review answer for the selected screen that is current, live or
  *  saved, so a reload keeps them, an edit takes them off and an undo back to the reviewed markup brings them back. */
 async function placeMarkers() {
-  const sel = state.sel, screen = sel?.item.frame.screen, had = canvas.markers?.length;
+  const sel = state.sel, screen = sel?.item.held ? null : sel?.item.frame.screen, had = canvas.markers?.length; // a held place has no findings
   canvas.markers = [];
   const of = !spotsHidden && screen && state.flow ? hashId(serialize(screen)) : null;
   const m = of && [...chat()].reverse().find((x) => x.role === "model" && !x.pending && x.findings?.length && x.of === of && (x.screen?.file ?? x.file ?? x.findings[0].file) === screen.file);
@@ -3567,7 +4624,9 @@ const LOST = "Claudesign lost the connection to the model. Try again."; // the r
 async function review() {
   const button = $("review"), sel = state.sel;
   if (reviewing || !sel || button.getAttribute("aria-disabled") === "true" || button.getAttribute("aria-busy") === "true") return; // unavailable: why is in its tooltip
-  const screen = sel.item.frame.screen, root = rootOf(screen);
+  const screen = sel.item.frame.screen;
+  if (modelKept(screen)) return void renderReviewButton(); // never sent (D12): off, why in its tooltip
+  const root = rootOf(screen);
   if (!root) return;
   showSpots(true, false); // they are what is asked for
   button.title = `Reviewing ${nameOf(screen.file).label}. Stop it with Stop under the prompt.`;
@@ -3576,9 +4635,9 @@ async function review() {
 }
 async function runReview(sel, screen, root) {
   const flow = state.flow, list = critics(), S = nameOf(screen.file).label, since = Date.now(), ctl = new AbortController();
-  reviewing = true; ask.busy = true; // Enter in the prompt doesn't send into the server's one-model lock meanwhile
+  reviewing = true; let seat; // Enter in the prompt doesn't send into the server's one-model lock meanwhile: its seat is taken first thing in the try
   const m = say({ role: "model", kind: "review", file: screen.file, scope: whereOf(screen), screen, item: sel.item, critics: list, text: `Reviewing ${S}\n\nMeasuring the screen…`, pending: true, since, stop: () => ctl.abort(),
-    ...(list.length > 1 && { steps: list.map((c) => ({ label: readable(c), status: "waiting" })) }) });
+    steps: [{ kind: "review", label: "Measure the screen", status: "active" }, ...list.map((c) => ({ kind: "review", label: `Ask ${readable(c)}`, status: "waiting" }))] }); // kept at the end (canvas-progress-block-ux.md §2.8)
   const draw = () => { if (state.flow === flow) renderChat(); };
   const now = (words) => { m.text = `Reviewing ${S}\n\n${words}`; draw(); };
   // screen.review is kept for step 6's fix rounds (fixFindings); nothing draws it.
@@ -3586,16 +4645,18 @@ async function runReview(sel, screen, root) {
   const results = new Map(); // critic → { out } | { error } | { stopped: true }
   let halted = false;
   try {
+    seat = holdComposer(); renderPrompt();
     session ||= (await getJson("/api/session")).token;
     const measurements = (await measure(sel.item.frame)) || {};
+    m.steps[0].status = "done";
     const html = snapshot(screen, root); // every element carries its id, so findings can point at one
     for (const [i, critic] of list.entries()) {
       if (ctl.signal.aborted) { halted = true; break; }
-      const step = m.steps?.[i], name = readable(critic);
+      const step = m.steps[i + 1], name = readable(critic);
       if (step) step.status = "active";
       now(`Asking ${name}…`);
       let res;
-      try { res = await post("/api/critique", { flow, file: screen.file, critic, html, measurements }, ctl.signal); }
+      try { res = await post("/api/critique", { flow, file: screen.file, critic, html, measurements }, ctl.signal, warningTo(progressTo(m))); }
       catch (e) {
         if (e.name === "AbortError") { halted = true; break; }
         results.set(critic, { error: LOST }); if (step) Object.assign(step, { status: "failed", reason: LOST }); continue;
@@ -3617,6 +4678,7 @@ async function runReview(sel, screen, root) {
     if (e.name === "AbortError") halted = true;
     else for (const c of list) if (!results.has(c)) results.set(c, { error: LOST }); // before any reviewer was asked: the session or the measuring
   } finally {
+    reviewing = false; freeComposer(seat); // first, so nothing below can keep the lock (F15)
     rv.running = false;
     for (const c of list) if (!results.has(c)) results.set(c, { stopped: true });
     const outs = [...results.values()].map((r) => r.out).filter(Boolean);
@@ -3637,11 +4699,13 @@ async function runReview(sel, screen, root) {
       const others = list.filter((c) => !results.get(c).out).map((c) => (results.get(c).error ? `${readable(c)} couldn’t review it. ${stopped(results.get(c).error)}` : `${readable(c)} was stopped before it answered.`));
       text = [`${S}: ${verdicts.join("; ")}.`, ...others].join(" ") + (rv.findings.length ? "" : " Nothing to fix.");
     }
-    delete m.steps; // the sentence says each reviewer's verdict or failure
+    // The steps stay, folded under the verdict (§2.8): one not reached says why, a stop or the failure that ended it.
+    if (m.steps[0].status === "active" && !halted) Object.assign(m.steps[0], { status: "failed", reason: LOST });
+    list.forEach((c, i) => { const st = m.steps[i + 1], r = results.get(c); if (r.error && st.status !== "failed") Object.assign(st, { status: "failed", reason: r.error }); });
+    settleSteps(m.steps, "it was stopped before this");
     // of: the markup it reviewed, as a fingerprint kept with the chat, so its findings can say they are out of date (C2 step 1, §9).
-    Object.assign(m, { pending: false, stop: null, text, error, of: hashId(rv.of), findings: error ? [] : rv.findings,
+    Object.assign(m, { pending: false, stop: null, worked: Date.now() - since, text, error, of: hashId(rv.of), findings: error ? [] : rv.findings,
       gaps: error ? [] : outs.flatMap((o) => o.dsGaps || []), praise: error ? [] : outs.flatMap((o) => o.praise || []), meta, ...(priced.length && { cost }) });
-    reviewing = false; ask.busy = false;
     draw(); renderPrompt();
     if (state.sel?.item.frame.screen === screen) placeMarkers();
   }
@@ -3696,7 +4760,12 @@ function layerById(screen, name) {
   if (!name) return null;
   const [id, ...path] = name.split("/");
   let el = screen.doc.querySelector(`[${LAYER}="${CSS.escape(id)}"]`);
-  for (const key of path) el = (el && [...el.querySelectorAll(`[${OF}="${CSS.escape(key)}"]`)].find((n) => n.parentElement?.closest(`[${INSTANCE}]`) === el)) || null;
+  for (const key of path) {
+    // An instance in the layer form is its component's top element: a name made for that element in the wrapped form
+    // ("wrap/topKey") is the instance itself.
+    if (el && el.hasAttribute(INSTANCE) && el.getAttribute(OF) === key && !el.parentElement?.closest(`[${INSTANCE}]`)) continue;
+    el = (el && [...el.querySelectorAll(`[${OF}="${CSS.escape(key)}"]`)].find((n) => n.parentElement?.closest(`[${INSTANCE}]`) === el)) || null;
+  }
   return el;
 }
 const isSelection = (t) => !t.gone && !!state.sel && !(state.multi?.length > 1) && state.sel.item === t.item && (state.sel.el || null) === t.el;
@@ -3747,8 +4816,9 @@ function paintRow(li, print) {
  *  composer's every redraw (a request starting or ending) can call it for every row (paintFixes). */
 function paintFix(fix, wait) {
   if (fix.getAttribute("aria-busy") === "true") return;
-  if (wait) fix.setAttribute("aria-disabled", "true"); else fix.removeAttribute("aria-disabled");
-  fix.title = wait ? sayFor("busy-here") : "Ask the model to fix this, as one step you can undo";
+  const off = wait ? null : offReason(); // the chosen model can't be asked (C3 §0): its row's width is fixed, the composer's line says it
+  if (wait || off) fix.setAttribute("aria-disabled", "true"); else fix.removeAttribute("aria-disabled");
+  fix.title = wait ? sayFor("busy-here") : off ? sayFor(off.key, off) : "Ask the model to fix this, as one step you can undo";
 }
 const paintFixes = () => { const fixes = document.querySelectorAll("#chat .finding-fix"); if (fixes.length) { const wait = requestRunning(); for (const f of fixes) paintFix(f, wait); } };
 /** The chat's rows again, in place (they are not redrawn by a selection, so the keyboard stays on one): after a select and a redraw. */
@@ -3785,15 +4855,22 @@ async function fixFinding(d, button) {
   await whileBusy(button, () => runFix(d.answer, d.src.f, t));
   syncFindingRows();
 }
+// What a Fix says when the model's answer would run code, in Fix all's words (canvas-c2-step6-ux.md §13.1, code-left): the page
+// takes nothing out of an answer, so the whole change is left out. vet()'s own sentences for these name code (W1); they stay
+// vet()'s for the other callers and the checks that read them.
+const VET_CODE = /^it (contains a script|sets )/;
+const keptOutLine = (layer) => (layer ? `${layer}: the model’s change wasn’t kept. It would have run code in the screen.` : "The model’s new screen wasn’t kept. It would have run code in the screen.");
 async function runFix(answer, f, t) {
   const flow = state.flow, screen = t.screen, el = t.el || rootOf(screen), n = f.n, label = `Fix finding ${n}`;
   const lead = t.el ? layerNameOf(screen, t.el) || nameOf(screen.file).label : nameOf(screen.file).label, ctl = new AbortController();
-  ask.busy = true;
+  let seat; // the composer's seat, taken first thing in the try
   const reply = say({ role: "model", scope: whereOf(screen), text: `Fixing finding ${n}\n\nThinking…`, pending: true, since: Date.now(), stop: () => ctl.abort() });
-  const done = (fields) => { Object.assign(reply, { pending: false, stop: null }, fields); if (state.flow === flow) renderChat(); };
+  const done = (fields) => { Object.assign(reply, { pending: false, stop: null, worked: Date.now() - reply.since }, fields); if (state.flow === flow) renderChat(); else queueChatSave(flow); }; // a file left keeps its answer, saved with it
   // The refusal rule: a lead naming the finding, then the reason as its own sentence (ux review of step 2, fault 1).
   const fail = (why, meta = "") => done({ text: `Finding ${n} wasn’t fixed. ${why}`, error: true, ...(meta && { meta }) });
   try {
+    seat = holdComposer(); renderPrompt();
+    if (modelKept(screen)) return fail(modelKeptWhy(screen)); // never given to a model (D12, #39)
     if (!el) return fail("This screen has more than one top layer.");
     const instruction = ["Fix this finding from a design review. Change nothing else.", f.rule && `Rule: ${f.rule}`, f.evidence && `Evidence: ${f.evidence}`, `Fix: ${f.fix}`].filter(Boolean).join("\n").slice(0, 2000);
     const res = await post("/api/prompt", { flow, file: screen.file, scope: t.el ? "layer" : "screen", html: el.outerHTML, instruction, ...componentsFor(screen), ...editsFor(screen) }, ctl.signal, progressTo(reply));
@@ -3802,15 +4879,19 @@ async function runFix(answer, f, t) {
     const meta = [usedBy(out), out.components?.length && `used ${out.components.join(", ")}`].filter(Boolean).join(" · ");
     reply.cost = out.costUsd || 0;
     if (out.action === "ask") return done({ text: out.summary, meta }); // the model asked: its words, the row left open
+    if (state.flow !== flow) return done({ text: AWAY_SAID, meta }); // another file opened: not applied, no step on its history (C7, V8)
     if (!screen.doc.contains(el)) return fail("The layer changed while the model was working.");
     let changed;
     if (out.changes?.length && !t.el) {
       const did = applyChanges(screen, out.changes, label);
-      if (!did.n) return did.left.length ? fail(stopped(capital(did.left[0])), meta) : done({ text: `The model made no change. ${out.summary}`, meta });
+      if (!did.n) {
+        const code = out.changes.find((c) => holdsCode(String(c.html || "")) || VET_CODE.test(did.left[out.changes.indexOf(c)] || "")), at = code && screen.doc.querySelector(`[${LAYER}="${code.layer}"]`);
+        return did.left.length ? fail(code ? keptOutLine(at ? layerNameOf(screen, at) || "A layer" : "") : stopped(capital(did.left[0])), meta) : done({ text: `The model made no change. ${out.summary}`, meta });
+      }
       changed = true;
     } else {
       let next;
-      try { next = vet(screen, out.html); } catch (e) { return fail(stopped(capital(e.message)), meta); }
+      try { next = vet(screen, out.html); } catch (e) { return fail(holdsCode(String(out.html || "")) || VET_CODE.test(e.message) ? keptOutLine(t.el ? lead : "") : !String(out.html || "").trim() ? "An empty change from the model wasn’t kept." : stopped(capital(e.message)), meta); } // §13.1's words, never vet's code words (W1)
       changed = replace(screen, el, next, label, next, undefined, "model"); // the selection stays the designer's (C6)
     }
     if (!changed) return done({ text: `The model made no change. ${out.summary}`, meta });
@@ -3821,7 +4902,7 @@ async function runFix(answer, f, t) {
   } catch (e) {
     if (e.name === "AbortError") done({ text: sayFor("stopped"), error: true }); else fail(LOST);
   } finally {
-    ask.busy = false;
+    freeComposer(seat);
     renderPrompt();
   }
 }
@@ -3890,7 +4971,7 @@ const idle = async () => { while (state.refreshing) await new Promise((r) => set
 
 async function fixFindings(screen, item) {
   const todo = fixable(screen);
-  if (fixing || reviewing || !todo.length || (screen.fixRounds || 0) >= FIX_ROUNDS) return;
+  if (fixing || reviewing || !todo.length || (screen.fixRounds || 0) >= FIX_ROUNDS || modelKept(screen)) return; // never given to a model (D12)
   fixing = true;
   const log = (screen.fixLog = []);
   const show = () => { if (state.sel?.item.frame.screen === screen) renderRight(); };
@@ -3912,7 +4993,7 @@ async function fixFindings(screen, item) {
         else if (replace(screen, el, vet(screen, out.html), `Fix finding ${f.n}`, null)) { entry.status = "fixed"; entry.note = out.summary; await idle(); }
         else { entry.status = "no change"; entry.note = out.summary; }
       } catch (e) {
-        entry.status = "not applied"; entry.note = e.message;
+        entry.status = "not applied"; entry.note = failedWhy(e, "Something went wrong in Claudesign, so it wasn’t fixed.") || e.message;
       }
       show();
     }
@@ -3995,12 +5076,33 @@ const CSS_READ = ["display", "flex-direction", "flex-wrap", "flex-grow", "flex-b
   "padding-top", "padding-right", "padding-bottom", "padding-left", "margin-top", "margin-right", "margin-bottom", "margin-left", "width", "height", "position", "z-index", "rotate", "scale", "overflow",
   "opacity", "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius", "font-size", "font-weight", "line-height", "letter-spacing", "text-align",
   "color", "background-color", "border-top-width", "border-top-style", "border-top-color", "box-shadow",
-  "text-shadow", "filter", "min-width", "max-width", "min-height", "max-height", "font-family"];
+  "text-shadow", "filter", "min-width", "max-width", "min-height", "max-height", "font-family", "fill", "stroke"]; // fill and stroke: an icon's ink (inkOf)
 // The properties whose token is read from the layer's CSS (tokensOf): every field that can show one. Sides and corners are
 // asked one by one, as a shorthand may bind one and not another.
 const TOKEN_PROPS = ["color", "background-color", "border-color", "border-width", "font-size", "line-height", "font-family", "letter-spacing", "padding-top", "padding-right", "padding-bottom", "padding-left",
   "row-gap", "column-gap", "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius", "box-shadow", "min-width", "max-width", "min-height", "max-height"];
 const TEXT_TAGS = /^(p|span|a|h[1-6]|label|button|li|input|textarea|strong|em|b|i|small|td|th|dt|dd|figcaption|blockquote)$/;
+// Whether an icon draws in its text colour, so that Fill (color) changes it (canvas-media-layers-ux.md §3). Read from the
+// screen's markup, never the frame's (C8): currentColor in a fill or stroke, as an attribute or in a style, on the svg, on a
+// shape in it, or in the symbol a <use> of the same screen draws. Then the colours in force: a shape with no fill (or stroke) of
+// its own, nor from a group above it, takes the svg's, and the svg's fill or stroke equal to its colour is a stylesheet's
+// currentColor. A <use> of another file cannot be read here: it counts as drawing in its text colour, so Fill stays on.
+const SHAPES = "path, circle, rect, ellipse, line, polyline, polygon, text, use";
+const OWN_INK = "This icon draws its own colours. Change them in Selection colors."; // ux ruling 2, 2026-12-16
+function inkOf(svg, c) {
+  const doc = svg.ownerDocument, said = (n, prop) => n.hasAttribute(prop) || new RegExp(`(^|;)\\s*${prop}\\s*:`, "i").test(n.getAttribute("style") || "");
+  const parts = [svg, ...svg.querySelectorAll("*")], uses = [...svg.querySelectorAll("use")];
+  for (const u of uses) {
+    const ref = (u.getAttribute("href") || u.getAttribute("xlink:href") || "").trim();
+    if (ref && !ref.startsWith("#")) return true;
+    const target = ref.length > 1 && doc.getElementById(ref.slice(1));
+    if (target) parts.push(target, ...target.querySelectorAll("*"));
+  }
+  if (parts.some((n) => /currentcolor/i.test(`${n.getAttribute("fill") || ""} ${n.getAttribute("stroke") || ""} ${n.getAttribute("style") || ""}`))) return true;
+  const own = (n, prop) => { for (let p = n; p && p !== svg && p.localName !== "symbol"; p = p.parentElement) if (said(p, prop)) return true; return false; };
+  const shapes = parts.filter((n) => n !== svg && n.matches(SHAPES) && n.localName !== "use"), color = String(c.color || "").trim();
+  return !!color && ["fill", "stroke"].some((prop) => String(c[prop] || "").trim() === color && !said(svg, prop) && shapes.some((n) => !own(n, prop)));
+}
 const openParts = new Set(); // "radius", "padding", "type": the rows showing each corner, each side, the type details
 /** "#rrggbb" for a colour as the browser reports it, for the swatch; black if it isn't rgb(). */
 function hexOf(color) {
@@ -4336,7 +5438,7 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
     return field;
   };
   const seg = (name, buttons, off = false) => h("div", { class: "seg", role: "group", "aria-label": name, "data-field": name },
-    ...buttons.map(([label, glyph, on, run]) => h("button", { type: "button", "aria-label": label, title: label, "aria-pressed": String(!!on), disabled: off, onclick: run }, icon(glyph, { size: 14 }))));
+    ...buttons.map(([label, glyph, on, run, tip]) => h("button", { type: "button", "aria-label": label, title: tip || label, "aria-pressed": String(!!on), disabled: off, onclick: run }, icon(glyph, { size: 14 }))));
   const ico = (label, glyph, run, pressed = null, extra = {}) => h("button", { type: "button", class: "ico", "aria-label": label, title: label, ...(pressed == null ? {} : { "aria-pressed": String(pressed) }), onclick: run, ...extra }, icon(glyph, { size: 14 }));
   const part = (title, { add = null, remove = null, empty = false, tools = [] } = {}, ...body) => h("section", { class: empty ? "fig empty" : "fig", "data-part": title },
     h("header", {}, h("h2", {}, title), h("span", { class: "spacer" }), ...tools,
@@ -4398,8 +5500,12 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
   const pickerTokens = tokens.color.map(([n, v]) => [n, parseColor(normColor(v)), usage[n] || ""]).filter(([, p]) => p);
 
   const display = (inline("display") || c.display || "").trim(), flex = /flex/.test(display), grid = /grid/.test(display), row = flex && !(c["flex-direction"] || "").startsWith("column");
+  // An image or an icon (canvas-media-layers-ux.md §3): no auto layout and no typography. An icon has no stroke or radius
+  // either (on an svg they draw its box, not its shape: F7), its effects are its drop-shadows only, and its fill is its colour,
+  // which its shapes draw in.
+  const image = el.localName === "img", iconEl = el.localName === "svg", media = image || iconEl;
   const ownText = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
-  const texty = ownText || (TEXT_TAGS.test(el.localName) && !!el.textContent.trim());
+  const texty = !media && (ownText || (TEXT_TAGS.test(el.localName) && !!el.textContent.trim()));
   const clear = (v) => !v || /^(transparent|rgba\(0, 0, 0, 0\)|none)$/.test(String(v).trim());
   // A text layer, as Figma has one: text and nothing that draws a box. Its fill is the colour of its text.
   const textLayer = ownText && ![...el.children].some((k) => !/^(b|i|em|strong|small|br|span|a|code|sup|sub|mark|s|u)$/.test(k.localName) || k.children.length) && clear(c["background-color"]) && !(num(c["border-top-width"]) > 0 && c["border-top-style"] !== "none");
@@ -4410,13 +5516,11 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
     const x = round(look?.x ?? 0), y = round(look?.y ?? 0), w = look?.w ?? 0, hh = look?.h ?? 0, pw = look?.pw ?? 0, ph = look?.ph ?? 0;
     const centred = (side) => /^calc\(50%/.test(inline(side));
     const cH = centred("left") ? "center" : look?.cH || "start", cV = centred("top") ? "center" : look?.cV || "start";
-    const off = (n) => `calc(50% ${n < 0 ? "-" : "+"} ${round(Math.abs(n))}px)`;
-    // Where it is, kept under a constraint: what moves is the side it is anchored to.
-    const placeH = (nx, how = cH) => how === "end" ? { right: `${round(pw - nx - w)}px`, left: "auto" } : how === "both" ? { left: `${round(nx)}px`, right: `${round(pw - nx - w)}px`, width: "auto" }
-      : how === "center" ? { left: off(nx - pw / 2), right: cH === "start" || cH === "center" ? "" : "auto" } : { left: `${round(nx)}px`, right: cH === "start" || cH === "center" ? "" : "auto" };
-    const placeV = (ny, how = cV) => how === "end" ? { bottom: `${round(ph - ny - hh)}px`, top: "auto" } : how === "both" ? { top: `${round(ny)}px`, bottom: `${round(ph - ny - hh)}px`, height: "auto" }
-      : how === "center" ? { top: off(ny - ph / 2), bottom: cV === "start" || cV === "center" ? "" : "auto" } : { top: `${round(ny)}px`, bottom: cV === "start" || cV === "center" ? "" : "auto" };
-    const why = parent === "row" || parent === "column" || parent === "grid" ? "Its parent's auto layout places it" : "Only a layer placed absolutely is moved here";
+    // Where it is, kept under a constraint: what moves is the side it is anchored to. The rule is move.js's, so a drag and an
+    // arrow write what these fields and the align buttons write (CF1-c).
+    const placeH = (nx, how = cH) => sideH(nx, how, cH, pw, w);
+    const placeV = (ny, how = cV) => sideV(ny, how, cV, ph, hh);
+    const why = parent === "row" || parent === "column" || parent === "grid" ? "Its parent’s auto layout places it" : "It follows its parent’s flow. Use Absolute position to place it freely.";
     const alignment = h("div", { class: "g" },
       seg("Align horizontally", [["Align left", "al-left", false, () => write("Align left", placeH(0, cH === "end" ? "start" : cH))], ["Align horizontal centres", "al-hcenter", false, () => write("Align centre", placeH((pw - w) / 2, cH === "both" ? "both" : "center"))], ["Align right", "al-right", false, () => write("Align right", placeH(pw - w, cH === "start" ? "end" : cH))]], !abs),
       seg("Align vertically", [["Align top", "al-top", false, () => write("Align top", placeV(0, cV === "end" ? "start" : cV))], ["Align vertical centres", "al-vcenter", false, () => write("Align middle", placeV((ph - hh) / 2, cV === "both" ? "both" : "center"))], ["Align bottom", "al-bottom", false, () => write("Align bottom", placeV(ph - hh, cV === "start" ? "end" : cV))]], !abs), null);
@@ -4479,10 +5583,10 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
       : { ...(flex ? {} : { display: inlineish ? "inline-flex" : "flex" }), // already flex: only the direction changes
         ...(to === "vertical" ? { "flex-direction": "column" } : inline("flex-direction") ? { "flex-direction": "" } : (c["flex-direction"] || "").startsWith("column") ? { "flex-direction": "row" } : {}) });
     const body = [];
-    const boxy = !textLayer || flex || grid; // a text layer has no auto layout of its own, unless it was given one
+    const boxy = !media && (!textLayer || flex || grid); // a text layer has no auto layout of its own, unless it was given one
     if (boxy) {
       const wrap = (c["flex-wrap"] || "") === "wrap";
-      body.push(lbl("Flow"), h("div", { class: "g" }, span2(seg("Flow", [["Freeform: no auto layout", "flow-none", flow === "none", () => setFlow("none")], ["Vertical layout", "flow-vertical", flow === "vertical", () => setFlow("vertical")],
+      body.push(lbl("Flow"), h("div", { class: "g" }, span2(seg("Flow", [["No auto layout", "flow-none", flow === "none", () => setFlow("none"), "No auto layout · its layers follow one another as the page lays them out"], ["Vertical layout", "flow-vertical", flow === "vertical", () => setFlow("vertical")],
         ["Horizontal layout", "flow-horizontal", flow === "horizontal", () => setFlow("horizontal")], ["Grid", "flow-grid", flow === "grid", () => setFlow("grid")]])),
         flow === "horizontal" ? ico("Wrap", "wrap", () => write("Wrap", { "flex-wrap": wrap ? (inline("flex-wrap") ? "" : "nowrap") : "wrap" }), wrap) : h("span", {})));
     }
@@ -4557,7 +5661,7 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
       const shows = (p) => limited(p) || !!opts.limits?.has(p);
       if (shows(W) || shows(H)) body.push(g(shows(W) ? limitField(W) : null, shows(H) ? limitField(H) : null, null));
     }
-    if (flex) {
+    if (flex && !media) {
       // Alignment: one press on the 3 × 3 grid sets both axes, as Figma's does. Gap "Auto" spreads them (space-between).
       const A = ["flex-start", "center", "flex-end"], at = (v) => ({ start: 0, "flex-start": 0, normal: 0, stretch: 0, left: 0, top: 0, center: 1, end: 2, "flex-end": 2, right: 2, bottom: 2 })[String(v || "").trim()] ?? 0;
       const jc = (inline("justify-content") || c["justify-content"] || "").trim(), ai = (inline("align-items") || c["align-items"] || "").trim(), spread = /space-(between|around|evenly)/.test(jc);
@@ -4610,7 +5714,7 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
       // Top-aligned: the grid is taller than the Gap field, and both labels share a line (fe diagnosis 1a, 2026-12-05).
       body.push(h("div", { class: "g top" }, h("div", {}, lbl("Alignment"), h("div", { class: spread ? "grid9 spread" : "grid9", role: "group", "aria-label": "Alignment", "data-field": "Alignment" }, ...cells)), h("div", {}, lbl("Gap"), gap), h("span", {})));
     }
-    if (grid) {
+    if (grid && !media) {
       const count = (v) => (v && v !== "none" ? shorthand(v).length : 0);
       // Columns: a whole number from 1 to 100; anything else leaves them as they are.
       const columns = (v) => { const t = typedNumber(v); if (!t || t.unit || !Number.isInteger(t.n) || t.n < 1 || t.n > 100) return v && notify(`Columns take a whole number from 1 to 100; “${v}” was not used.`); write("Columns", { "grid-template-columns": `repeat(${t.n}, minmax(0, 1fr))` }); };
@@ -4641,7 +5745,7 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
       box.checked = clip;
       body.push(h("label", { class: "check", "data-field": "Clip content" }, box, h("span", {}, "Clip content")));
     }
-    const sec = part(flex || grid ? "Auto layout" : "Layout", {}, ...body); // auto layout is added from Flow: no second way in the header (owner, 2026-12-04)
+    const sec = part((flex || grid) && !media ? "Auto layout" : "Layout", {}, ...body); // auto layout is added from Flow: no second way in the header (owner, 2026-12-04)
     sec.dataset.flow = flow; // several selected: Alignment and Gap only when they all flow alike
     out.push(sec);
   }
@@ -4664,13 +5768,14 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
     const r4own = nowR ? fourSides(nowR) : null, rChips = corners.map((k, i) => chipOf(`border-${k}-radius`, r4own ? r4own[i] : inline(`border-${k}-radius`)));
     const rChip = rChips.every((x) => x && x.name === rChips[0].name) ? { ...rChips[0], own: rChips.every((x) => x.own) } : null;
     const r4 = r4own || radii.map((v, i) => (rChips[i] ? `var(${rChips[i].name})` : v)); // a corner the classes bind stays bound when another is changed
-    const body = [h("div", { class: "g labels" }, lbl("Opacity"), lbl("Corner radius"), h("span", {})), g(
-      fld({ name: "Opacity", lead: "opacity", key: "opacity", value: `${fmt(opNow)}%`, step: "opacity%", commit: opacityTo }),
+    const opacityField = fld({ name: "Opacity", lead: "opacity", key: "opacity", value: `${fmt(opNow)}%`, step: "opacity%", commit: opacityTo });
+    const body = iconEl ? [h("div", { class: "g labels" }, lbl("Opacity"), h("span", {}), h("span", {})), g(opacityField, null, null)] : [h("div", { class: "g labels" }, lbl("Opacity"), lbl("Corner radius"), h("span", {})), g(
+      opacityField,
       fld({ name: "Radius", lead: "radius", key: "border-radius", value: rToken ? tokenShort(rToken) : nowR && !/\s/.test(nowR) ? fmt(nowR) : nowR ? "Mixed" : "", placeholder: one ? fmt(radii[0]) : "Mixed", step: "border-radius", kind: kindOf("corner radius", "radius"),
         chip: rChip, detach: () => setCorners(radii, "Detach radius"),
         commit: (v) => write("Radius", { "border-radius": v === "" ? "" : asToken(pixels(v)) }) }),
       ico("Independent corners", "corners", () => { each ? openParts.delete("radius") : openParts.add("radius"); renderRight(); }, each, { "data-ui": "" }))];
-    if (each) {
+    if (each && !iconEl) {
       const corner = (i, name, lead) => fld({ name, lead, key: `radius-${i}`, value: nowR ? len(r4[i]) : "", placeholder: fmt(radii[i]), step: "border-radius", kind: kindOf("corner radius", "radius"),
         chip: rChips[i], detach: () => setCorners(r4.map((v, k) => (k === i ? radii[i] : v)), "Detach radius"), commit: (v) => { if (v === "") return; /* a corner emptied stays as it was */ const next = r4.slice(); next[i] = v; setCorners(next); } });
       body.push(g(corner(0, "Radius top left", "r-tl"), corner(1, "Radius top right", "r-tr"), null), g(corner(3, "Radius bottom left", "r-bl"), corner(2, "Radius bottom right", "r-br"), null));
@@ -4782,18 +5887,28 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
 
   // ── Fill: the colour of a text layer's text, or of a box's background
   {
-    const prop = textLayer ? "color" : "background-color", now = inline(prop), value = now || c[prop] || "", has = textLayer || !clear(value);
+    // An icon's fill is its colour, as a text's is (its shapes draw in currentColor); one that draws its own colours has its
+    // Fill off, and says why (F7).
+    const inked = textLayer || iconEl, ownInk = iconEl && !inkOf(el, c);
+    const prop = inked ? "color" : "background-color", now = inline(prop), value = now || c[prop] || "", has = inked || !clear(value);
     const set = (v, label = "Fill") => write(label, { [prop]: v });
-    const remove = textLayer ? null : () => write("Fill", { "background-color": now ? "" : "transparent" });
-    const sec = part("Fill", { add: has ? null : () => set("#ffffff"), empty: !has }, ...(has ? [colorRow("Fill", prop, { value, set, remove, token: chipOf(prop, now), live: (v) => [[el, prop, v]] })] : []));
+    const remove = inked ? null : () => write("Fill", { "background-color": now ? "" : "transparent" });
+    const fillRow = has ? colorRow("Fill", prop, { value, set, remove, token: chipOf(prop, now), live: (v) => [[el, prop, v]] }) : null;
+    if (ownInk) {
+      const f = fillRow.querySelector(".fld.color");
+      f.classList.add("off"); f.title = OWN_INK;
+      for (const x of f.querySelectorAll("input, button")) x.disabled = true;
+    }
+    const sec = part("Fill", { add: has ? null : () => set("#ffffff"), empty: !has }, ...(fillRow ? [fillRow] : []));
+    if (ownInk) sec.dataset.ownInk = ""; // several selected: + passes over it, and says so (mergePart)
     // Mixed fills, + (review 2, 2026-12-04): the key layer's fill as written (a token stays a token), put in each one's own property.
     const chip = chipOf(prop, now);
-    partActs.set(sec, { take: () => (has ? now || (chip ? `var(${chip.name})` : value) : null), put: (v) => set(v) });
+    if (!ownInk) partActs.set(sec, { take: () => (has ? now || (chip ? `var(${chip.name})` : value) : null), put: (v) => set(v) });
     out.push(sec);
   }
 
-  // ── Stroke: a border, its colour, weight and style
-  {
+  // ── Stroke: a border, its colour, weight and style. None on an icon (§3): a border draws its box, not its shape.
+  if (!iconEl) {
     const has = num(c["border-top-width"]) > 0 && c["border-top-style"] !== "none", own = list.some(([p]) => /^border(-(top|right|bottom|left))?(-(width|style|color))?$/.test(p));
     const strokeToken = tokens.color.find(([n]) => /border|stroke|line|outline/i.test(n))?.[0];
     const body = [];
@@ -4817,7 +5932,8 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
   // ── Effects: shadows, drop or inner, as X, Y, Blur, Spread and a colour (2026-12-04). A box's are box-shadow, a text
   // layer's text-shadow, an image's or an icon's filter: drop-shadow(). A shadow already there is listed whatever the layer
   // is. filter keeps its other functions where they are. Shown inline, not behind Figma's popover: the owner asked for values
-  // that read. No eye toggle: a hidden shadow has no CSS (PLAN:2220).
+  // that read. No eye toggle: a hidden shadow has no CSS (PLAN:2220). An icon lists only its drop-shadows: a box-shadow draws
+  // its box, not its shape, and Inspect still has it (ux ruling 1 of canvas-media-layers-ux.md, 2026-12-16).
   {
     const imageLike = el.localName === "img" || el.localName === "svg" || (!ownText && el.children.length === 1 && el.firstElementChild.localName === "svg");
     const home = textLayer ? "text-shadow" : imageLike ? "filter" : "box-shadow";
@@ -4843,7 +5959,7 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
     const unparse = (s, spread) => [s.inset && "inset", s.x, s.y, s.blur, spread && s.spread, s.color].filter(Boolean).join(" ");
     const effects = [];
     for (const prop of ["box-shadow", "text-shadow", "filter"]) lists[prop].items.forEach((text, at) => {
-      if (prop !== "filter") return effects.push({ prop, at, text });
+      if (prop !== "filter") { if (!iconEl) effects.push({ prop, at, text }); return; }
       const m = /^drop-shadow\((.*)\)$/i.exec(text);
       if (m) effects.push({ prop, at, text: m[1].trim() });
     });
@@ -4854,7 +5970,7 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
       const raw = tokenIn(e.text), token = raw && (names.has(raw) ? raw : lists[e.prop].items.length === 1 ? usedBy(e.prop) : null);
       const n = i + 1, spread = e.prop === "box-shadow", s = raw ? null : parse(e.text, spread), own = !!lists[e.prop].own;
       const kind = h("select", { "aria-label": `Effect ${n} type`, onchange: (ev) => { if (!s) return; put(e, unparse({ ...s, inset: ev.target.value === "inner" }, spread)); } },
-        h("option", { value: "drop" }, "Drop shadow"), h("option", { value: "inner", disabled: !spread, title: spread ? false : "CSS has no inner shadow for text and images" }, "Inner shadow"));
+        h("option", { value: "drop" }, "Drop shadow"), h("option", { value: "inner", disabled: !spread, title: spread ? false : "CSS has no inner shadow for text, images and icons" }, "Inner shadow"));
       kind.value = s?.inset ? "inner" : "drop"; kind.disabled = !s;
       // A token or an expression sets the whole shadow, its type with it: the type is not changed here, and says why (F7; ux
       // review of step 1). A box's shadow takes the system's shadow tokens (Choose token); a text's or an image's none, as CSS
@@ -4883,7 +5999,7 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
         commit: (v) => { if (v === "") return; const t = typedNumber(v); if (!t) return notNumber(v); put(e, unparse({ ...s, [k]: `${k === "blur" ? Math.max(0, t.n) : t.n}${t.unit || "px"}` }, spread)); } });
       rows.push(g(num1("X", "x", "X", "shadow-x"), num1("Y", "y", "Y", "shadow-y"), null),
         h("div", { class: "g labels" }, lbl("Blur"), lbl("Spread"), h("span", {})),
-        g(num1("blur", "blur", "", "shadow-blur"), spread ? num1("spread", "spread", "", "shadow-spread") : fld({ name: `Effect ${n} spread`, key: `effect-${i}-spread`, value: "0", off: true, title: "Text and image shadows have no spread in CSS", commit: () => {} }), null),
+        g(num1("blur", "blur", "", "shadow-blur"), spread ? num1("spread", "spread", "", "shadow-spread") : fld({ name: `Effect ${n} spread`, key: `effect-${i}-spread`, value: "0", off: true, title: "Text, image and icon shadows have no spread in CSS", commit: () => {} }), null),
         // The colour row is the panel's colour control (step 3 gives it Baker's own picker).
         colorRow(`Effect ${n}`, e.prop, { value: s.color, set: (v) => put(e, unparse({ ...s, color: v }, spread)),
           live: (v) => { const items = lists[e.prop].items.slice(), one = unparse({ ...s, color: v }, spread); items[e.at] = e.prop === "filter" ? `drop-shadow(${one})` : one; return [[el, e.prop, items.join(e.prop === "filter" ? " " : ", ")]]; } }));
@@ -4937,10 +6053,72 @@ const unlink = (el) => {
   el.removeAttribute("data-go");
   if (linkOf({ getAttribute: (n) => (n === "href" ? el.getAttribute("href") : null) })) el.removeAttribute("href");
 };
+// ── A component's links on its instances (component links spec, 2026-12-17; owner "ok" to Q1–Q4) ──
+// A link on a layer of a component's frame is carried to its instances when the component is saved (writeOutComponents); a link
+// set on an instance's layer is that instance's own, an override, and wins. Which one a layer has is read by the rule the save
+// writes (overridesOf, against the component as its instances were written from), so the panel never disagrees with the file.
+// Matched by instance and key (data-bk-instance, data-bk-of), never by a class or a name (D1).
+const hrefLink = (v) => !!v && !!linkOf({ getAttribute: (n) => (n === "href" ? v : null) });
+/** A layer inside an instance of one of the file's components, and its link against the component's: { name, master, wrap,
+ *  key, part, own, href }. part: the component's same element as the instance was written from (null when the component lost
+ *  it); own: the link is this instance's (its data-go, or an href that is a screen's link, is an override); href: the override
+ *  is in its href. null for any other layer: the instance itself, a component's own frame, a component no longer in the file. */
+function linkTie(screen, el, cache = null) {
+  // In the layer form (C19) the instance's own element is its component's top element: it takes its own On tap, as Figma's
+  // instance does, recorded as its root override (attrs.data-go) and shown as “This instance”; only the main's own top element,
+  // its frame's Start, refuses one (applyLink). An instance inside another instance is a layer of the outer one, as before.
+  const self = el?.hasAttribute?.(INSTANCE) && el.hasAttribute(OF) && !el.parentElement?.closest(`[${INSTANCE}]`);
+  const wrap = self ? el : el?.parentElement?.closest(`[${INSTANCE}]`), key = el?.getAttribute(OF);
+  if (!wrap || !key) return null;
+  const name = wrap.getAttribute(INSTANCE), master = componentNamed(name);
+  if (!master || master === screen) return null;
+  const from = fromBody(master), part = partByKey(from, key);
+  let all = cache?.get(wrap);
+  if (!all) { all = overridesOf(wrap, from); cache?.set(wrap, all); }
+  const attrs = all[key]?.attrs || {}, href = "href" in attrs && (hrefLink(el.getAttribute("href")) || hrefLink(part?.getAttribute("href")));
+  return { name, master, wrap, key, part, own: "data-go" in attrs || href, href };
+}
+/** Where a link goes, as a sentence names it: a screen by its name, Back, or None. */
+const linkName = (to) => { if (!to) return "None"; if (to === "back") return "Back"; const dest = linkScreen(to); return dest ? nameOf(dest.file).label : to; };
+/** Put on an instance's layer the link its component's same layer has, as written from: its data-go or none, and its href when
+ *  the override was there. */
+function linkFromPart(el, tie) {
+  const go = tie.part?.getAttribute("data-go");
+  go ? el.setAttribute("data-go", go) : el.removeAttribute("data-go");
+  if (!tie.href) return;
+  const href = tie.part?.getAttribute("href");
+  href != null ? el.setAttribute("href", href) : el.removeAttribute("href");
+}
+/** Reset to <component> (§4): one step on this instance, the selection kept (C7); it follows into its states as any edit. */
+function resetLink(screen, el, tie, layer) {
+  linkEdit(screen, el, `Reset link on ${layer} to ${tie.name}`, () => linkFromPart(el, tie));
+}
+/** Apply to <component> (§2): the instance's link written on the component's same layer, and this instance put back to the
+ *  component's link as written from, in one step; the other instances follow at the save (writeOutComponents). */
+function applyLink(screen, el, tie, layer) {
+  const { name, master, key } = tie;
+  if (heldOf(master.file)) return void notify(HELD_FIRST);
+  if (tie.part?.parentElement?.localName === "body") return void notify(`${name} itself can’t take a link. Set it on a layer inside ${name}.`); // the component's root: its frame's Start (departure 4)
+  const target = partByKey(master.doc.body, key);
+  if (!target) return void notify(`${name} no longer has this layer, so its link can’t be set there. Edit ${name} first.`);
+  const go = el.getAttribute("data-go"), href = tie.href ? el.getAttribute("href") : undefined;
+  snapshot(master, target); // gives it an id when its frame was never drawn (a component on another page), so undo finds it
+  const group = editGroup;
+  editGroup = Date.now() + Math.random();
+  try {
+    linkEdit(master, target, `Apply link on ${layer} to ${name}`, () => {
+      go ? target.setAttribute("data-go", go) : target.removeAttribute("data-go");
+      if (href !== undefined) href != null ? target.setAttribute("href", href) : target.removeAttribute("href");
+    }, null, true); // the component is drawn again where it is; the selection stays on this instance's layer (C7)
+    linkEdit(screen, el, `Apply link on ${layer} to ${name}`, () => linkFromPart(el, tie));
+  } finally { editGroup = group; }
+}
+
 /** The Prototype tab (proto-spec.md step 2, 2026-12-07), as Figma's: where a tap on the selected layer goes when the file is
  *  played in focus mode (owner, 2026-12-03). One layer, not the screen's root: On tap, moved here from Design as it was, the
  *  same field and the same undo step. One screen or frame, or its root: its Start; nothing: the page's Start (step 5).
- *  Several: what to select. */
+ *  Several: what to select. A layer inside an instance says whether its link is its component's or its own (component links
+ *  spec §3), with Reset and Apply for its own. */
 function prototypeParts(sel) {
   const say = (text) => h("p", { class: "empty" }, text);
   if (state.multi?.length > 1) return [say(state.multi.some((m) => m.el) ? "Select one layer to set where a tap on it goes." : "Select one screen to set the start.")];
@@ -4953,15 +6131,27 @@ function prototypeParts(sel) {
   if (now && !options.some(([v]) => v === now)) options.push([now, `${now} (not in this file)`]);
   const pick = h("select", { "aria-label": "On tap, go to", onchange: (e) => {
     // None takes the link off as an arrow's end dropped off a frame does: the same writes (unlink), the same step and name.
-    if (!e.target.value) return void edit(screen, el, `Remove link from ${layer.name}`, () => unlink(el));
+    if (!e.target.value) return void linkEdit(screen, el, `Remove link from ${layer.name}`, () => unlink(el));
     // A screen set here is named as the drag names it, "Link to <screen>" (F11, ux review of the href step, 2026-12-07).
     const v = e.target.value, dest = state.screens.find((s) => s.file.replace(/\.html$/, "") === v), at = state.done, told = $("toast").textContent;
-    edit(screen, el, v === "back" ? "Link to the screen before" : `Link to ${dest ? nameOf(dest.file).label : v}`, () => el.setAttribute("data-go", v));
+    linkEdit(screen, el, v === "back" ? "Link to the screen before" : `Link to ${dest ? nameOf(dest.file).label : v}`, () => el.setAttribute("data-go", v));
     firstLinkStart(screen, now, at, told); // the first link on a page with no start sets it, in this step (step 5, L)
   } },
     ...options.map(([v, label]) => h("option", { value: v, selected: v === now }, label)));
-  return [h("section", { class: "fig", "data-part": "On tap" }, h("header", {}, h("h2", {}, "On tap"), h("span", { class: "spacer" })),
-    h("label", { class: "fld wide", "data-field": "On tap", title: "Where a tap on this layer goes when the file is played in focus mode" }, h("span", { class: "lead" }, icon("link", { size: 12 })), pick))];
+  const tie = isDrawn(el) ? null : linkTie(screen, el);
+  // After Reset or Apply the keyboard stays on the field, though the row it was pressed in goes (§12, F2).
+  const keep = (run) => () => { pick.focus({ preventScroll: true }); run(); };
+  const tap = [h("section", { class: "fig", "data-part": "On tap", "aria-label": tie ? (tie.own ? "On tap, this instance’s own" : `On tap, from ${tie.name}`) : null },
+    h("header", {}, h("h2", {}, "On tap"), h("span", { class: "spacer" }), tie && h("span", { class: "tag" }, tie.own ? "This instance" : `From ${tie.name}`)),
+    // The note keeps the room of the taller of its two sentences (the other one hidden in its ::after, data-room), so a Reset or
+    // an Apply never moves the field under it (L1; suite36 §3).
+    tie && (() => { const own = `This instance’s own link. ${tie.name}’s: ${linkName(linkOf(tie.part))}.`, set = `Set on ${tie.name}. Choose here for this instance only.`;
+      return h("p", { class: "note", "data-room": tie.own ? set : own }, h("span", {}, tie.own ? own : set)); })(),
+    h("label", { class: "fld wide", "data-field": "On tap", title: "Where a tap on this layer goes when the file is played in focus mode" }, h("span", { class: "lead" }, icon("link", { size: 12 })), pick),
+    tie?.own && h("div", { class: "actions" },
+      h("button", { type: "button", class: "quiet", id: "reset-link", title: `Use ${tie.name}’s link: ${linkName(linkOf(tie.part))}`, onclick: keep(() => resetLink(screen, el, tie, layer.name)) }, `Reset to ${tie.name}`),
+      h("button", { type: "button", class: "quiet", id: "apply-link", title: `Make this the link on ${tie.name} too`, onclick: keep(() => applyLink(screen, el, tie, layer.name)) }, `Apply to ${tie.name}`)))];
+  return isDrawn(el) ? lockDrawn(tap) : tap; // no link from a part the system's script drew (C15 §6); its holder's works as ever
 }
 
 /** The Inspect tab's code-level layout of a layer: what Design does not show as Figma would. */
@@ -5057,7 +6247,7 @@ function loadAssets() {
 }
 
 function useAsset(screen, layerEl_, asset) {
-  const { el, kind, standIn } = picking;
+  const { el, kind, standIn } = picking, run = layerEl_?.hasAttribute?.(INSTANCE) ? asPart : (f) => f(); // from an instance's own Icons section: as before Q1
   picking = null;
   if (kind === "icon") {
     const fresh = parseOne(screen, asset.svg);
@@ -5067,14 +6257,14 @@ function useAsset(screen, layerEl_, asset) {
       return void replace(screen, el, fresh, `Icon ${asset.name}`);
     }
     // Keep the icon's own element (its size, class and labelling); change what it draws.
-    return void edit(screen, el, `Icon ${asset.name}`, () => {
+    return void run(() => edit(screen, el, `Icon ${asset.name}`, () => {
       for (const name of ["viewBox", "data-icon"]) fresh.hasAttribute(name) ? el.setAttribute(name, fresh.getAttribute(name)) : el.removeAttribute(name);
       el.replaceChildren(...fresh.childNodes);
-    });
+    }));
   }
   const src = asset.url;
   if (standIn) return void replace(screen, el, parseOne(screen, `<img src="${src}" alt="">`), `Image ${asset.name}`);
-  edit(screen, el, `Image ${asset.name}`, () => el.setAttribute("src", src));
+  run(() => edit(screen, el, `Image ${asset.name}`, () => el.setAttribute("src", src)));
 }
 
 function assetSection(screen, layer) {
@@ -5122,7 +6312,8 @@ function historySection(screen) {
     return out;
   }
   const { revisions, failed } = screen.revisions, current = serialize(screen);
-  const entry = (label, id, note) => h("div", { class: "revision", "data-revision": id }, h("span", {}, label), note ? h("span", { class: "note-inline" }, note) : h("button", { onclick: () => restore(screen, id, label) }, "Restore"));
+  const entry = (label, id, note) => h("div", { class: "revision", "data-revision": id }, h("span", {}, label), note ? h("span", { class: "note-inline" }, note)
+    : h("button", { onclick: () => restore(screen, id, label), ...(refusedVersions.has(`${screen.file}|${id}`) && VERSION_OFF) }, "Restore")); // a version refused once is off for the session; a press still says why (#39, ux review)
   // The newest revision is the file on disk: it is "current" only while the canvas matches it.
   // Who saved it, where there are accounts, and whether it was saved along the way or by saying "save now".
   revisions.forEach((r, i) => out.append(entry([when(r.savedAt), r.by, r.auto && "as you worked"].filter(Boolean).join(" · "), r.id, i === 0 && current === screen.saved ? "current" : "")));
@@ -5164,12 +6355,29 @@ function savedInPlace() {
     if (page && !state.screens.some((s) => filesOf(page).has(s.file) && s.touched && serialize(s) !== s.saved)) row.querySelector(":scope > .dot")?.remove();
   }
   if (state.sel) redrawHistory(state.sel.item.frame.screen);
+  // An instance's link reads as its own or as its component's against the component as saved (linkTie, fromBody). The save that
+  // wrote a component out to its instances ran before that component's saved text changed, so the links are read again once it
+  // has landed: a carried link is no longer drawn as the instance's own (C16, C18), and On tap says “From …” again. The panel is
+  // drawn again only on Prototype with a layer of an instance selected, and never under a field being typed in.
+  if (!componentFrames().length) return;
+  syncLinks();
+  if (tabNow() === "prototype" && state.sel?.el?.parentElement?.closest(`[${INSTANCE}]`) && !document.activeElement?.matches?.("input, textarea, [contenteditable]")) renderRight();
 }
 
+/** Versions the restore gate refused this session (file|id): their Restore is off, its label kept (F11), why in its tooltip. */
+const refusedVersions = new Set(), VERSION_OFF = { "aria-disabled": "true", title: "This version holds code, so it can’t be restored." };
 async function restore(screen, id, label) {
   let html;
   try { html = (await getJson(`/api/revision?${screenQuery(screen)}&id=${encodeURIComponent(id)}`)).html; }
-  catch (e) { notify(`That version could not be read (${e.message}).`); return; }
+  catch (e) { notify(stoppedWhile(e) ? `That version couldn’t be read. ${STOPPED_WHILE}` : failedWhy(e, "That version couldn’t be read. Try again.") || `That version couldn’t be read (${e.message}).`); return; }
+  // Through the save gate's rule (#39): a version that holds code is not put on the canvas, and says why; words alone are joined.
+  const gate = gateText(html);
+  if (gate.why) {
+    refusedVersions.add(`${screen.file}|${id}`);
+    for (const row of $("right").querySelectorAll(".revision[data-revision]")) if (row.dataset.revision === id) { const b = row.querySelector("button"); if (b) for (const [k, v] of Object.entries(VERSION_OFF)) b.setAttribute(k, v); }
+    return void notify([`That version wasn’t restored. ${WHY_ONE}`, reasonLine(gate.why)].filter(Boolean).join(" "));
+  }
+  html = gate.html;
   // The screen is the element in <body>; the file shell around it is the same in every version.
   const rootOf = (doc) => [...doc.body.children].find((c) => c.localName !== "script");
   const next = rootOf(new DOMParser().parseFromString(html, "text/html")), now = rootOf(screen.doc);
@@ -5198,6 +6406,8 @@ function duplicate(screen, el, name) {
 function arrange(action) {
   const sel = state.sel;
   if (!sel?.el) return;
+  const drawn = drawnSelected();
+  if (drawn) return void refuseDrawn(drawn, true); // nothing moved, copied or deleted, not even the others selected (C15 §6)
   const screen = sel.item.frame.screen, el = sel.el, layer = findLayer(layersOf(screen), el);
   if (!layer) return;
   // An instance's texts can be changed, not moved, copied or deleted: its structure is the component's (as in Figma).
@@ -5212,6 +6422,195 @@ function arrange(action) {
   edit(screen, parent, `Delete ${layer.name}`, () => el.remove(), parent);
   codeOfStep(at, el);
   notify(`Deleted ${layer.name}.`, ["⌘Z", "to undo"]);
+}
+
+// ── Move a layer on the canvas (CF1; canvas-cf1-ux.md; PRINCIPLES C13, owner 2026-12-16) ──────────────────────────────
+// A layer in flow moves only by reorder among its siblings: a drag shows where it goes and release moves the element in the
+// markup, or an arrow on its parent's main axis moves it one place; no position CSS is written. A layer set to Absolute
+// position (absolute or fixed) moves freely: a drag moves it live and release writes its anchored side in whole px, or an arrow
+// nudges it 1 px (⇧ 10 px). Each is one undo step, a run of nudges one step, and the selection stays on the layer (V8, C7).
+// What is measured comes from the frame and is only read (C8); the rules are move.js's.
+let liveMove = null;
+// While a free drag's preview is on the frame, a save, a re-read and a model's write wait for its release or Esc (CF1-c): a
+// preview never reaches a save, an export or a sync (D3). The source is not touched until release.
+const moveSettled = () => (liveMove ? liveMove.done : Promise.resolve());
+const SIDES4 = ["left", "right", "top", "bottom"], SIDES6 = [...SIDES4, "width", "height"];
+/** The layer's own declarations for its sides, as written in its style attribute. */
+const ownSides = (el) => Object.fromEntries(declarations(el.getAttribute("style") || "").filter(([p]) => SIDES6.includes(p)));
+/** The token in force on each side, as the CSS uses it (V3), from the frame's answer. */
+const sideTokens = (named) => Object.fromEntries(SIDES4.map((p) => [p, named?.values?.[p]?.names?.[0] || null]).filter(([, v]) => v));
+/** A side in another unit is rewritten in px, and Baker says so once per layer (F6). */
+const toldUnits = new Set();
+function tellUnits(screen, el, units) {
+  const key = `${screen.file}|${idOf(screen, el)}`;
+  if (!units.length || toldUnits.has(key)) return;
+  toldUnits.add(key);
+  notify(units.map(([axis, value]) => MOVE_WORDS.unit(axis, value)).join(" "));
+}
+/** Said once per selection: the cross-axis arrow, the first or the last place (CF1-b). */
+let toldMove = { el: null, said: new Set() };
+function sayOnce(el, what, words) {
+  if (toldMove.el !== el) toldMove = { el, said: new Set() };
+  if (toldMove.said.has(what)) return;
+  toldMove.said.add(what);
+  notify(words);
+}
+/** Why the selection can't move now, in the designer's words; "" when it can; null when nothing is said (nothing selected, a
+ *  drag on a whole screen, a place for looking, Comments). A layer on a stuck screen can't be measured: it says so (A11). */
+function moveReason(key) {
+  if (looking() || state.view !== "editor" || state.ui === "comments" || focus) return null;
+  const sel = state.sel, el = sel?.el || null, screen = sel?.item.frame.screen, drawn = !!el && (isDrawn(el) || outsideScreen(el));
+  const wrap = el && !drawn ? el.parentElement?.closest(`[${INSTANCE}]`) : null;
+  const why = whyNot({ selected: !!sel, several: state.multi?.length > 1, layer: !!el, held: !!sel?.item.held, heldWords: MOVE_WORDS.held, drawn, drawnWords: DRAWN,
+    instance: wrap ? wrap.getAttribute(INSTANCE) : "", root: !!el && !drawn && el.parentElement === screen.doc.body, key });
+  return why === "" && sel.item.frame.stuck ? STUCK_LAYER : why;
+}
+/** A drag past its threshold (canvas.js): what the press selected moves, once the press's own pick is done (C1, C2). */
+async function startMove() {
+  await pressesDone;
+  const why = moveReason(false);
+  if (why) { notify(why); return { refused: true }; }
+  if (why === null || typing) return null;
+  const { item, el } = state.sel, frame = item.frame, screen = frame.screen;
+  const own = await stylesOf(frame, el, ["display", "position"]);
+  if (state.sel?.el !== el) return null;
+  if (!own) { notify(SILENT_ONE); return { refused: true }; }
+  const name = findLayer(layersOf(screen), el)?.name || "";
+  return /^(absolute|fixed)$/.test(own.position) ? freeDrag(item, el, name) : reorderDrag(item, el, name, own);
+}
+canvas.onMoveStart = startMove;
+/** A layer in flow: its box follows the pointer as a ghost and a line marks where it goes among its siblings in flow; nothing
+ *  moves in the frame until release, which moves the element in the markup (canvas-cf1-ux.md §1.2). */
+/** The siblings that take a place in the flow with el: layers, drawn, shown, not placed absolutely, and el itself. Only layers
+ *  move among layers. The drag's list and the arrows' (CF1-a, CF1-b). */
+async function flowOf(frame, el) {
+  const layers = layersOf(frame.screen), kids = [...el.parentElement.children].filter((c) => c === el || findLayer(layers, c));
+  const [rects, kinds] = await Promise.all([rectsOf(frame, kids), Promise.all(kids.map((c) => stylesOf(frame, c, ["position", "display"])))]);
+  return kids.map((c, i) => ({ el: c, r: rects?.[i], k: kinds[i] })).filter((g) => g.el === el || (g.r && (g.r.width || g.r.height) && g.k && g.k.display !== "none" && !/^(absolute|fixed)$/.test(g.k.position)));
+}
+async function reorderDrag(item, el, name, own) {
+  const frame = item.frame, screen = frame.screen, parent = el.parentElement;
+  const [ps, box, flow] = await Promise.all([stylesOf(frame, parent, PARENT_PROPS), rectOf(frame, parent), flowOf(frame, el)]);
+  if (state.sel?.el !== el) return null;
+  if (!ps || !box) { notify(SILENT_ONE); return { refused: true }; }
+  const layout = layoutOf(ps, own);
+  const self = flow.findIndex((g) => g.el === el), r0 = flow[self].r || state.sel.rect;
+  if (!r0) return null;
+  const n = (p) => parseFloat(ps[p]) || 0, l = n("border-left-width") + n("padding-left"), t = n("border-top-width") + n("padding-top");
+  const inner = { x: box.x + l, y: box.y + t, width: Math.max(0, box.width - l - n("border-right-width") - n("padding-right")), height: Math.max(0, box.height - t - n("border-bottom-width") - n("padding-bottom")) };
+  let slot = null;
+  return {
+    to({ dx, dy, x, y }) {
+      slot = slotAt(layout, flow.map((g) => g.r || r0), self, { x, y }, inner);
+      canvas.moving = { item, parentEl: parent, parent: box, ghost: { ...r0, x: r0.x + dx, y: r0.y + dy }, line: slot.line };
+      canvas.draw();
+    },
+    end() {
+      canvas.moving = null; canvas.draw();
+      if (!slot || ownSlot(slot.index, self) || !screen.doc.contains(el) || el.parentElement !== parent) return;
+      const at = state.done, i = slot.index, to = i < flow.length ? flow[i].el : flow.at(-1).el;
+      if (to.parentElement !== parent) return;
+      edit(screen, parent, `Move ${name}`, () => (i < flow.length ? to.before(el) : to.after(el)), el);
+      codeOfStep(at, el);
+    },
+    cancel() { canvas.moving = null; canvas.draw(); },
+  };
+}
+/** X and Y in the Position section show the live values of a free drag, their value only: the panel is not drawn again (L1). */
+function liveXY(x, y) {
+  for (const [key, v] of [["x", x], ["y", y]]) { const input = $("right").querySelector(`.fig[data-part="Position"] input[data-key="${key}"]`); if (input && document.activeElement !== input) input.value = fmt(round(v)); }
+}
+/** A layer placed absolutely: it moves live in its frame under the pointer, the anchored side set as a preview to exactly what
+ *  release writes; Esc puts its style back as it was (canvas-cf1-ux.md §1.3, §1.4). */
+async function freeDrag(item, el, name) {
+  const frame = item.frame, screen = frame.screen;
+  const [look, named] = await Promise.all([inspectOf(frame, el), tokensOf(frame, el, SIDES4)]);
+  if (state.sel?.el !== el) return null;
+  if (!look) { notify(SILENT_ONE); return { refused: true }; }
+  const plan = freePlan({ look, inline: ownSides(el), tokens: sideTokens(named) });
+  if (plan.why) { notify(plan.why); return { refused: true }; }
+  tellUnits(screen, el, plan.units);
+  const was = Object.fromEntries(SIDES6.map((p) => [p, ownSides(el)[p] || ""])), r0 = state.sel.rect ? { ...state.sel.rect } : null;
+  const frames = canvas.items.filter((it) => it.frame.screen === screen && !it.held);
+  for (const it of frames) if (it.bitmapUrl) canvas.dropBitmap(it);
+  canvas.settle();
+  const show = (changes) => { for (const it of frames) preview(it.frame, Object.entries(changes).map(([p, v]) => [el, p, v])); };
+  let decls = null, dd = [0, 0], settle = null;
+  const mine = (liveMove = { done: new Promise((r) => (settle = r)) });
+  const live = (dx, dy) => {
+    decls = freeMove(plan, dx, dy); dd = [dx, dy];
+    show(decls);
+    if (state.sel?.el === el && r0) state.sel.rect = { ...r0, x: r0.x + dx, y: r0.y + dy };
+    liveXY(look.x + dx, look.y + dy); canvas.draw();
+  };
+  const putBack = () => { show(was); if (state.sel?.el === el && r0) state.sel.rect = r0; liveXY(look.x, look.y); canvas.draw(); };
+  const done = () => { if (liveMove === mine) liveMove = null; settle(); queueSave(); };
+  return {
+    to({ dx, dy, shift }) {
+      let x = Math.round(dx), y = Math.round(dy);
+      if (shift) { if (Math.abs(dx) >= Math.abs(dy)) y = 0; else x = 0; }
+      if (!decls || x !== dd[0] || y !== dd[1]) live(x, y);
+    },
+    end() {
+      if (!decls || (!dd[0] && !dd[1]) || !screen.doc.contains(el)) { putBack(); return done(); }
+      done();
+      edit(screen, el, `Move ${name}`, () => restyle(el, decls));
+    },
+    cancel() { putBack(); done(); },
+  };
+}
+// The arrows (CF1-b, CF1-c; canvas-cf1-ux.md §2): presses act in turn, each once the one before is done.
+let moveRun = null, arrowTurn = Promise.resolve();
+// A nudge run ends with a press anywhere, or with any other key (a change of selection by Tab or Enter, a field's edit).
+addEventListener("pointerdown", () => { moveRun = null; }, true);
+addEventListener("keydown", (e) => { if (moveRun && e.key !== moveRun.key && !["Shift", "Meta", "Alt", "Control"].includes(e.key)) moveRun = null; }, true);
+function arrowKey(e) {
+  const press = { key: e.key, shift: e.shiftKey, t: performance.now() };
+  arrowTurn = arrowTurn.then(() => arrowMove(press)).catch((err) => { queueMicrotask(() => { throw err; }); });
+}
+async function arrowMove(p) {
+  const why = moveReason(true);
+  if (why) return void notify(why);
+  if (why === null || typing) return;
+  const { item, el } = state.sel, frame = item.frame, screen = frame.screen, name = findLayer(layersOf(screen), el)?.name || "";
+  if (sameRun(moveRun, { key: p.key, el, t: p.t, done: state.done })) return nudge(moveRun, p, screen, el, name);
+  moveRun = null;
+  const own = await stylesOf(frame, el, ["display", "position"]);
+  if (state.sel?.el !== el) return;
+  if (!own) return void notify(SILENT_ONE);
+  if (/^(absolute|fixed)$/.test(own.position)) {
+    const [look, named] = await Promise.all([inspectOf(frame, el), tokensOf(frame, el, SIDES4)]);
+    if (state.sel?.el !== el) return;
+    if (!look) return void notify(SILENT_ONE);
+    const plan = freePlan({ look, inline: ownSides(el), tokens: sideTokens(named) });
+    if (plan.why) return void notify(plan.why);
+    tellUnits(screen, el, plan.units);
+    moveRun = { key: p.key, el, t: p.t, done: state.done, plan, d: [0, 0], group: Date.now() + Math.random() };
+    return nudge(moveRun, p, screen, el, name);
+  }
+  const ps = await stylesOf(frame, el.parentElement, PARENT_PROPS);
+  if (state.sel?.el !== el) return;
+  if (!ps) return void notify(SILENT_ONE);
+  const layout = layoutOf(ps, own), dir = arrowDir(layout, p.key);
+  if (!dir) return sayOnce(el, "cross", MOVE_WORDS.cross(name, layout.keys));
+  // The next sibling in the drag's flow list, so a script, a wrapper that is no layer or a hidden or absolute sibling beside it
+  // never makes it “already first” (F6, F7). ← and ↑ go towards the start as seen, and their words go with them.
+  const flow = await flowOf(frame, el);
+  if (state.sel?.el !== el) return;
+  const other = flow[flow.findIndex((g) => g.el === el) + dir]?.el, start = towardsStart(p.key);
+  if (!other || other.parentElement !== el.parentElement) return sayOnce(el, start ? "first" : "last", (start ? MOVE_WORDS.first : MOVE_WORDS.last)(name));
+  const at = state.done;
+  edit(screen, el.parentElement, `Move ${name}`, () => (dir < 0 ? other.before(el) : other.after(el)), el);
+  codeOfStep(at, el);
+}
+/** One nudge of a run: 1 px, ⇧ 10 px, from where the run started, every press of the run in one undo step. */
+function nudge(run, p, screen, el, name) {
+  const [axis, sign] = { ArrowUp: [1, -1], ArrowDown: [1, 1], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[p.key];
+  run.d[axis] += sign * (p.shift ? 10 : 1);
+  const decls = freeMove(run.plan, run.d[0], run.d[1]), group = editGroup;
+  editGroup = run.group;
+  try { edit(screen, el, `Move ${name}`, () => restyle(el, decls)); } finally { editGroup = group; }
+  Object.assign(run, { t: p.t, done: state.done });
 }
 
 /** The DS's own markup for a component: its README example, else the first one in its preview. */
@@ -5253,11 +6652,12 @@ function redo() { if (manyLayers()) together(redoNow, false); else redoNow(); }
 function undoNow() {
   commitEdit(); // what was typed is a step: the one undone
   if (!state.done || pageBusy) return;
+  if (state.history[state.done - 1].gap) return gapReached();
   if (state.history[state.done - 1].pageStep) return void ((state.history.moved ||= new Set()).add(state.history[state.done - 1]), pageStep(state.history[--state.done], false));
   const moved = (state.history.moved ||= new Set()); // for the chat's note of what was undone (tellEdits)
   let step = state.history[--state.done]; moved.add(step);
-  refresh(step.screen, putBack(step.screen, step.id, step.before), false, quietOf(step)); startEffect(step, false);
-  while (step.group && state.done && state.history[state.done - 1].group === step.group) { step = state.history[--state.done]; moved.add(step); refresh(step.screen, putBack(step.screen, step.id, step.before), false, quietOf(step)); startEffect(step, false); }
+  refresh(step.screen, putBack(step.screen, step.id, step.before), false, quietOf(step)); startEffect(step, false); wroteFrom(step, false);
+  while (step.group && state.done && state.history[state.done - 1].group === step.group) { step = state.history[--state.done]; moved.add(step); refresh(step.screen, putBack(step.screen, step.id, step.before), false, quietOf(step)); startEffect(step, false); wroteFrom(step, false); }
 }
 
 function redoNow() {
@@ -5266,8 +6666,18 @@ function redoNow() {
   const moved = (state.history.moved ||= new Set());
   if (state.history[state.done].pageStep) return void (moved.add(state.history[state.done]), pageStep(state.history[state.done++], true));
   let step = state.history[state.done++]; moved.add(step);
-  refresh(step.screen, putBack(step.screen, step.id, step.after), false, BY_MODEL.test(step.label || "") ? "model" : false); startEffect(step, true);
-  while (step.group && state.done < state.history.length && state.history[state.done].group === step.group) { step = state.history[state.done++]; moved.add(step); refresh(step.screen, putBack(step.screen, step.id, step.after), false, quietOf(step)); startEffect(step, true); }
+  refresh(step.screen, putBack(step.screen, step.id, step.after), false, BY_MODEL.test(step.label || "") ? "model" : false); startEffect(step, true); wroteFrom(step, true);
+  while (step.group && state.done < state.history.length && state.history[state.done].group === step.group) { step = state.history[state.done++]; moved.add(step); refresh(step.screen, putBack(step.screen, step.id, step.after), false, quietOf(step)); startEffect(step, true); wroteFrom(step, true); }
+}
+/** A "Followed" step undone or redone: its instances show its component as they were written from then, or to (fromBody). */
+function wroteFrom(step, forward) { if (step.from) step.from.master.writtenFrom = forward ? step.from.after : step.from.before; }
+/** ⌘Z at a gap marker undoes nothing: it says once whose steps were cleared, and the marker goes, so the next ⌘Z goes on to the
+ *  earlier steps (canvas-undo-gap-ux.md). The selection stays (C7). */
+function gapReached() {
+  const [gap] = state.history.splice(--state.done, 1), files = [...gap.files];
+  notify(files.length === 1 ? `Undo steps on “${nameOf(files[0]).label}” were cleared when it was rewritten. Its older versions are in Inspect › History.`
+    : `Undo steps on ${files.length} screens were cleared when they were rewritten. Their older versions are in Inspect › History.`, state.done ? ["⌘Z", "Undo earlier steps"] : null);
+  renderEdits();
 }
 /** How an undone or redone step is drawn: a followed one quietly; a model's (a prompt's, a Fix's, a Fix all's) as the model's, so
  *  it leaves the designer's selection where it is, as the run did (C6, C7); a hand step's as before, its layer selected. */
@@ -5282,14 +6692,264 @@ const autosaving = () => store.get("baker.autosave", true) !== false && !looking
 let saveTimer = 0, saveFailed = false;
 function queueSave(delay = 1200) {
   clearTimeout(saveTimer);
-  if (autosaving() && state.view === "editor" && unsaved().length) saveTimer = setTimeout(() => (typing ? queueSave(delay) : save({ auto: true })), delay); // not while a text is edited: after
+  if (autosaving() && state.view === "editor" && unsaved().length) saveTimer = setTimeout(() => (typing || liveMove ? queueSave(delay) : save({ auto: true })), delay); // not while a text is edited: after
 }
 function renderEdits(note = "", chat = true) {
-  const n = unsaved().length;
-  if (chat) renderChat(); // an "Undo" offered on a message holds only while its step is the latest (a save changes no step: chat false)
+  const list = unsaved(), n = list.length, refused = refusedIn(state.screens), sig = refused.map((s) => `${s.file}|${s.refused.why.join()}`).join(";");
+  if (chat || sig !== refusedSig) renderChat(); // an "Undo" offered on a message holds only while its step is the latest (a save changes no step: chat false); a refusal's line in an answer comes and goes with it (#39 §4)
+  refusedSig = sig;
   renderTabs(); // a tab carries a dot while its flow has unsaved edits
-  $("edits").textContent = !n ? note : !autosaving() ? `${n} unsaved ${n === 1 ? "screen" : "screens"}` : saveFailed ? "Not saved yet: trying again" : "Saving…";
-  if (n) queueSave(saveFailed ? 10000 : 1200);
+  // A refused screen holds the line while it is refused, autosave on or off (#39 §2); its reason and the way out in the tooltip (F6).
+  const edits = $("edits");
+  edits.textContent = refused.length ? (refused.length === 1 ? `“${nameOf(refused[0].file).label}” isn’t saved` : `${refused.length} screens aren’t saved`)
+    : !n ? note : !autosaving() ? `${n} unsaved ${n === 1 ? "screen" : "screens"}` : saveFailed ? "Not saved yet: trying again" : "Saving…";
+  if (refused.length) edits.title = [reasonLine(refused[0].refused.why), WAY_OUT].filter(Boolean).join(" "); else edits.removeAttribute("title");
+  // A chat that waited for a screen the gate refused is written once that screen is back as it was saved (an undo, a restore).
+  if (state.flow && chatHeld.has(state.flow) && !answerUnsaved(state.flow)) { chatHeld.delete(state.flow); queueChatSave(state.flow, 0); }
+  // Autosave tries again after a change, never on a timer for a refusal: the same markup would be refused again (§2).
+  if (list.some((s) => !(s.refused && s.refused.html === serialize(s)))) queueSave(saveFailed ? 10000 : 1200);
+}
+// ── The save gate (#39; owner, 2026-12-15; canvas-39-save-gate-ux.md) ──
+// A refused screen keeps `refused: { why, html, told }` in page memory only (D3), as Shell's held screen keeps `held`. It stays
+// unsaved, so its dots and Share's note stay as they are. The refusal ends when a save of it passes, when it is back as saved
+// (undone, restored) or when it is closed: refusedIn drops it then. Its key changing is not a new refusal (`told` is kept).
+let refusedSig = "";
+/** A screen held at open (it holds code, so it has no document and is kept out of state.screens): { text, why } from state.held,
+ *  file → held, or null. Every held read goes through here. */
+const heldOf = (file) => (file && state.held?.get(file)) || null;
+
+// ── Held screens: the open side (#39; owner, 2026-12-15, "take all three recommendations"; shell-39-spec.md, held-gaps) ──
+// A screen whose file fails the round check when it is read is held (openFlowNow: keep, then check). It is kept out of
+// state.screens, so no save, check, model or export path meets it as a screen; the canvas draws its place, a card says why,
+// and "Take the code out" makes it a normal screen, unsaved, as one undo step whose undo writes the file's own bytes back.
+/** A held screen as the page keeps it: its text from disk and the round check's why (agreed with Shell); besides them its
+ *  <title>, read with DOMParser (inert: nothing runs, nothing is fetched, nothing joins the page; C8, held-gaps §6), and the
+ *  stand-in screen its place is drawn for, with no document. takeCodeOut's answer is kept on it once asked (out). */
+function heldEntry(file, text, why) {
+  return { text, why, title: titleOfDoc(new DOMParser().parseFromString(text, "text/html")), screen: { file, held: true } };
+}
+/** A link's screen (focus, Play, the arrows): a screen of the file, else a held one's stand-in, by screenByLink's rule (its own
+ *  name first, then a state of it). A held screen is gone to as any screen (held-gaps §4). */
+function linkScreen(to) {
+  const held = [...(state.held || new Map()).keys()], of = (f) => state.held.get(f).screen;
+  const exact = state.screens.find((s) => s.file === `${to}.html`) || (held.includes(`${to}.html`) && of(`${to}.html`));
+  if (exact) return exact;
+  const f = held.find((x) => x.startsWith(`${to}--`));
+  return state.screens.find((s) => s.file.startsWith(`${to}--`)) || (f && of(f)) || null;
+}
+/** The card (§2, §3): title, lead, one line per reason; then, on the canvas and in the panel, "Take the code out" (disabled,
+ *  with why, when takeCodeOut gives up: F7); in focus and Play, or for someone only looking, a last line and no button. */
+/** A still card over a place (the held card, #39 §2; the stuck card, frame-block Addendum 1, A1): its head (the info icon and
+ *  the title, which is also its name), its lines, an optional last line and an optional button. mark: the attribute that says
+ *  which card it is ({ "data-held": file } or { "data-stuck": file }). */
+function stillCard(where, item, { title, mark, lines, last = "", button = null }) {
+  const stop = (e) => e.stopPropagation(); // a press on the card is not a press on the canvas: the selection stays (§5)
+  // A middle press, or a press with Space held, pans the canvas through a card on it, as anywhere on the canvas (H1; ux review,
+  // 2026-12-15).
+  const press = (e) => { if (where === "canvas" && (e.button === 1 || canvas.spaceHeld)) return; stop(e); };
+  // A right-click never opens the browser's menu (F4, L3). On the canvas it opens the place's own menu, as on its box (F10).
+  const menu = (e) => { e.preventDefault(); stop(e); if (where === "canvas" && item) frameMenu(item, e.clientX, e.clientY); };
+  // On the canvas the card is for the pointer: its button is out of the tab order, which C4's Tab owns there (C5); the keyboard's
+  // way to it is the Design panel's copy (frame-block A12, rule 4). In focus, a shared link and the panel it is a normal button.
+  if (button && where === "canvas") button.tabIndex = -1;
+  return h("div", { class: "held-card", role: "group", "aria-label": title, ...mark, onpointerdown: press, onclick: stop, ondblclick: stop, oncontextmenu: menu },
+    h("div", { class: "held-head" }, icon("info", { size: 16 }), h("h3", {}, title)),
+    h("div", { class: "held-body" }, ...lines.map((line) => h("p", {}, line)), last ? h("p", { class: "held-last" }, last) : null),
+    button);
+}
+function heldCard(file, where, item = null) {
+  const x = heldOf(file), name = nameOf(file).label, out = (x.out ??= takeCodeOut(x.text)), cant = out.html === null;
+  const last = where === "focus" ? HELD_FOCUS : where === "shared" ? HELD_SHARED : cant ? HELD_CANT : "";
+  const take = where === "focus" || where === "shared" ? null : h("button", { type: "button", class: "held-take", title: cant ? HELD_CANT : HELD_TIP, "aria-label": `Take the code out of “${name}”`, ...(cant && { "aria-disabled": "true" }), onclick: (e) => takeOut(file, e.currentTarget) }, HELD_BUTTON);
+  return stillCard(where, item, { title: HELD_TITLE, mark: { "data-held": file }, lines: [HELD_LEAD, ...heldReasons(x.why)], last, button: take });
+}
+// A screen that keeps trying to leave (frame-block Addendum 1; owner, 2026-12-16, "3"): past the one redraw in 10 s, its frame is
+// stuck (frames.js) and covered by this card instead of the browser's page (L3). "Show again" draws it once more under the same
+// 10 s, busy until the new document has loaded (F5); it writes nothing, so it is offered everywhere, focus and a shared link too.
+const STUCK_TITLE = "This screen keeps trying to leave";
+const STUCK_LEAD = "It tries to open another page each time it’s shown. A screen can’t leave Claudesign, so Claudesign stopped showing it.";
+const STUCK_SAFE = "Nothing in the file was changed.";
+const STUCK_BUTTON = "Show again", STUCK_TIP = "Shows the screen once more. If it tries to leave again, this card comes back.";
+// The panels on a stuck screen's layers (frame-block A11), each line followed by its Show again (A12, rule 2).
+const stuckLine = (frame) => [h("p", { class: "empty" }, reloading(frame) ? RELOAD_LAYER : STUCK_LAYER), againButton([frame], `Show “${nameOf(frame.screen.file).label}” again`, reloading(frame) ? RELOAD_TIP : STUCK_TIP)];
+const STUCK_LAYER = "This screen keeps trying to leave, so Claudesign can’t read this layer’s values.";
+const STUCK_ONE_OF = "1 of the selected layers is on a screen that keeps trying to leave. Its values aren’t shown or changed here.";
+const STUCK_ALL = "The selected layers are on a screen that keeps trying to leave, so Claudesign can’t read their values.";
+const stuckKOf = (k) => `${k} of the selected layers are on a screen that keeps trying to leave. Their values aren’t shown or changed here.`;
+// A screen that keeps reloading itself (frameblock-formleft-design.md, R4, 2026-12-17): stuck by the same 10 s (frames.js,
+// frame.stuck "reload"), with its own words. One sentence shorter than leaving's: Baker forbids no reload, only the loop. Show
+// again and its name are the same for both kinds (F11).
+const RELOAD_TITLE = "This screen keeps reloading";
+const RELOAD_LEAD = "It reloads itself over and over, so Claudesign stopped showing it.";
+const RELOAD_TIP = "Shows the screen once more. If it reloads again, this card comes back.";
+const RELOAD_LAYER = "This screen keeps reloading, so Claudesign can’t read this layer’s values.";
+const RELOAD_ONE_OF = "1 of the selected layers is on a screen that keeps reloading. Its values aren’t shown or changed here.";
+const RELOAD_ALL = "The selected layers are on a screen that keeps reloading, so Claudesign can’t read their values.";
+const reloadKOf = (k) => `${k} of the selected layers are on a screen that keeps reloading. Their values aren’t shown or changed here.`;
+// Layers on a leaving screen and on a reloading one in one selection (R4).
+const MIXED_ALL = "The selected layers are on screens Claudesign stopped showing, so Claudesign can’t read their values.";
+const mixedKOf = (k) => `${k} of the selected layers are on screens Claudesign stopped showing. Their values aren’t shown or changed here.`;
+const reloading = (frame) => frame.stuck === "reload";
+// Show again, wherever it is pressed (the canvas card, focus, the panel's card or line): every button that shows one of these
+// frames is busy together, and a frame is shown again once at a time, each under its own 10 s (A12, rule 3). Pressed from the
+// panel, the keyboard is kept: on the panel's tabs while the screen shows, back on the button if the card returns
+// (followShowFocus).
+const showing = new Set();
+let showFocus = null; // { frames, until, placed }: the panel's Show again had the keyboard when it was pressed
+function showAgain(frames, button) {
+  frames = frames.filter((f) => f.stuck && !showing.has(f));
+  if (!frames.length) return;
+  if (button && document.activeElement === button && $("right")?.contains(button)) showFocus = { frames, until: Date.now() + 12000, placed: null };
+  const all = [...document.querySelectorAll("button.held-take")].filter((b) => b.showsAgain?.some((f) => frames.includes(f)));
+  for (const f of frames) showing.add(f);
+  return whileBusy(busyTogether(all), () => Promise.all(frames.map((f) => renderFrame(f)))).finally(() => { for (const f of frames) showing.delete(f); });
+}
+/** A Show again button for these frames: name, its screen-reader name; title, its tooltip. */
+function againButton(frames, name, title = null) {
+  return Object.assign(h("button", { type: "button", class: "held-take", title, "aria-label": name, onclick: (e) => showAgain(frames, e.currentTarget) }, STUCK_BUTTON), { showsAgain: frames });
+}
+/** After the panel is drawn: the keyboard that pressed its Show again is put on the panel's tab while the screen shows (not lost
+ *  to the page), and back on the button when the card returns; given up once it is elsewhere, or after 12 s. */
+function followShowFocus() {
+  const f = showFocus, right = $("right");
+  if (!f || !right) return;
+  if (Date.now() > f.until) return void (showFocus = null);
+  const now = document.activeElement, lost = !now || now === document.body;
+  if (!lost && now !== f.placed && !now.showsAgain?.some((x) => f.frames.includes(x))) return void (showFocus = null); // the keyboard went on
+  const again = [...right.querySelectorAll("button.held-take")].find((b) => b.showsAgain?.some((x) => f.frames.includes(x)));
+  if (again) { if (now !== again && (lost || now === f.placed)) { again.focus({ preventScroll: true }); showFocus = null; } return; }
+  if (lost) { f.placed = right.querySelector('[role="tab"][aria-selected="true"]'); f.placed?.focus({ preventScroll: true }); }
+}
+function stuckCard(frame, where, item = null) {
+  const file = frame.screen.file;
+  const again = reloading(frame);
+  return stillCard(where, item, { title: again ? RELOAD_TITLE : STUCK_TITLE, mark: { "data-stuck": file }, lines: [again ? RELOAD_LEAD : STUCK_LEAD, STUCK_SAFE], button: againButton([frame], `Show “${nameOf(file).label}” again`, again ? RELOAD_TIP : STUCK_TIP) });
+}
+/** The cards over the stage, one per held place and one per stuck place (frame-block A6), in screen space (not scaled with zoom),
+ *  centred on the place's box and shown only while it fits with 8 px to spare (canvas.heldCardFits); otherwise the canvas draws
+ *  "Holds code" or "Keeps leaving". Placed on every view change, and when a frame is stuck or shown again. */
+function placeHeldCards() {
+  const layer = $("held-cards") || $("stage").appendChild(h("div", { id: "held-cards" }));
+  for (const it of canvas.items) it.el?.classList.toggle("stuck", !!it.frame.stuck); // its frame hidden, not removed: put back, it would run again
+  const want = state.view === "editor" ? canvas.items.filter((it) => it.held || it.frame.stuck) : [], left = new Map([...layer.children].map((c) => [c.dataset.key, c]));
+  let redraw = false;
+  for (const it of want) {
+    const file = it.frame.screen.file, stuck = !it.held, key = `${stuck ? "stuck|" : ""}${file}|${it.frame.theme}`;
+    const sig = JSON.stringify(stuck ? [looking(), it.name, "stuck", it.frame.stuck] : [looking(), it.name, heldOf(file)?.why, heldOf(file)?.out?.html === null]); // drawn again when what it says changes
+    let card = left.get(key);
+    left.delete(key);
+    if (!card || card.dataset.sig !== sig) {
+      const next = Object.assign(stuck ? stuckCard(it.frame, looking() ? "shared" : "canvas", it) : heldCard(file, looking() ? "shared" : "canvas", it), { tabIndex: -1 });
+      Object.assign(next.dataset, { key, sig });
+      if (card) card.replaceWith(next); else layer.append(next);
+      card = next;
+    }
+    const size = [card.offsetWidth, card.offsetHeight], was = it.cardSize && canvas.heldCardFits(it);
+    it.cardSize = size;
+    const fits = canvas.heldCardFits(it), z = canvas.view.z;
+    if (fits !== was) redraw = true;
+    card.hidden = !fits; // hidden, it is still measured: [hidden] here is visibility, not display (styles.css)
+    card.style.left = `${Math.round(canvas.view.x + (it.x + it.w / 2) * z - size[0] / 2)}px`;
+    card.style.top = `${Math.round(canvas.view.y + (it.y + it.h / 2) * z - size[1] / 2)}px`;
+  }
+  for (const c of left.values()) c.remove();
+  if (redraw) canvas.draw();
+}
+/** "Take the code out" (§5): the held place becomes a normal screen, unsaved, as one page step that writes on its undo
+ *  (heldSet). takeCodeOut's markup is a fixed point of the round check, so its save passes the gate. A press while it is
+ *  disabled does nothing (its tooltip says why, F7); a second press meanwhile is busy.js's. */
+function takeOut(file, button) {
+  const x = heldOf(file), out = x && (x.out ??= takeCodeOut(x.text));
+  if (!x || looking() || pageBusy || out.html === null) return;
+  return whileBusy(button, async () => {
+    const name = nameOf(file).label, screen = parseScreen(file, out.html);
+    screen.layers = null; stampLayers(screen); screen.layers = null;
+    Object.assign(screen, { stamped: true, loadedFrom: x.text, source: "baker", bitmaps: {}, edited: true });
+    const step = { pageStep: true, heldStep: true, file, held: x, screen, label: `Take the code out of “${name}”` };
+    pageBusy = true;
+    try {
+      if (!(await heldSet(step, true))) return;
+      state.history.length = state.done; state.history.push(step); state.done++;
+    } finally { pageBusy = false; }
+    renderEdits(); notify(tookOut(name, out));
+  });
+}
+/** The take-out's step, done (forward: taken out, unsaved; the disk holds the held text until the next save writes the clean
+ *  one) or undone: the held text is written back, byte for byte, by its own write and not the gate (V12's exception), unless
+ *  nothing was written since (then the disk already holds it); the card comes back and nothing is unsaved. If the write
+ *  fails, nothing changes in the page either, and the toast says why. The selection stays on the place or its frame (C7). */
+async function heldSet(step, forward) {
+  const { file, held: x, screen } = step;
+  if (forward) {
+    state.held.delete(file);
+    Object.assign(screen, { saved: x.text, touched: true });
+    if (!state.screens.includes(screen)) state.screens.push(screen);
+  } else {
+    clearTimeout(saveTimer);
+    while (saving) await saving.catch(() => {}); // an autosave of the clean text in flight lands first, then is undone
+    if (screen.saved !== x.text) {
+      const why = await putHeldBack(file, x.text);
+      if (why) { notify(notPutBack(nameOf(file).label, why)); queueSave(); return false; }
+    }
+    state.screens = state.screens.filter((s) => s !== screen);
+    delete screen.refused;
+    state.held.set(file, x);
+  }
+  build({ still: true }); renderLeft(); queueSave();
+  return true;
+}
+/** The file's own bytes from the open, written back by the undo of a take-out ("Undoing ‘Take the code out’ puts the file back
+ *  exactly as it was opened", V12). POST /api/screen/put-back {flow, file, html} (Model, 60b1d67): written only when the bytes
+ *  are the disk's now or one of the screen's kept versions, exactly; else 409 not-kept, its reason in the body (read, never
+ *  written here: its words are under ux review). Held bytes never go through /api/save, even for a while (D11; coordinator,
+ *  2026-12-15): until that route reaches canvas the server answers 404 or 405 for it, and that is a refused put-back, with
+ *  its own reason. "" when written, else why (F6). putHeldBack: putBack is the undo of an element's. */
+/** Why a put-back is refused where the route is not on the server yet. */
+const NOT_YET = "It can’t be written back yet.";
+async function putHeldBack(file, text) {
+  try {
+    session ||= (await getJson("/api/session")).token;
+    const res = await fetch("/api/screen/put-back", { method: "POST", headers: { "content-type": "application/json", "x-baker-token": session }, body: JSON.stringify({ flow: state.flow, file, html: text }) });
+    if (res.status === 404 || res.status === 405) return NOT_YET;
+    return res.ok ? "" : await refusal(res);
+  } catch { return NO_ANSWER; }
+}
+/** A screen a model is never given (D12, #39): Shell's held screen, or one whose markup holds code now (refused at a save, or
+ *  about to be). Read by the round check, memoized by text; `words` alone is not code. */
+const modelKept = (screen) => !!screen && (!!heldOf(screen.file) || (!!screen.doc && !!holdsCode(serialize(screen))));
+/** Where a screen is left out of a request, after "not changed: " (F6). */
+const MODEL_KEPT = "it holds code that could run when it’s opened again";
+/** The reason Review, Fix and Send give for such a screen (F7): the gate's why and its way out (§1). */
+const modelKeptWhy = (screen) => (heldOf(screen?.file) ? "Take the code out first." : `${WHY_ONE} ${WAY_OUT}`);
+const stillUnsaved = (s) => !!s?.doc && s.touched && serialize(s) !== s.saved;
+/** The screens of a list refused at their last save and still unsaved; a refusal that has ended is dropped on the way. */
+function refusedIn(screens) {
+  const out = [];
+  for (const s of screens || []) if (s.refused) { if (stillUnsaved(s)) out.push(s); else delete s.refused; }
+  return out;
+}
+const screenLabel = (s) => nameOf(s.file).label;
+/** The short form, for a caller that writes its own lead (saveOpenFiles, saveBeforeGone, a page change, an export: §1). */
+const refusedShort = (s) => `“${screenLabel(s)}” can’t be saved: it holds code that could run when it’s opened again.`;
+/** The latest model answer in the chat that is about a screen: its step, a Fix all's screen, or a build's. */
+function answerAbout(screen) {
+  if (!screen || !state.flow) return null;
+  for (const m of [...chat()].reverse()) {
+    if (m.role !== "model" || m.pending) continue;
+    if (m.step?.screen === screen || (isRepair(m) && m.repair.screens.some((x) => x.screen === screen)) || (isBuild(m) && m.built.includes(screen.file))) return m;
+  }
+  return null;
+}
+/** Whether the latest answer of all shows this screen's refusal: the designer is looking at the chat, so autosave says nothing (§4). */
+const shownInChat = (screen) => { const last = state.flow ? [...chat()].reverse().find((m) => m.role === "model" && !m.pending && m.kind !== "research") : null; /* a web search answers no screen */ return !!last && answerAbout(screen) === last; };
+/** The line an answer's row (or a prompt answer with no rows) shows while its screen is refused (§4), or "". */
+const refusedRow = (screen) => (screen?.refused && stillUnsaved(screen) ? ["Not saved: it holds code that could run when it’s opened again.", reasonLine(screen.refused.why), KEEP_ONE].filter(Boolean).join(" ") : "");
+/** Say a refusal (§1, §2): ⌘S every time; autosave once per screen per refusal, and not for a screen the latest answer shows. */
+function tellRefused(refused, auto) {
+  if (auto && !refused.some(({ screen }) => !screen.refused?.told && !shownInChat(screen))) return;
+  for (const { screen } of refused) if (screen.refused) screen.refused.told = true;
+  const n = refused.length, first = screenLabel(refused[0].screen);
+  notify(n === 1 ? `“${first}” ${auto ? "isn’t" : "wasn’t"} saved. ${WHY_ONE} ${KEEP_ONE}` : `“${first}” and ${n - 1} other ${n - 1 === 1 ? "screen" : "screens"} aren’t saved. ${WHY_MANY} ${KEEP_MANY}`, ["⌘Z", "Undo"]);
 }
 addEventListener("visibilitychange", () => { if (document.hidden && autosaving() && state.view === "editor" && unsaved().length) save({ auto: true }); });
 
@@ -5299,6 +6959,8 @@ let saving = null; // the save in flight: one at a time, so a slow one is never 
 async function save({ auto = false } = {}) {
   if (!auto) commitEdit(); // saved by hand (⌘S): what is being typed is saved too; along the way, the editing goes on
   clearTimeout(saveTimer);
+  // A free drag's preview is never saved: the save waits for its release or Esc (CF1-c, D3).
+  await moveSettled();
   if (saving) { await saving; if (!unsaved().length) return; }
   writeOutComponents(); // a component saved now reaches its instances in the same save
   // What is saved is fixed now, before anything is waited for: the file and the screens as they are at this moment,
@@ -5307,9 +6969,10 @@ async function save({ auto = false } = {}) {
   if (!flow || !work.length) return;
   saving = (async () => {
     try {
-      await writeScreens(flow, work, auto);
-      saveFailed = false;
-      renderEdits("Saved", false); savedInPlace(); // never the panels: a field being typed in is left as it is (2026-12-13)
+      const refused = await writeScreens(flow, work, auto);
+      saveFailed = false; // a refusal is not a failure: no back-off, no "trying again" (#39 §2)
+      if (refused.length) tellRefused(refused, auto);
+      renderEdits("Saved", false); savedInPlace(); // never the panels: a field being typed in is left as it is (2026-12-13). A refused screen holds the line instead of "Saved"
     } catch (e) {
       // A save made by hand says at once that it failed. One made along the way says so once and tries again. The file is
       // named, then the server's reason as its own sentence (C1b, 2026-12-12); with no answer at all, that Baker isn't answering.
@@ -5317,24 +6980,52 @@ async function save({ auto = false } = {}) {
         const title = flowTitle(flow), why = e.res ? await refusal(e.res) : NO_ANSWER;
         notify(`${!title ? "Your changes weren’t saved." : auto ? `“${title}” isn’t saved yet.` : `“${title}” wasn’t saved.`} ${why}`);
       }
-      saveFailed = auto;
+      saveFailed = auto && e.res?.headers.get("x-baker-reason") !== "held"; // the server held it (422): the same markup would be held again, so no "trying again" (#39 §2)
       renderEdits("", false);
     }
   })();
   try { await saving; } finally { saving = null; }
+  // Written meanwhile and kept off while edits were unsaved (staleIfAway): read now, the view and the selection kept (C6).
+  if (staleOnDisk.has(flow) && inEditorOf(flow) && !unsaved().length) await openFlow(flow, true, true);
 }
 /** Write a file's changed screens, one request each: the same for the file in front and for one in a tab behind it.
- *  Throws at the first that is not written; a refusal carries the server's answer (res). */
+ *  Each passes the save gate first (#39): a screen whose markup would hold code after a save and an open gets no request, keeps
+ *  the disk's last good file and is `refused` (V12); the others are still written, screen by screen (owner, 2026-12-15). Words
+ *  the gate alone calls code are joined in the live document and written (never while that screen's text is edited: then the
+ *  next save does it). Resolves the refused, [{ screen, why }]. Throws at the first the server does not write; that refusal
+ *  carries the server's answer (res), and the screens refused before it (refused). */
 async function writeScreens(flow, work, auto) {
   session ||= (await getJson("/api/session")).token;
-  for (const { screen, html } of work) {
-    const res = await fetch("/api/save", { method: "POST", headers: { "content-type": "application/json", "x-baker-token": session }, body: JSON.stringify({ flow, file: screen.file, html, auto }) });
-    if (!res.ok) throw Object.assign(new Error(`${screen.file}: ${res.status}`), { res });
-    screen.saved = html; screen.source = "baker";
-    screen.revisions = null; // there is a new one: list them again when asked
-  }
-  if (chatHeld.delete(flow)) queueChatSave(flow, 0); // the chat that waited for these screens
+  const refused = [];
+  try {
+    for (const { screen, html: was } of work) {
+      if (heldOf(screen.file) || !screen.doc) continue; // a held screen is never written (shell-39-spec.md §5)
+      const gate = gateScreen(screen.doc, was, () => serialize(screen), { join: typing?.screen !== screen });
+      if (gate.later) continue;
+      if (gate.why) { screen.refused = { why: gate.why, html: was, told: !!screen.refused?.told }; refused.push({ screen, why: gate.why }); continue; }
+      const html = gate.html;
+      const res = await fetch("/api/save", { method: "POST", headers: { "content-type": "application/json", "x-baker-token": session }, body: JSON.stringify({ flow, file: screen.file, html, auto }) });
+      if (!res.ok) throw Object.assign(new Error(`${screen.file}: ${res.status}`), { res });
+      screen.saved = html; screen.source = "baker"; delete screen.refused;
+      screen.revisions = null; // there is a new one: list them again when asked
+      diskNewer.get(flow)?.delete(screen.file); // the designer's version is on disk now: nothing more is said (C7, “A”)
+    }
+  } catch (e) { throw Object.assign(e, { refused }); }
+  if (chatHeld.delete(flow)) queueChatSave(flow, 0); // the chat that waited for these screens (held again while one is refused: answerUnsaved)
+  return refused;
 }
+/** The words for screens kept as the designer had them when a model rewrote them on disk (C7, “A”; ux ruling of 2026-12-16,
+ *  canvas-keep-mine-ux.md §4 and §5). One place, so a rewording drops in. */
+const KEPT_MINE = {
+  one: (name) => `“${name}” was rebuilt while you had unsaved changes. Saving keeps your version; the build is in Inspect › History.`,
+  many: (n) => `${n} screens were rebuilt while you had unsaved changes. Saving keeps your versions; each build is in its screen’s Inspect › History.`,
+  pulled: (names) => (names.length === 1 && names[0] ? `“${names[0]}” kept your unsaved changes. Saving keeps your version; the canvas’s version is in its history.`
+    : `${names.length} screens kept your unsaved changes. Saving keeps your versions; the canvas’s versions are in their history.`),
+  brought: (n) => `${n} ${n === 1 ? "screen was" : "screens were"} brought back from the canvas. Claudesign’s earlier versions are in each screen’s history.`,
+  row: "edited on the canvas · it has unsaved changes here: saving keeps yours, and the canvas’s version goes to its history",
+  building: (name) => `${name ? `“${name}”` : "This screen"} is still being built. Open Inspect › History once the build is done.`,
+  gone: (name) => `${name ? `“${name}”` : "This screen"} is no longer in this file, so its history can’t be shown.`,
+};
 /** What a save says when the server never answered (the fetch was rejected: Baker stopped or is restarting). */
 const NO_ANSWER = "Claudesign isn’t answering. Wait a moment, then try again.";
 /** A model is at work on this open file: a request, a build or a fix that may still change its screens. */
@@ -5348,6 +7039,7 @@ export async function saveOpenFiles() {
   const working = files.find(modelAt);
   if (working) return { title: flowTitle(working), why: "A model is working on it. Wait or stop it, then try again." };
   await finishEdit(); // a text being edited is written first, with the keys still on their way to it
+  while (writing.size) await Promise.allSettled([...writing]); // design.bake writes in flight (written), one started meanwhile too
   clearTimeout(saveTimer);
   while (saving) await saving.catch(() => {}); // one save at a time: one in flight ends first
   for (const ref of [state.flow, ...files.filter((r) => r !== state.flow)]) {
@@ -5357,7 +7049,7 @@ export async function saveOpenFiles() {
     const work = screens.filter((x) => x.touched && serialize(x) !== x.saved).map((screen) => ({ screen, html: serialize(screen) }));
     if (!work.length) continue;
     let why = "";
-    saving = writeScreens(ref, work, true).catch(async (e) => { why = e.res ? await refusal(e.res) : NO_ANSWER; });
+    saving = writeScreens(ref, work, true).then((refused) => { if (refused.length) why = refusedShort(refused[0].screen); }, async (e) => { why = e.res ? await refusal(e.res) : NO_ANSWER; }); // a refused screen: the short form (#39 §1)
     try { await saving; } finally { saving = null; }
     if (front) { if (!why) saveFailed = false; renderEdits(why ? "" : "Saved", false); savedInPlace(); } else renderTabs();
     if (why) return { title: flowTitle(ref), why }; // the bare reason: Shell's folder row writes the lead
@@ -5388,12 +7080,19 @@ function anchorOf(screen, el, name) {
 /** The layer a comment was placed on, in the screen as it is now: where it was, or wherever the same layer went. */
 function layerFor(screen, a) {
   // By its own name, if it has one: exact, wherever it went. Otherwise (an older comment, a layer whose name was lost) by where and what it is.
-  if (a.id && /^[a-z0-9]{3,12}$/.test(a.id)) { const named = screen.doc.querySelector(`[${LAYER}="${a.id}"]`); if (named) return named; }
+  if (a.id && /^[a-z0-9]{3,12}$/.test(a.id)) {
+    const named = screen.doc.querySelector(`[${LAYER}="${a.id}"]`); if (named) return named;
+    // A layer made part of a component's instance (Create component, §3.1): its id is now its key in the instance, if only one has it.
+    const keyed = screen.doc.querySelectorAll(`[${OF}="${a.id}"]`); if (keyed.length === 1) return keyed[0];
+  }
   let at = screen.doc.body;
   for (const i of a.path) at = at?.children[i];
   if (at?.localName !== a.tag) at = null;
   if (at && sigOf(at) === a.sig) return at;
-  const twins = [...screen.doc.body.getElementsByTagName(a.tag)].filter((el) => sigOf(el) === a.sig);
+  // A twin with an id of its own other than the comment's is another layer, never the one the comment was on: that one, moved,
+  // would have been found by its id above. So a pin on a part that is gone (dropped by Replace with component…) stays at its
+  // point, its layer gone, and never jumps to a same-tag, same-words layer elsewhere (ux ruling 4, 2026-12-18).
+  const twins = [...screen.doc.body.getElementsByTagName(a.tag)].filter((el) => sigOf(el) === a.sig && !(a.id && el.hasAttribute(LAYER) && el.getAttribute(LAYER) !== a.id));
   if (twins.length === 1) return twins[0]; // it moved
   // Still in its place but changed: the same classes with other words, or the same words restyled. Anything else there is another layer.
   const [cls, words] = [a.sig.slice(0, a.sig.indexOf("|")), a.sig.slice(a.sig.indexOf("|") + 1)], now = at ? sigOf(at) : "";
@@ -5401,6 +7100,26 @@ function layerFor(screen, a) {
   return twins[0] || null;
 }
 const spotOf = (c) => { const w = c.layer && comments.where.get(c.id); return w && w.x != null ? w : c; };
+// A comment from the Claude canvas that is on no layer Baker can find in its screen (the canvas's anchor is kept raw, with
+// why) or on the screen as a whole, and has no point: it has no pin, and says why where it is listed and in its card (C8, ux
+// spec 2026-12-15; F6, D4). Known from the comment itself, so the line is there at the first render (L1).
+const NO_PIN = { "no-layer": "Left on a layer Claudesign can’t find in this screen, so it has no pin.", unreadable: "Left on a layer Claudesign can’t find in this screen, so it has no pin.", "no-anchor": "Left on the screen as a whole, so it has no pin." };
+const noPinWhy = (c) => (!c.layer && c.x == null && Object.hasOwn(NO_PIN, c.claude?.anchor?.why || "") && NO_PIN[c.claude.anchor.why]) || "";
+/** A comment known to have no pin now: one with no point, on no layer or on one found gone. One whose layer is not placed yet
+ *  (its frame not drawn) is not known: its card waits for its pin, as before. */
+const pinless = (c) => spotOf(c).x == null && (!c.layer || !!comments.where.get(c.id)?.gone);
+/** The rows' state that changes without a new render: a layer found gone (placePins), the page a comment is on, named in
+ *  its row's tooltip while another page is shown (spec, case B), and the open thread's mark, so a row opened keeps its
+ *  element and the keyboard on it. */
+function markRows() {
+  for (const row of $("comment-list").querySelectorAll("[data-comment]")) {
+    const c = comments.list.find((x) => x.id === row.dataset.comment), on = row.querySelector(".on");
+    row.classList.toggle("lit", row.dataset.comment === comments.lit);
+    row.classList.toggle("adrift", !!comments.where.get(row.dataset.comment)?.gone || !!(c && noPinWhy(c)));
+    const page = c && state.pages?.length > 1 && state.pages.find((p) => filesOf(p).has(c.screen));
+    if (on) on.title = on.textContent + (page && page.id !== state.page && page.name ? ` · ${page.name}` : "");
+  }
+}
 let followSeq = 0, followTimer = 0;
 const followLayers = () => { clearTimeout(followTimer); followTimer = setTimeout(placePins, 120); };
 async function placePins() {
@@ -5410,7 +7129,7 @@ async function placePins() {
   for (const c of comments.list) if (c.layer && !c.resolved) files.set(c.screen, [...(files.get(c.screen) || []), c]);
   for (const [file, list] of files) {
     const items = canvas.items.filter((i) => i.frame.screen.file === file), item = items.find((i) => !i.bitmap) || items[0];
-    if (!item) continue;
+    if (!item || item.held) continue; // a held place has no layers: its comments stay at their stored spot (#39 §6)
     const els = list.map((c) => layerFor(item.frame.screen, c.layer)), drawn = els.filter(Boolean), rects = drawn.length ? await rectsOf(item.frame, drawn) : [];
     if (mine !== followSeq || state.flow !== flow) return;
     list.forEach((c, i) => {
@@ -5422,7 +7141,7 @@ async function placePins() {
   }
   const was = spotKey();
   comments.where = next;
-  for (const row of $("comment-list").querySelectorAll("[data-comment]")) row.classList.toggle("adrift", !!next.get(row.dataset.comment)?.gone);
+  markRows();
   syncPins(false);
   if (spotKey() !== was) followThread(); // the open thread's pin is known now, or moved
 }
@@ -5464,8 +7183,8 @@ function placeDraft(item, x, y) {
   comments.lit = null;
   renderComments();
   // The layer under the spot, so the comment follows it. Found a moment later; a comment posted before that is pinned to the point.
-  hitTest(item.frame, x, y).then(async (chain) => {
-    const screen = item.frame.screen, layers = layersOf(screen), el = chain.find((e) => e !== screen.doc.body && findLayer(layers, e));
+  if (!item.held && !item.frame.stuck) hitTest(item.frame, x, y).then(async (chain) => { // a held place has no layers: the comment is pinned to the point
+    const screen = item.frame.screen, layers = layersOf(screen), el = chain.find((e) => e !== screen.doc.body && !isDrawn(e) && findLayer(layers, e)); // on a drawn part: its holder, at the place pressed (C15 §7)
     const r = el && await rectOf(item.frame, el), anchor = r && r.width && r.height && anchorOf(screen, el, findLayer(layers, el).name);
     if (!anchor || comments.draft !== draft) return;
     draft.layer = { ...anchor, lx: clamp((x - r.x) / r.width), ly: clamp((y - r.y) / r.height) };
@@ -5505,31 +7224,122 @@ function openThread(c) {
   const item = canvas.items.find((i) => i.frame.screen.file === c.screen);
   if (item) canvas.focus(item);
 }
+/** What the comment list and the open thread's card show, each as one string, so a read that changes nothing draws nothing.
+ *  Every read (the file opening, Comment chosen, the 15 s poll) drew the whole list and the card again, and the designer lost a
+ *  press on Resolve or a row, the keyboard, a busy Resolve and the hover (a fault found, 2026-12-16; F7, F6, F2, F5, L1).
+ *  rows: one string per comment, in order, from what its row shows; card: the open thread's, or "". The time words ("5 minutes
+ *  ago") and the open thread's mark are not in them: they change in place (freshTimes, markRows). What the canvas knows comes
+ *  in `seen`: where(c) (whereSaid), pinWhy(c) (noPinWhy), gone(c) (its layer found gone), viewer (looking()). */
+function commentSigs(list, lit, seen) {
+  const repliesOf = (c) => (Array.isArray(c.replies) ? c.replies : []);
+  const rows = list.map((c, i) => JSON.stringify([c.id, i, c.name, !!c.claude, c.at, c.text, !!c.resolved, !!c.layer, c.x == null, seen.pinWhy(c), seen.where(c), repliesOf(c).length, !!seen.viewer]));
+  const at = list.findIndex((c) => c.id === lit), c = list[at];
+  const card = c ? JSON.stringify([c.id, at, c.name, !!c.claude, c.at, c.text, !!c.resolved, seen.where(c), !!seen.gone(c), seen.pinWhy(c), !!seen.viewer, repliesOf(c).map((r) => [r.name, r.at, r.text])]) : "";
+  return { rows, card };
+}
+// A press held on the list or on the open thread's card (the pointer down, or Space down on a button, until it is let go):
+// a row or card swapped before the press ends fires no click, so what changed waits and is drawn once, after the click, when
+// the press ends (F7, F6). A press only, as Share's entries since c903dc6: never the pointer resting on it (a hover hold kept
+// controls off there: F6, F7). A Resolve that is busy keeps its row, or its card, until its request ends (F5).
+let commentsPress = null, commentsLate = false;
+const drawnSig = new WeakMap(); // a row or card → the string it was drawn from (commentSigs)
+for (const box of [$("comment-list"), $("pin-thread")]) {
+  box.addEventListener("pointerdown", (e) => { if (e.button === 0) commentsPress = box; }, true);
+  // Space presses a button on its key's release (Enter on its press, and a row opens on Space's press: neither needs a hold).
+  box.addEventListener("keydown", (e) => { if (e.key === " " && !e.repeat && e.target.closest?.("button")) commentsPress = box; }, true);
+}
+const commentsLetUp = () => {
+  if (!commentsPress) return;
+  commentsPress = null;
+  if (commentsLate) requestAnimationFrame(() => { if (commentsLate && !commentsPress) renderComments(); }); // after the press's click
+};
+for (const type of ["pointerup", "pointercancel"]) addEventListener(type, commentsLetUp, true);
+addEventListener("keyup", (e) => { if (e.key === " ") commentsLetUp(); }, true);
+addEventListener("blur", (e) => { if (e.target === window) commentsLetUp(); }); // the window left mid-press: no up comes
+const busyResolve = (el) => !!el?.querySelector('.resolve[aria-busy="true"]');
+/** The time words of what is drawn, said again in place. */
+const freshTimes = () => { for (const el of document.querySelectorAll("#comment-list .when[data-at], #pin-thread .when[data-at]")) { const t = ago(el.dataset.at); if (el.textContent !== t) el.textContent = t; } };
+/** The control the keyboard is on in a row or the card, to give it back once that is drawn again (F2: keyboard focus only). */
+const keyboardIn = (box) => {
+  const a = document.activeElement;
+  if (!a || !box.contains(a) || !a.matches(":focus-visible")) return null;
+  return { row: a.closest("[data-comment]")?.dataset.comment || "", control: a.classList.contains("resolve") ? ".resolve" : a.classList.contains("close") ? ".close" : "" };
+};
+const giveKeyboardBack = (box, was) => {
+  if (!was || (document.activeElement && document.activeElement !== document.body)) return;
+  const row = was.row ? box.querySelector(`[data-comment="${CSS.escape(was.row)}"]`) : box;
+  const el = row && (was.control ? row.querySelector(was.control) : was.row ? row : null);
+  if (el && !el.disabled) el.focus({ preventScroll: true });
+};
 function renderComments() {
+  commentsLate = false;
+  const seen = { where: whereSaid, pinWhy: noPinWhy, gone: (c) => comments.where.get(c.id)?.gone, viewer: looking() };
+  const sigs = commentSigs(comments.list, comments.lit, seen);
   const say = (name, at, text, claude) => h("div", { class: "t-entry" }, avatar(name), h("div", { class: "t-body" },
-    h("div", { class: "where" }, h("b", {}, name), claude && h("span", { class: "from", title: "Said on the file's Claude canvas" }, "Claude"), h("span", { class: "when", title: fullTime(at) }, ago(at))),
+    h("div", { class: "where" }, h("b", {}, name), claude && h("span", { class: "from", title: "Said on the file's Claude canvas" }, "Claude"), h("span", { class: "when", title: fullTime(at), "data-at": at }, ago(at))),
     h("p", {}, text)));
+  // A row or card kept as it is holds the comment it was drawn with: its controls read the comment as it is now, by its id.
+  const now = (id) => comments.list.find((x) => x.id === id);
   const resolveButton = (c) => !looking() && h("button", { type: "button", class: "quiet resolve", "aria-pressed": String(!!c.resolved), title: c.resolved ? "Reopen" : "Resolve", "aria-label": c.resolved ? "Reopen" : "Resolve",
-    onclick: (e) => { e.stopPropagation(); whileBusy(e.currentTarget, () => resolveComment(c)); } }, icon("check", { size: 14 }));
-  $("comment-list").replaceChildren(...(comments.list.length ? comments.list.map((c, i) => {
+    // An icon: its name while busy (F9).
+    onclick: (e) => { e.stopPropagation(); const cur = now(c.id); if (cur) whileBusy(e.currentTarget, () => resolveComment(cur), cur.resolved ? "Reopening…" : "Resolving…").finally(() => renderComments()); } }, icon("check", { size: 14 }));
+  const rowOf = (c, i) => {
     const replies = Array.isArray(c.replies) ? c.replies : [];
-    return h("div", { class: ["comment", c.resolved && "done", c.id === comments.lit && "lit"].filter(Boolean).join(" "), "data-comment": c.id, tabindex: "0", role: "button", "aria-label": `Comment ${i + 1} by ${c.name}`,
-        onclick: () => openThread(c), onkeydown: (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); openThread(c); } } },
+    const row = h("div", { class: ["comment", c.resolved && "done"].filter(Boolean).join(" "), "data-comment": c.id, tabindex: "0", role: "button", "aria-label": `Comment ${i + 1} by ${c.name}`,
+        onclick: () => { const cur = now(c.id); if (cur) openThread(cur); }, onkeydown: (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); const cur = now(c.id); if (cur) openThread(cur); } } },
       h("div", { class: "c-head" }, avatar(c.name), h("span", { class: "spacer" }), resolveButton(c)),
       h("span", { class: "on", title: `#${i + 1} · ${whereSaid(c)}` }, `#${i + 1} · ${whereSaid(c)}`),
-      h("div", { class: "where" }, h("b", {}, c.name), c.claude && h("span", { class: "from", title: "Said on the file's Claude canvas" }, "Claude"), h("span", { class: "when", title: fullTime(c.at) }, ago(c.at))),
+      h("div", { class: "where" }, h("b", {}, c.name), c.claude && h("span", { class: "from", title: "Said on the file's Claude canvas" }, "Claude"), h("span", { class: "when", title: fullTime(c.at), "data-at": c.at }, ago(c.at))),
       h("p", {}, c.text),
-      c.layer && h("span", { class: "gone" }, c.x == null ? "The layer it was on is no longer there." : "The layer it was on is no longer there: the pin is where it was placed."),
+      c.layer ? h("span", { class: "gone" }, c.x == null ? "The layer it was on is no longer there." : "The layer it was on is no longer there: the pin is where it was placed.") : noPinWhy(c) ? h("span", { class: "gone" }, noPinWhy(c)) : null,
       replies.length > 0 && h("span", { class: "replies" }, `${replies.length} ${replies.length === 1 ? "reply" : "replies"}`));
-  }) : [h("p", { class: "empty" }, "No comments yet."), h("p", { class: "empty" }, "Click a spot on a screen to say something about it. A numbered pin stays there, for you and for everyone who has this file's link.")]));
-  for (const row of $("comment-list").querySelectorAll("[data-comment]")) row.classList.toggle("adrift", !!comments.where.get(row.dataset.comment)?.gone);
-  // The thread of the open comment, in a card at its pin.
+    drawnSig.set(row, sigs.rows[i]);
+    return row;
+  };
+  // The list, row by row by the comment's id: a row whose string is the same is the same element, never moved unless the
+  // order changed, so its press, keyboard, hover and busy state stay, and so does the list's scroll (L5).
+  const list = $("comment-list");
+  if (!comments.list.length) {
+    if (list.querySelector("[data-comment]") || !list.querySelector(".empty")) {
+      if (commentsPress === list) commentsLate = true;
+      else list.replaceChildren(h("p", { class: "empty" }, "No comments yet."), h("p", { class: "empty" }, "Click a spot on a screen to say something about it. A numbered pin stays there, for you and for everyone who has this file's link."));
+    }
+  } else {
+    const old = new Map([...list.querySelectorAll(":scope > [data-comment]")].map((el) => [el.dataset.comment, el]));
+    const keep = comments.list.map((c, i) => {
+      const was = old.get(c.id);
+      if (was && drawnSig.get(was) === sigs.rows[i]) return was;
+      if (was && busyResolve(was)) { commentsLate = true; return was; } // drawn when its request ends (whileBusy, then renderComments)
+      return null;
+    });
+    const same = keep.every(Boolean) && list.children.length === keep.length && keep.every((el, i) => list.children[i] === el);
+    if (!same && commentsPress === list) commentsLate = true;
+    else if (!same) {
+      const kb = keyboardIn(list), rows = keep.map((el, i) => el || rowOf(comments.list[i], i)), stays = new Set(rows);
+      for (const el of [...list.children]) if (!stays.has(el)) el.remove();
+      let at = list.firstElementChild;
+      for (const el of rows) { if (el === at) at = el.nextElementSibling; else list.insertBefore(el, at); }
+      giveKeyboardBack(list, kb);
+    }
+  }
+  markRows();
+  // The thread of the open comment, in a card at its pin: drawn again only when what it shows changed.
   const at = comments.list.findIndex((c) => c.id === comments.lit), c = comments.list[at];
-  $("pin-thread").replaceChildren(...(c ? [h("div", { class: "pin-card", role: "dialog", "aria-label": `Comment ${at + 1}` },
-    h("header", {}, h("span", { class: "t-where", title: `#${at + 1} · ${whereSaid(c)}` }, `#${at + 1} · ${whereSaid(c)}`), h("span", { class: "spacer" }), resolveButton(c),
-      h("button", { type: "button", class: "quiet close", title: "Close (Esc)", "aria-label": "Close", onclick: () => { comments.lit = null; renderComments(); } }, icon("close", { size: 14 }))),
-    h("div", { class: "t-list" }, say(c.name, c.at, c.text, c.claude), comments.where.get(c.id)?.gone && h("p", { class: "gone-note" }, "The layer it was on is no longer there."),
-      ...(Array.isArray(c.replies) ? c.replies : []).map((r) => h("div", { class: "reply" }, say(r.name, r.at, r.text, false)))))] : []));
+  const thread = $("pin-thread"), card = thread.firstElementChild;
+  const sameThread = !!card && !!c && card.dataset.thread === c.id, changed = (card ? drawnSig.get(card) : "") !== sigs.card;
+  if (changed && (commentsPress === thread || (sameThread && busyResolve(card)))) commentsLate = true;
+  else if (changed) {
+    const kb = sameThread ? keyboardIn(thread) : null;
+    const next = c ? h("div", { class: "pin-card", role: "dialog", "aria-label": `Comment ${at + 1}`, "data-thread": c.id },
+      h("header", {}, h("span", { class: "t-where", title: `#${at + 1} · ${whereSaid(c)}` }, `#${at + 1} · ${whereSaid(c)}`), h("span", { class: "spacer" }), resolveButton(c),
+        h("button", { type: "button", class: "quiet close", title: "Close (Esc)", "aria-label": "Close", onclick: () => { comments.lit = null; renderComments(); } }, icon("close", { size: 14 }))),
+      h("div", { class: "t-list" }, say(c.name, c.at, c.text, c.claude), comments.where.get(c.id)?.gone ? h("p", { class: "gone-note" }, "The layer it was on is no longer there.") : noPinWhy(c) ? h("p", { class: "gone-note" }, noPinWhy(c)) : null,
+        ...(Array.isArray(c.replies) ? c.replies : []).map((r) => h("div", { class: "reply" }, say(r.name, r.at, r.text, false))))) : null;
+    if (next) drawnSig.set(next, sigs.card);
+    thread.replaceChildren(...(next ? [next] : []));
+    giveKeyboardBack(thread, kb);
+  }
+  freshTimes();
   const d = comments.draft;
   $("comment-where").textContent = $("comment-where").title = d ? (d.layer ? `On ${nameOf(d.file).label} · ${d.layer.name || "Layer"}: it stays with that layer` : `On ${nameOf(d.file).label}, where the + pin is`) : "";
   $("comment-text").disabled = !d;
@@ -5563,10 +7373,14 @@ function placePops() {
   };
   const d = comments.draft, lit = comments.list.find((c) => c.id === comments.lit);
   put($("pin-composer"), d && pointOf(d.file, d.x, d.y), 40);
-  put($("pin-thread"), !d && lit && !lit.resolved && pointOf(lit.screen, spotOf(lit).x, spotOf(lit).y), 18, true);
+  // A thread with no pin still opens, so its replies can be read (D4): beside its frame, at the frame's top-right corner, with
+  // no pin drawn (C8, ux spec 2026-12-15).
+  put($("pin-thread"), !d && lit && !lit.resolved && (pinless(lit) ? pointOf(lit.screen, 1, 0) : pointOf(lit.screen, spotOf(lit).x, spotOf(lit).y)), 18, true);
 }
 $("comment-post").append(icon("send", { size: 14 }));
-addEventListener("keydown", (e) => { if (e.key === "Escape" && comments.lit && !$("pin-thread").hidden && !e.target.closest?.("input, textarea, select, dialog")) { comments.lit = null; renderComments(); } });
+// As in Figma, the first Esc on an open card closes only the card: Comment mode and the selection stay, and the next Esc is
+// the editor's, which returns on a handled key (owner, 2026-12-15, "now"; C5).
+addEventListener("keydown", (e) => { if (e.key === "Escape" && comments.lit && !$("pin-thread").hidden && !e.target.closest?.("input, textarea, select, dialog")) { e.preventDefault(); comments.lit = null; renderComments(); } });
 const postComment = () => comments.draft && $("comment-text").value.trim() && whileBusy($("comment-post"), postCommentNow, "Posting…").then(() => { $("comment-post").disabled = !comments.draft || !$("comment-text").value.trim(); }); // busy while it is posted, then as the box says
 async function postCommentNow() {
   const d = comments.draft, text = $("comment-text").value.trim(), name = ""; // the server signs it
@@ -5642,8 +7456,7 @@ async function shareDialog(ref = state.flow, at = null) {
   const now = ref === state.flow ? whereNow() : {}, sel = at || (now.frame || now.page ? now : null);
   let linkSel = !!at;
   const placeOf = () => (linkSel && sel ? sel : {});
-  let claude = null; // whose Claude account would sync, as Claude Code on this computer says
-  let shown = null; // what the dialog shows now, to paint again when Claude Code has said whose account it is
+  let shown = null; // what the dialog shows now, to paint again when the destinations or the model state move
   const here = location.hostname === "127.0.0.1" || location.hostname === "localhost";
   const alive = () => d.open && d.querySelector("#share-said") === said; // this Share, still open
   const when = (at) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -5659,6 +7472,7 @@ async function shareDialog(ref = state.flow, at = null) {
   const lines = new Map(); // id → its status line, kept as one element so a screen reader hears each change once
   const watching = new Set(); // ids whose sync was started here: its end is said
   let own = () => ({}); // the destination's own parts, set by paint (they read the file's share record)
+  let whyOf = () => null; // a destination's own reason it can't be used now ({ key, line, say, act }), or null; set by paint
   let back = null; // the id of a button to give the focus back to once it is enabled again
   // Whether each one can be used here is asked once Share is open; if Baker does not answer, Sync waits, says why, and Share asks again (F7).
   let unchecked = false;
@@ -5691,10 +7505,11 @@ async function shareDialog(ref = state.flow, at = null) {
     for (const id of spun) { const dest = dests?.find((y) => y.id === id); if (!dest || !busyOf(dest)) spun.delete(id); }
   };
   d.addEventListener("close", () => { for (const x of held.values()) x.done(); held.clear(); }, { once: true });
-  /** A button of an entry that can be busy: the one pressed is held busy (above); the entry's others are disabled meanwhile, with why (F7). */
+  /** A button of an entry that can be busy: the one pressed is held busy (above), never disabled, so it keeps the focus (F2;
+   *  busy.js); the entry's others are disabled meanwhile, with why (F7). */
   const busyButton = (dest, what, props, text) => {
     const b = busyOf(dest), on = b?.what === what;
-    const el = h("button", { ...props, type: "button", disabled: !!props.disabled || !!b, title: b && !on ? WAIT[b.what] : props.title }, text);
+    const el = h("button", { ...props, type: "button", disabled: !!props.disabled || (!!b && !on), title: b && !on ? WAIT[b.what] : props.title }, text);
     if (on) queueMicrotask(() => hold(dest.id, el, b.since)); // once it is in the dialog, where its width can be read
     return el;
   };
@@ -5702,15 +7517,37 @@ async function shareDialog(ref = state.flow, at = null) {
     busy.set(dest.id, { what, since: Date.now() }); back = `${keyOf(dest)}-${what}`;
     repaintEntry(dest.id);
   };
-  const lineOf = (dest, text, since) => {
+  // `act`: an inline button after the words (a reason's way on, C3 §3); kept as it is while its action is the same, so its
+  // focus and busy state stay. A line that has said a reason is held at one line of 18 px until Share closes, with a reason and
+  // empty alike, so nothing under it moves (L1; ux review of C3): its words in their own span, cut with "…", the whole in its
+  // title (`full`, else the words) (V2), the button never cut.
+  const lineOf = (dest, text, since, act = null, full = null) => {
     let el = lines.get(dest.id);
     if (!el) lines.set(dest.id, (el = h("p", { class: "hint share-dest-said", id: `${keyOf(dest)}-said`, role: "status" })));
-    const shows = el.querySelector(".share-since");
-    if ((el.firstChild?.nodeType === 3 ? el.firstChild.nodeValue : "") !== text || !!shows !== (since != null))
-      el.replaceChildren(...(text ? [text] : []), ...(since != null ? [h("span", { class: "share-since", "aria-hidden": "true", "data-from": String(since) }, ` · ${clock(Date.now() - since)}`)] : []));
+    if (act) el.classList.add("held");
+    const held = el.classList.contains("held"), first = el.firstChild;
+    const now = first?.nodeType === 3 ? first.nodeValue : first?.classList?.contains("share-words") ? first.textContent : "";
+    const shows = el.querySelector(".share-since"), had = el.querySelector(".share-act");
+    if (now !== text || (!!text && held !== (first?.nodeType !== 3)) || !!shows !== (since != null) || (had?.dataset.action || "") !== (act?.dataset.action || ""))
+      el.replaceChildren(...(text ? [held ? h("span", { class: "share-words" }, text) : text] : []), ...(act ? [act] : []), ...(since != null ? [h("span", { class: "share-since", "aria-hidden": "true", "data-from": String(since) }, ` · ${clock(Date.now() - since)}`)] : []));
     else if (shows) shows.dataset.from = String(since);
+    if (held && text) el.title = full || text; else el.removeAttribute("title");
     return el;
   };
+  // An entry's own status line: the progress while a sync runs, with the time since the press, then the result or the reason.
+  // [text, since, act, full], as lineOf takes them; why: the destination's own reason (whyOf).
+  const lineArgs = (dest, why) => {
+    const w = dest.words || {}, id = dest.id, synced = !!dest.status?.synced, b = busyOf(dest), job = dest.job;
+    const since = going(job) || b?.what === "sync" ? busyOf(dest).since : null;
+    const text = job?.state === "waiting" ? (job.firstTime ? w.waitingFirst : w.waiting) || "Waiting for you to finish it in the window that opened."
+      : job?.state === "running" ? (job.first ? w.first : w.syncing) || "Syncing…"
+      : b?.what === "sync" ? (synced ? w.syncing : w.first) || "Syncing…" : why && dest.available !== false ? why.line : told.get(id) || (unchecked && dest.available === null ? UNCHECKED_SAID : "");
+    // Model's line, one line; the whole in its title
+    const reason = why && dest.available !== false && !job && !b && text === why.line;
+    return [text, since, reason ? why.act : null, reason ? why.say : null]; // act: the reason's way on, after its words
+  };
+  const reasons = new Map(); // id → the reason its entry was last drawn with (reasonSig): a model-state change repaints only an entry whose reason moved
+  const reasonSig = (why) => (why ? JSON.stringify([why.key, why.line, why.say, why.act?.dataset.action || "", why.act?.textContent || "", why.act?.title || ""]) : "");
   const destEntry = (dest) => {
     const w = dest.words || {}, key = keyOf(dest), id = dest.id, mine = own(dest), st = dest.status || {}, synced = !!st.synced, b = busyOf(dest), job = dest.job;
     const head = h("div", { class: "share-row" }, h("span", { class: "share-glyph", "aria-hidden": "true" }, icon(w.icon || "link", { size: 16 })),
@@ -5730,14 +7567,11 @@ async function shareDialog(ref = state.flow, at = null) {
         oninput: (e) => typed.set(id, e.target.value), onkeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); syncTo(id); } } }) : null,
       // One word in every state and entry, so the button never changes width (owner, 2026-12-06: "\"Sync\" in both"); its
       // full name, for screen readers, is the destination's own.
-      dest.offers?.sync ? busyButton(dest, "sync", { id: `${key}-sync`, class: "primary", title: unchecked && dest.available === null ? UNCHECKED : w.syncTitle, disabled: unchecked && dest.available === null, "aria-label": w.sync || `Sync to ${dest.label}`, onclick: () => syncTo(id) }, "Sync") : null,
+      // Off for a reason the model state gives (mine.why, C3 §3): shown, aria-disabled, the reason in its tooltip; a press does nothing.
+      dest.offers?.sync ? busyButton(dest, "sync", { id: `${key}-sync`, class: "primary", title: mine.why ? mine.why.say : unchecked && dest.available === null ? UNCHECKED : w.syncTitle, disabled: unchecked && dest.available === null, "aria-disabled": mine.why ? "true" : null, "aria-label": w.sync || `Sync to ${dest.label}`, onclick: () => syncTo(id) }, "Sync") : null,
       ...(mine.actions || []));
-    // Its own status line: the progress while a sync runs, with the time since the press, then the result or the reason.
-    const since = going(job) || b?.what === "sync" ? busyOf(dest).since : null;
-    const text = job?.state === "waiting" ? (job.firstTime ? w.waitingFirst : w.waiting) || "Waiting for you to finish it in the window that opened."
-      : job?.state === "running" ? (job.first ? w.first : w.syncing) || "Syncing…"
-      : b?.what === "sync" ? (synced ? w.syncing : w.first) || "Syncing…" : told.get(id) || (unchecked && dest.available === null ? UNCHECKED_SAID : "");
-    return h("div", { class: "share-dest", id: `share-${key}`, role: "listitem", "aria-labelledby": `${key}-name` }, head, about, ...(mine.notes || []), row, lineOf(dest, text, since),
+    reasons.set(id, reasonSig(mine.why));
+    return h("div", { class: "share-dest", id: `share-${key}`, role: "listitem", "aria-labelledby": `${key}-name` }, head, about, ...(mine.notes || []), row, lineOf(dest, ...lineArgs(dest, mine.why)),
       dest.offers?.forget && synced ? h("button", { type: "button", class: "quiet share-forget", id: `${key}-forget`, disabled: !!b, title: b ? WAIT[b.what] : w.forgetTitle, onclick: () => forgetAt(dest) }, w.forget || "Forget") : null);
   };
   const refocus = (id) => { const el = id && d.querySelector(`#${CSS.escape(id)}`); if (el && !el.disabled && el !== document.activeElement) el.focus({ preventScroll: true }); };
@@ -5749,13 +7583,46 @@ async function shareDialog(ref = state.flow, at = null) {
     const el = d.querySelector(`#${CSS.escape(back)}`);
     if (el && !el.disabled) { back = null; el.focus({ preventScroll: true }); }
   };
+  // An entry is never replaced under a press (the pointer down, or Space down on one of its buttons, until it is let go):
+  // a press whose button is swapped before it ends fires no click, sends nothing and says nothing (F7, F6). Meanwhile its
+  // status line is said in place (F5, F6), and the entry is drawn once, with the state as it is then, when the press ends.
+  // Nothing else holds a repaint: not the pointer resting on the entry (a hold there kept Sync and Get comments off after Claude
+  // Code turned ready, and the Site's Sync from showing after Sign in: F6, F7), nor the keyboard focus, kept by id across a
+  // repaint. (The coordinating session, 2026-12-16, from QA's trace on 02cf205: 7 of 18 presses on Pull and Get comments lost;
+  // the hover hold of e66404d taken back the same day, on QA's full run.)
+  let pressing = null; // the entry a press is held down in
+  const waiting = new Set(); // ids whose repaint waits for the press to end
+  const entryOf = (dest) => dest && d.querySelector(`#share-${CSS.escape(keyOf(dest))}`);
   function repaintEntry(id) {
-    const dest = dests?.find((x) => x.id === id), old = dest && d.querySelector(`#share-${CSS.escape(keyOf(dest))}`);
+    const dest = dests?.find((x) => x.id === id), old = entryOf(dest);
     if (!old) return;
-    const f = old.contains(document.activeElement) ? document.activeElement.id : "";
+    if (old === pressing) {
+      waiting.add(id);
+      lineOf(dest, ...lineArgs(dest, whyOf(dest))); // said in place (the same element: lines)
+      return;
+    }
+    waiting.delete(id);
+    const a = document.activeElement, f = old.contains(a) ? a.id : "", onAct = f && a.classList.contains("share-act");
     old.replaceWith(destEntry(dest));
     letGo(); refocus(f); giveBack();
+    // The reason's button gone with the keyboard on it: the keyboard goes to the entry's Sync (C3 §5).
+    const now = entryOf(dest);
+    if (onAct && now && !now.querySelector(".share-act")) now.querySelector('button[id$="-sync"]')?.focus({ preventScroll: true });
   }
+  const flush = () => requestAnimationFrame(() => {
+    if (!alive()) return;
+    for (const id of [...waiting]) { const el = entryOf(dests?.find((x) => x.id === id)); if (!el) waiting.delete(id); else if (el !== pressing) repaintEntry(id); }
+  });
+  const pressEnds = new AbortController();
+  d.addEventListener("close", () => pressEnds.abort(), { once: true });
+  const on = { signal: pressEnds.signal, capture: true };
+  d.addEventListener("pointerdown", (e) => { if (e.button === 0 && alive()) pressing = e.target.closest?.(".share-dest") || null; }, on);
+  // Space presses a button on its key's release (Enter on the key's press, so it needs no hold).
+  d.addEventListener("keydown", (e) => { if (e.key === " " && alive() && e.target.closest?.("button") && !e.repeat) pressing = e.target.closest(".share-dest") || null; }, on);
+  const letUp = () => { if (!pressing) return; pressing = null; flush(); };
+  for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, letUp, on);
+  window.addEventListener("keyup", (e) => { if (e.key === " ") letUp(); }, on);
+  window.addEventListener("blur", (e) => { if (e.target === window) letUp(); }, on); // the window left mid-press: no up comes
   /** Takes in the list as the server now has it: a sync that ended since says how (its result or reason). True when one ended. */
   const take = (list) => {
     let ended = false;
@@ -5800,14 +7667,23 @@ async function shareDialog(ref = state.flow, at = null) {
       watched = false;
     })();
   }
-  const replyOf = async (res, fail) => {
+  // A destination route refuses in JSON with its reason and one whole sentence in `message` (dev-server.mjs, refused(); the
+  // ChatGPT Site's 503 offline as well as the 409s): that sentence as it is, never the body (W1), and with no "It was not
+  // published:" before it, as the 409s always read. refusal() is asked on every refusal, so the page log keeps its "refused"
+  // entry; the copy is read before it takes the body (Settings' call() does the same, check-s4-call-message.mjs). JSON with no
+  // sentence of its own (no route sends one today) is never shown either (W1, W3): the route's own sentence for a refusal with
+  // none, alone, as the server says it (`said`: sync, forget or connect; REFUSED_SAID, model-words.mjs).
+  const replyOf = async (res, fail, said) => {
     if (!res) return `${fail}: Claudesign did not answer. Check that it is still running.`;
-    if (res.status === 409) { const o = await res.json().catch(() => null); if (o?.message) return o.message; }
-    return `${fail}: ${stopped(await refusal(res))}`;
+    const copy = /json/.test(res.headers.get("content-type") || "") ? res.clone() : null;
+    let parsed = false;
+    const why = await refusal(res), o = copy ? await copy.json().then((v) => ((parsed = true), v), () => null) : null;
+    if (typeof o?.message === "string" && o.message.trim()) return o.message;
+    return parsed ? REFUSED_SAID[said] : `${fail}: ${stopped(why)}`;
   };
   async function syncTo(id) {
     const dest = dests?.find((x) => x.id === id);
-    if (!dest || busyOf(dest)) return;
+    if (!dest || busyOf(dest) || own(dest).why) return; // off for a reason: its line and tooltip say why (C3 §3)
     told.delete(id); press(dest, "sync");
     if (state.flow === ref && autosaving() && unsaved().length) await save({ auto: true }); // what is published is the file as saved
     let res;
@@ -5815,7 +7691,7 @@ async function shareDialog(ref = state.flow, at = null) {
     busy.delete(id);
     if (!alive()) return;
     if (!res || !res.ok) {
-      told.set(id, await replyOf(res, "It was not published"));
+      told.set(id, await replyOf(res, "It was not published", "sync"));
       await apply(await read(true));
       if (dests?.find((x) => x.id === id)?.available === false) told.delete(id); // its row says why, with the way on
       repaintEntry(id); giveBack(); return;
@@ -5828,7 +7704,7 @@ async function shareDialog(ref = state.flow, at = null) {
     let res;
     try { res = await post("/api/destination/forget", { destination: dest.id, flow: ref }); } catch { res = null; }
     if (!alive()) return;
-    if (!res || !res.ok) { told.set(dest.id, await replyOf(res, "It could not be done")); return repaintEntry(dest.id); }
+    if (!res || !res.ok) { told.set(dest.id, await replyOf(res, "It could not be done", "forget")); return repaintEntry(dest.id); }
     told.delete(dest.id); back = `${keyOf(dest)}-sync`;
     const out = await res.json().catch(() => null);
     if (out?.destination) dests = dests.map((x) => (x.id === dest.id ? out.destination : x));
@@ -5841,10 +7717,20 @@ async function shareDialog(ref = state.flow, at = null) {
     try { res = await post("/api/destination/connect", { destination: dest.id }); } catch { res = null; }
     busy.delete(dest.id);
     if (!alive()) return;
-    told.set(dest.id, res && res.ok ? (await res.json().catch(() => ({}))).message || "" : await replyOf(res, "It could not be opened"));
+    told.set(dest.id, res && res.ok ? (await res.json().catch(() => ({}))).message || "" : await replyOf(res, "It could not be opened", "connect"));
     repaintEntry(dest.id); watch();
   }
 
+  // The model state moved while Share is open: only an entry whose own reason changed is drawn again, and never under a press
+  // (repaintEntry). The state moves up to ~10 times a second under load; the
+  // whole dialog drawn each time swapped Pull and Get comments under a press (QA's trace, 2026-12-16). The focus is kept, and
+  // the reason's button leaving with the keyboard on it gives the keyboard to the entry's Sync (C3 §5, in repaintEntry).
+  const unwatchModel = onModelState(() => {
+    if (!shown) return; // not painted yet: its first paint reads the state
+    if (!alive()) return unwatchModel();
+    for (const dest of dests || []) if (reasonSig(whyOf(dest)) !== (reasons.get(dest.id) ?? "")) repaintEntry(dest.id);
+  });
+  d.addEventListener("close", () => unwatchModel(), { once: true });
   const paint = (share) => {
     shown = share;
     if (!share) return d.replaceChildren(h("form", { method: "dialog" }, h("h2", {}, "Share"), h("p", { class: "error" }, "This file could not be read."), h("div", { class: "buttons" }, h("button", { type: "submit", class: "primary" }, "Close"))));
@@ -5870,11 +7756,35 @@ async function shareDialog(ref = state.flow, at = null) {
     });
     // ── The Claude canvas's own: Pull, Get comments and the connect row, as they were; their words go to its status line ──
     const CANVAS = "claude-canvas";
+    // ── Whether Claude Code can sync a canvas now (C3 §3): its `artifacts` entry alone, in Settings' accountOf order. No entry or
+    // checking: as ready (nothing off; the server still refuses with its reason, F6). Offline, then the entry's own reason. ──
+    const canvasWhy = () => {
+      const ms = modelState(), e = ms?.programs?.["claude-code"]?.artifacts;
+      if (!e || (e.status === "unknown" && (!e.reason || e.reason === "checking"))) return null;
+      const key = ms.network?.status === "offline" ? "offline" : e.status !== "ready" ? e.reason : null;
+      return key ? reasonOf(key, { name: "Claude Code", noSwitch: true }, "artifact-act") : null; // only Claude Code can sync a canvas
+    };
+    // Every other destination publishes over the network too (the ChatGPT Site, through Codex): with the network learned
+    // offline, its Sync is off as the canvas's is, in the same words and with the same way on (M2, F7). Its own program's state
+    // stays the server's to say (its entry's available and reason). Model squad, 2026-12-16.
+    const netWhy = (dest) => (modelState()?.network?.status === "offline" ? reasonOf("offline", { name: dest.label }, `${keyOf(dest)}-act`) : null);
+    /** A reason in Model's words, with its way on as a button after them (C3 §3). */
+    const reasonOf = (key, who, id) => {
+      const w = wordsFor(key, who);
+      const act = w.action !== "none" && w.label ? h("button", { type: "button", class: "share-act", id, "data-action": w.action, title: w.todo || null,
+        onclick: (e) => {
+          const b = e.currentTarget;
+          if (b.getAttribute("aria-busy") === "true") return;
+          if (w.action === "check-again") whileBusy(b, async () => { const s = await dashboard.openAction("check-again"); if (s?.refused) notify(s.refused); }); // in place (F5); a refused check says why, in the dialog (F6)
+          else { d.close(); dashboard.openAction(w.action); } // Settings, over the editor as it is (as Connect Claude did)
+        } }, w.label) : null;
+      return { key, line: w.line || sayFor(key, who), say: sayFor(key, who), act };
+    };
     const tell = (text) => { told.set(CANVAS, text); repaintEntry(CANVAS); };
     const stillNone = (again) => `No word from Claude after 10 minutes. If Terminal is still working, this updates when you open Share again; otherwise ${again}.`;
     // Pull: Claude Code reads the canvas; Baker shows what would change, and changes nothing until Apply.
-    const pullButton = (dest) => busyButton(dest, "pull", { id: "artifact-pull", disabled: !share.canSync, title: "Brings what was edited on the Claude canvas back into Claudesign: you see what would change first", onclick: async () => {
-      if (busyOf(dest)) return;
+    const pullButton = (dest, why) => busyButton(dest, "pull", { id: "artifact-pull", disabled: !share.canSync, "aria-disabled": why ? "true" : null, title: why ? why.say : "Brings what was edited on the Claude canvas back into Claudesign: you see what would change first", onclick: async () => {
+      if (busyOf(dest) || own(dest).why) return; // off for a reason (C3 §3)
       told.set(CANVAS, "Reading the canvas…"); press(dest, "pull");
       let res;
       try { res = await post("/api/artifact/pull", { flow: ref }); } catch { res = null; }
@@ -5897,20 +7807,24 @@ async function shareDialog(ref = state.flow, at = null) {
     // Get comments: Claude Code reads the canvas's comment threads; Baker keeps them with the file, on their screens.
     const gotComments = (o) => (o.added || o.updated || o.removed ? [o.added && `${o.added} new`, o.updated && `${o.updated} changed`, o.removed && `${o.removed} gone from the canvas`].filter(Boolean).join(", ") : "nothing new")
       + (o.elsewhere ? `. ${o.elsewhere} ${o.elsewhere === 1 ? "is" : "are"} not on one of this file's screens, so ${o.elsewhere === 1 ? "it stays" : "they stay"} on the canvas only` : "") + ".";
-    const commentsButton = (dest) => busyButton(dest, "comments", { id: "artifact-comments", disabled: !share.canSync, title: "Brings the comments left on the Claude canvas into Claudesign, on their screens, under Comments", onclick: async () => {
-      if (busyOf(dest)) return;
+    const commentsButton = (dest, why) => busyButton(dest, "comments", { id: "artifact-comments", disabled: !share.canSync, "aria-disabled": why ? "true" : null, title: why ? why.say : "Brings the comments left on the Claude canvas into Claudesign, on their screens, under Comments", onclick: async () => {
+      if (busyOf(dest) || own(dest).why) return; // off for a reason (C3 §3)
       told.set(CANVAS, "Reading the canvas's comments…"); press(dest, "comments");
       let res;
       try { res = await post("/api/artifact/comments", { flow: ref }); } catch { res = null; }
       if (!res || !res.ok) { busy.delete(CANVAS); tell(res ? await refusal(res) : "No comments were brought in: Claudesign did not answer."); return; }
       const out = await res.json();
       if (out.started === "terminal") {
-        const before = share.canvasComments?.at || "";
+        // Its end is a new result (a new `at`), or Baker's command failing (a new `failed.at`), said at once rather than after the
+        // 10 minutes (C8; F6). The result before stays as it was when it fails.
+        const before = share.canvasComments?.at || "", failedBefore = share.canvasComments?.failed?.at || "";
         tell(out.first ? "A Terminal window opened with Claude Code. This first time it asks whether to trust Claudesign's folder: say yes." : "Reading the canvas's comments in the background… this dialog updates when it is done.");
         for (let i = 0; i < 300 && alive(); i++) {
           await new Promise((r) => setTimeout(r, 2000));
           const now = await getJson(`/api/share?flow=${encodeURIComponent(ref)}`).catch(() => null);
-          if (now?.canvasComments && now.canvasComments.at !== before && alive()) { busy.delete(CANVAS); told.set(CANVAS, `Comments from the canvas: ${gotComments(now.canvasComments)}`); paint(await loadComments(ref)); return; }
+          const failed = now?.canvasComments?.failed;
+          if (failed?.at && failed.at !== failedBefore && typeof failed.why === "string" && failed.why && alive()) { busy.delete(CANVAS); told.set(CANVAS, failed.why); paint(await loadComments(ref)); return; }
+          if (now?.canvasComments?.at && now.canvasComments.at !== before && alive()) { busy.delete(CANVAS); told.set(CANVAS, `Comments from the canvas: ${gotComments(now.canvasComments)}`); paint(await loadComments(ref)); return; }
         }
         busy.delete(CANVAS);
         if (alive()) tell(stillNone("get comments again"));
@@ -5919,39 +7833,49 @@ async function shareDialog(ref = state.flow, at = null) {
       busy.delete(CANVAS); told.set(CANVAS, `Comments from the canvas: ${gotComments(out)}`);
       if (alive()) paint(await loadComments(ref));
     } }, "Get comments");
-    const STATUS = { canvas: "edited on the canvas", both: "edited on the canvas and in Claudesign: the canvas's version replaces Claudesign's, which stays in the screen's history" };
+    const STATUS = { canvas: "edited on the canvas", both: "edited on the canvas and in Claudesign: the canvas’s version replaces Claudesign’s, which stays in the screen’s history", unsaved: KEPT_MINE.row };
+    // A screen with unsaved changes here keeps them at Apply (C7, “A”): its row says so before (F14), in place of canvas or both.
+    const unsavedHere = (file) => ref === state.flow && stillUnsaved(state.screens.find((s) => s.file === file));
     const pullReview = (pull) => {
       const rows = pull.items.filter((x) => x.status !== "same");
       // Each screen by its name, as everywhere in Baker (names.mjs); a file not open here, by its file name made readable.
       const named = (file) => { const stem = file.replace(/\.html$/, ""); return ref === state.flow ? nameOf(file).label : stem.includes("--") ? `${readable(slugOf(stem))} · ${readable(stateOf(stem))}` : readable(stem); };
       const ticks = rows.map((x) => h("input", { type: "checkbox", checked: true, value: x.file, "aria-label": named(x.file) }));
       const finish = async (files, drop) => {
+        // Which of them have unsaved changes is decided before the save: saved first, they would read as saved and the canvas would
+        // replace them, the opposite of “A” (ux ruling §5). They are kept as the designer has them, autosave on or off.
+        const mine = new Set(drop ? [] : files.filter(unsavedHere));
         if (state.flow === ref && autosaving() && unsaved().length) await save({ auto: true }); // what is applied replaces the file as saved
         const res = await post("/api/artifact/apply", drop ? { flow: ref, files: [], drop: true } : { flow: ref, files });
         if (!res.ok) { tell(`It could not be done: ${await refusal(res)}`); return; }
         const out = await res.json();
-        if (out.applied && state.flow === ref) await openFlow(ref, true); // the screens on the canvas are now the ones on disk
-        told.set(CANVAS, drop ? "Nothing was changed." : out.applied ? `${out.applied} ${out.applied === 1 ? "screen was" : "screens were"} brought back from the canvas. Claudesign's earlier versions are in each screen's history.` : "Nothing was changed.");
+        // The screens on the canvas are now the ones on disk; the view stays (C6). One with unsaved edits is kept as the designer has
+        // it, by the same rule as a build's (C7, “A”): its save writes their version, the canvas's stays a revision in its history.
+        // This line says it, and no toast (ux ruling §1).
+        const read = out.applied && state.flow === ref ? await openFlow(ref, true, true, { pull: true, mine }) : null;
+        const keptNow = (read?.kept || []).filter((f) => files.includes(f)), brought = out.applied - keptNow.length;
+        told.set(CANVAS, drop || !out.applied ? "Nothing was changed." : [brought > 0 && KEPT_MINE.brought(brought), keptNow.length && KEPT_MINE.pulled(keptNow.map((f) => nameOf(f).label))].filter(Boolean).join(" "));
         paint(await loadComments(ref));
       };
       return h("div", { class: "pull-review", id: "pull-review" },
         pull.dsNote ? h("p", { class: "hint pull-note", id: "pull-ds-note" }, pull.dsNote) : null, // pulled with another version of the design system: said above the rows
         pull.ds ? h("p", { class: "hint" }, pull.ds) // the server's whole sentence
           : rows.length ? h("p", { class: "hint" }, `Edited on the canvas since the last sync (${rows.length}):`) : h("p", { class: "hint" }, "Nothing was edited on the canvas since the last sync."),
-        ...rows.map((x, i) => h("label", { class: "pull-row" }, ticks[i], h("span", {}, named(x.file)), h("span", { class: "hint" }, ` · ${STATUS[x.status]}${x.missing?.length ? x.missing.length === 1 ? " · 1 picture is not brought back: Claudesign has no copy of it" : ` · ${x.missing.length} pictures are not brought back: Claudesign has no copy of them` : ""}`))),
+        ...rows.map((x, i) => h("label", { class: "pull-row" }, ticks[i], h("span", {}, named(x.file)), h("span", { class: "hint" }, ` · ${STATUS[unsavedHere(x.file) ? "unsaved" : x.status]}${x.missing?.length ? x.missing.length === 1 ? " · 1 picture is not brought back: Claudesign has no copy of it" : ` · ${x.missing.length} pictures are not brought back: Claudesign has no copy of them` : ""}`))),
         ...pull.notes.map((n) => h("p", { class: "hint pull-note" }, n)),
         h("div", { class: "share-link" },
           h("button", { type: "button", id: "artifact-discard", onclick: () => finish([], true) }, rows.length ? "Discard" : "Close"),
           rows.length && !pull.ds ? h("button", { type: "button", id: "artifact-apply", class: "primary", onclick: () => finish(ticks.filter((c) => c.checked).map((c) => c.value), false) }, "Apply") : null));
     };
-    own = (dest) => dest.id !== CANVAS ? {} : {
-      // Syncing uses the person's own Claude account, through Claude Code on this computer: without one, the way to connect it.
-      setup: claude && !claude.canPublish ? h("div", { class: "share-link", id: "artifact-row" }, h("p", { class: "hint" }, claude.installed ? "Syncing uses your Claude account. Connect it first." : "Syncing uses Claude Code, which is not on this computer yet."),
-        h("button", { type: "button", id: "artifact-connect", class: "primary", onclick: () => { d.close(); dashboard.openAction("setup-claude"); } }, "Connect Claude")) : null,
-      notes: share.artifact && share.canvasComments ? [h("p", { class: "hint", id: "artifact-comments-at" }, `Its comments were last brought in ${when(share.canvasComments.at)}: they are under Comments, marked Claude.`)] : [],
+    whyOf = (dest) => (dest.id === CANVAS ? canvasWhy() : netWhy(dest));
+    own = (dest) => dest.id !== CANVAS ? { why: whyOf(dest) } : (() => { const why = whyOf(dest); return {
+      // Syncing uses Claude Code on this computer: not ready, or offline, its entry says so in Model's words with the way on,
+      // and Sync, Pull and Get comments are off (C3 §3; the setup row that read /api/claude is gone).
+      why,
+      notes: share.artifact && share.canvasComments?.at ? [h("p", { class: "hint", id: "artifact-comments-at" }, `Its comments were last brought in ${when(share.canvasComments.at)}: they are under Comments, marked Claude.`)] : [], // none yet when only a failure is kept (W3)
       row: share.artifact && share.pull ? pullReview(share.pull) : null,
-      actions: [share.artifact && share.twoWay ? pullButton(dest) : null, share.artifact ? commentsButton(dest) : null],
-    };
+      actions: [share.artifact && share.twoWay ? pullButton(dest, why) : null, share.artifact ? commentsButton(dest, why) : null],
+    }; })();
     const dirty = state.flow === ref && unsaved().length, open = share.comments.filter((c) => !c.resolved).length;
     const note = (id, kind, text) => h("p", { class: `share-note ${kind}`, id }, icon(kind === "comments" ? "comments" : "info", { size: 14 }), h("span", {}, text));
     const toggle = h("label", { class: `share-sel${sel ? "" : " off"}`, title: sel ? "The link opens there, selected" : "Select a frame on the canvas to link to it" },
@@ -5979,8 +7903,9 @@ async function shareDialog(ref = state.flow, at = null) {
       : !destsRead ? [h("p", { class: "hint share-dests-label" }, "Where this file can be published could not be read. Close Share and open it again.")] : [];
     const foot = h("footer", { class: "share-foot" }, h("span", { class: "label" }, "Export"),
       h("button", { type: "button", id: "share-download", title: "One file that holds every screen: for sending where this Claudesign can’t be reached (⌘E in the file)", onclick: (e) => download(e.currentTarget) }, icon("download", { size: 14 }), "Download"),
-      h("button", { type: "button", id: "share-pictures", title: "A PNG of every screen as last saved, in one zip file. Opens the file in a new tab, which saves them.", onclick: () => window.open(`/api/export?flow=${encodeURIComponent(ref)}&show=1#pictures`, "_blank", "noopener") }, icon("image", { size: 14 }), "Pictures"),
-      h("button", { type: "button", id: "share-print", title: "Print, or save as a PDF: one screen to a page", onclick: () => window.open(`/api/export?flow=${encodeURIComponent(ref)}&show=1#print`, "_blank", "noopener") }, icon("print", { size: 14 }), "Print"));
+      ...((held) => [ // off while a screen of the file is held: the export page draws every screen in frames that run (#39 §6); they keep their labels (F11), why in their tooltip, and a press does nothing (ux ruling 2026-12-15)
+        h("button", { type: "button", id: "share-pictures", title: held || "A PNG of every screen as last saved, in one zip file. Opens the file in a new tab, which saves them.", ...(held && { "aria-disabled": "true" }), onclick: () => ((ref === state.flow ? heldPictureWhy() : "") ? undefined : window.open(`/api/export?flow=${encodeURIComponent(ref)}&show=1#pictures`, "_blank", "noopener")) }, icon("image", { size: 14 }), "Pictures"),
+        h("button", { type: "button", id: "share-print", title: held || "Print, or save as a PDF: one screen to a page", ...(held && { "aria-disabled": "true" }), onclick: () => ((ref === state.flow ? heldPictureWhy() : "") ? undefined : window.open(`/api/export?flow=${encodeURIComponent(ref)}&show=1#print`, "_blank", "noopener")) }, icon("print", { size: 14 }), "Print")])((ref === state.flow ? heldPictureWhy() : "")));
     const f = d.contains(document.activeElement) ? document.activeElement.id : "";
     d.replaceChildren(h("form", { method: "dialog", class: "share-dialog" },
       h("header", { class: "share-head" }, h("div", {}, h("h2", {}, "Share"), h("p", { class: "share-name", title: flowTitle(ref) }, flowTitle(ref))),
@@ -5995,6 +7920,11 @@ async function shareDialog(ref = state.flow, at = null) {
   if (quick) { take(quick); dests = quick; }
   paint(share);
   if (!d.open) d.showModal();
+  // The page's copy of the model state can be up to 30 s old (model-state.js reads it every 30 s): a state the server learned
+  // and left meanwhile (a call that said Claude Code was signed out, then its own check found it signed in) would keep Sync off
+  // with a reason that is no longer true (F7). An entry off for a reason from that copy asks the server once more as Share
+  // opens; the entry changes in place when the answer moves (unwatchModel). Suite32's files :1304, 2026-12-17.
+  if ((dests || []).some((x) => whyOf(x))) checkNow().catch(() => {});
   watch();
   // The time since a sync was pressed, each second, while Share is open.
   const ticker = setInterval(() => {
@@ -6003,9 +7933,6 @@ async function shareDialog(ref = state.flow, at = null) {
   }, 1000);
   const full = await read(true);
   if (alive()) { if (full) await apply(full); else if (!dests) { destsRead = false; paint(shown); } else { unchecked = true; paint(shown); watch(); } }
-  if (state.me?.signedIn) return;
-  claude = await getJson("/api/claude").catch(() => null);
-  if (alive() && claude && shown?.canSync && !claude.canPublish) paint(shown);
 }
 
 let exporting = false; // ⌘E pressed again while an export runs does nothing (ux review of step 5, A; PRINCIPLES F5)
@@ -6014,6 +7941,11 @@ async function exportFlow() {
   exporting = true;
   try {
     if (autosaving() && unsaved().length) await save({ auto: true }); // the export is the file as saved: bring that up to date first
+    // A held screen first (held-gaps §5): the export is the file as on disk, and a held screen's file holds code. Then a refused one.
+    const held = [...(state.held?.keys() || [])].filter((f) => heldOf(f));
+    if (held.length) { notify(held.length === 1 ? `The flow can’t be exported while “${nameOf(held[0]).label}” holds code. Take the code out of it first.` : `The flow can’t be exported while ${held.length} screens in it hold code. Take the code out of them first.`); return; }
+    const refused = refusedIn(state.screens);
+    if (refused.length) { notify(`“${screenLabel(refused[0])}” isn’t saved, so the flow wasn’t exported. ${WHY_ONE}`, ["⌘Z", "Undo"]); return; } // #39 §2: nothing done (words, ux review 2026-12-15)
     const n = unsaved().length;
     if (n) { notify(`Save first: ${n} ${n === 1 ? "screen has" : "screens have"} edits the export would leave out.`); return; }
     if (!state.screens.length) { notify("This flow has no built screens to export."); return; }
@@ -6029,21 +7961,56 @@ async function exportFlow() {
   } finally { exporting = false; }
 }
 addEventListener("beforeunload", (e) => { if ([...systemEditors.values()].some((x) => x.dirty()) || unsaved().length || [...sessions].some(([ref, s]) => ref !== state.flow && dirtyIn(s))) e.preventDefault(); });
+/** The Mac app started Baker's server again under this page, kept with its unsaved edits (Shell, shell-keep-edits-spec.md §3;
+ *  owner, 2026-12-17, "take all"; settings.js calls it on { do: "server", state: "started" }). The token is per run: the old
+ *  one is let go here and in model-state.js, or every write after the restart is refused as from a page out of date. A model
+ *  request that is still pending died with the old server: its block settles (F15). With autosave on, what is unsaved is
+ *  saved once, the retry autosave promised; else nothing is written until the designer saves. Nothing else changes (C7). */
+function serverRestarted() {
+  session = null;
+  forgetToken();
+  let settled = false;
+  for (const list of chats.values()) for (const m of list) {
+    if (!m.pending) continue;
+    // The restart's words win, whichever path the stopped run then settles on (its Stop words, a build's count): the designer
+    // didn't press Stop (F15, F6; Canvas's ruling, 2026-12-17). Its text and error are held, so a later assignment changes nothing.
+    for (const [key, value] of [["text", "Claudesign stopped while this was running."], ["error", true]]) Object.defineProperty(m, key, { get: () => value, set: () => {}, enumerable: true, configurable: true });
+    m.restarted = true;
+    m.stop?.(); // the run itself is stopped, so its own finally frees its seat (the composer) and a build spends nothing more (F15, F5; Canvas's review)
+    settleSteps(m.steps, "");
+    Object.assign(m, { pending: false, stop: null, worked: Date.now() - (m.since || Date.now()) });
+    settled = true;
+  }
+  if (settled && state.view === "editor") renderChat();
+  // Each chat's save that failed while the server was down was swallowed and never queued again: sent again now, only what
+  // differs from what was saved (F16; Canvas's review). A design system's chat the same, in its editor.
+  for (const ref of chats.keys()) queueChatSave(ref, 0);
+  for (const editor of systemEditors.values()) editor.keepChatAgain?.();
+  if (autosaving() && unsaved().length) save({ auto: true }).catch((e) => logToBaker("save after a restart failed", String(e?.message || e))); // a refusal is said by save itself
+}
+/** The open files with edits not saved, by name, by beforeunload's rule: the file in front first. Read only, for the server-stopped
+ *  dialog's sentence (settings.js; Shell, 2026-12-17). Design systems are read from systemDrafts there. */
+const unsavedFiles = () => [...(state.flow && unsaved().length ? [flowTitle(state.flow)] : []), ...[...sessions].filter(([ref, s]) => ref !== state.flow && dirtyIn(s)).map(([ref]) => flowTitle(ref))];
 
 // ── Shortcuts ───────────────────────────────────────────────────────────────
-// Actions on the document have no buttons: they are keys, listed under "?".
-const SHORTCUTS = [
+// Actions on the document have no buttons: they are keys, listed under "?". Each place lists its own keys: the dashboard's
+// there, the editor's in a file (a design system's page shows the editor's, as before). A key means one thing in one place
+// (C5; Shell's audit, 2026-12-07, P12 of 2026-12-16).
+const SHORTCUTS = { editor: [
   ["⌘Z", "Undo"], ["⇧⌘Z", "Redo"], ["⌘S", "Save now, as a step in the history (changes are saved as you go)"], ["⌘E", "Export the flow as one file"], ["⇧⌘S", "Share: a link to view and comment"], ["⌘L", "Copy link to the selected frame, else to the page"], ["⌘R", "Rename the selected screen or frame"],
   ["⌘K", "Write a prompt"], ["V", "Select"], ["E", "Edit: layers and properties"], ["⇧E", "Prototype: links and the start screen"], ["⌥⌘↵", "Play from the selected screen, else from the start"], ["C", "Comment"], ["⌘\\", "Show or hide the side bars"], ["⇧C", "Show or hide comments"], ["⌥ Hover", "Measure the distance to the selection"],
-  ["⌘[", "Move the layer earlier"], ["⌘]", "Move the layer later"], ["⌘D", "Duplicate the layer"], ["⌫", "Delete the layer"],
+  ["⌘[", "Move the layer earlier"], ["⌘]", "Move the layer later"], ["⌘D", "Duplicate the layer"], ["⌥⌘K", "Make the selected layer a component"], ["⌫", "Delete the layer"],
+  ["↑ ↓ ← →", "Move the layer one place, or 1 px if it’s placed absolutely"], ["⇧ ↑ ↓ ← →", "Move a layer placed absolutely 10 px"], ["Drag", "Move the layer: among its siblings, or freely if it’s placed absolutely"],
   ["Esc", "Step out of the selection"], ["Double-click", "Go one level in; on a selected text, edit it"], ["Enter", "Select the layers inside; on a text, edit it with all its words selected"], ["⇧Enter", "Select the parent"], ["Tab", "Select the next layer at the same level"], ["⇧Tab", "Select the previous layer at the same level"], ["⌘ Hover", "Point at the innermost layer; ⌘-click selects it"], ["Esc", "Stop editing the text"], ...("EyeDropper" in window ? [["I", "Pick a colour from the screen, colour picker open (Chrome)"]] : []), ["⇧1", "Fit everything"], ["⇧2", "Zoom to the selected screen"], ["⌘0", "Zoom to 100%"],
   ["Scroll", "Pan"], ["⌘ Scroll", "Zoom"], ["Space drag", "Pan"], ["?", "Show this list"],
-  ["Right-click", "Dashboard: open, rename, move or delete a file or folder"], ["F2", "Dashboard: rename"], ["⌫", "Dashboard: move to the Trash"],
-];
+], dashboard: [ // dashboard.js's keys on its cards and rows
+  ["Enter", "Open the file, folder or design system"], ["⌘A", "Select all"], ["⇧ Click", "Select a range"], ["⌘ Click", "Add to the selection, or remove from it"], ["Esc", "Clear the selection"],
+  ["F2", "Rename"], ["⌫", "Move to the Trash; in the Trash, delete forever"], ["Right-click", "Open, rename, move or delete a file or folder"], ["?", "Show this list"],
+] };
 function showShortcuts() {
-  const d = $("shortcuts");
+  const d = $("shortcuts"), list = state.view === "dashboard" ? SHORTCUTS.dashboard : SHORTCUTS.editor;
   d.replaceChildren(h("form", { method: "dialog" }, h("h2", {}, "Keyboard shortcuts"),
-    h("table", {}, h("tbody", {}, ...SHORTCUTS.filter(([, what]) => !looking() || /^(Fit|Zoom|Pan|Show this list|Copy link|Show or hide)/.test(what)).map(([keys, what]) => h("tr", {}, h("td", {}, h("kbd", {}, keys)), h("td", {}, what))))),
+    h("table", {}, h("tbody", {}, ...list.filter(([, what]) => !looking() || /^(Fit|Zoom|Pan|Show this list|Copy link|Show or hide)/.test(what)).map(([keys, what]) => h("tr", {}, h("td", {}, h("kbd", {}, keys)), h("td", {}, what))))),
     // Something not working: a report of this Baker to send to whoever helps (its versions, Claude Code's state, the log).
     looking() ? null : h("div", { class: "report" }, h("h3", {}, "Something not working?"),
       h("p", { class: "hint" }, "Save a report and send it to whoever helps you with Claudesign. It says which Claudesign, macOS and Claude Code this is, and what went wrong lately. It holds no design and no prompt, and not whose Claude account it is."),
@@ -6082,7 +8049,7 @@ addEventListener("keydown", (e) => {
   if (mod && e.code === "KeyS") { e.preventDefault(); document.activeElement?.blur?.(); return void save(); }
   // ⌘R renames, never reloads the file (C5); in a field (the name being typed, the prompt) it does nothing.
   if (mod && e.code === "KeyR" && !e.shiftKey && !e.altKey) { e.preventDefault(); if (!field) startRename(); return; }
-  if (mod && e.code === "KeyK") { e.preventDefault(); setMode("chat"); return void $("prompt-text").focus(); }
+  if (mod && e.code === "KeyK" && !e.altKey) { e.preventDefault(); setMode("chat"); return void $("prompt-text").focus(); } // ⌥⌘K is Create component (below), never the prompt
   if (mod && e.code === "Backslash") { e.preventDefault(); return void showChrome(chromeHidden); }
   // ⌥⌘↵ plays (proto-spec.md step 5, I; Figma's Present key): on the canvas in any tool; never while a field (the prompt, empty
   // or not), a menu or a text being edited has the keyboard (C5), and with focus open it does nothing.
@@ -6100,11 +8067,16 @@ addEventListener("keydown", (e) => {
   if (mod && e.code === "BracketLeft") { e.preventDefault(); return void arrange("up"); }
   if (mod && e.code === "BracketRight") { e.preventDefault(); return void arrange("down"); }
   if (mod && e.code === "KeyD") { e.preventDefault(); return void arrange("duplicate"); }
+  // ⌥⌘K (Figma's): Create component, where ⌘D acts (C5). Read by its code: ⌥ makes its key “˚”. Never while a field has the
+  // keyboard, the empty prompt included (the guard above lets the empty prompt through for ⌘Z), nor a text being edited, nor
+  // with a menu open (suite39, 2026-12-18).
+  if (mod && e.altKey && e.code === "KeyK") { e.preventDefault(); if (!field && !typing && !e.target.closest?.(".menu, [contenteditable]:not([contenteditable='false'])") && !document.querySelector(".menu")) createComponent(); return; }
   if (field || mod) return;
   // Enter, ⇧Enter, Tab and ⇧Tab move the selection (C4; ux spec item 10): with the keyboard on the page, the canvas or a
   // layer's row; never in a field, on a button, in a menu or the prompt (C5), where they keep their own meaning. Taken only
   // when they act: Tab with nothing to move to moves the focus, as ever. A text being edited has its own keys (frames.js).
-  if ((e.key === "Enter" || e.key === "Tab") && !e.altKey && state.sel && !typing && (e.target === document.body || e.target === document.documentElement || e.target.closest?.("#stage, .item.layer"))) {
+  // In focus or Play (focus, open for both) Tab and Enter are the page's own, to reach and press the focus card's Show again: the canvas behind is hidden (C5; frame-block A12, rule 5).
+  if ((e.key === "Enter" || e.key === "Tab") && !(focus && (e.key === "Tab" || e.key === "Enter")) && !e.altKey && state.sel && !typing && (e.target === document.body || e.target === document.documentElement || e.target.closest?.("#stage, .item.layer"))) {
     const row = !!e.target.closest?.(".item.layer");
     if (e.key === "Enter" ? (e.shiftKey ? selectParent() : selectInside()) : selectSibling(e.shiftKey ? -1 : 1)) {
       e.preventDefault();
@@ -6115,7 +8087,10 @@ addEventListener("keydown", (e) => {
   // ⌫ and Delete delete only with the keyboard on the canvas (canvasKey, as Space) or a layer's row: on a button, a tab, a link or
   // a menu item they do nothing, never a delete the autosave would write (C5; Shell's audit, 2026-12-13). Still prevented there,
   // so ⌫ never goes Back in WebKit.
-  if (e.key === "Backspace" || e.key === "Delete") { e.preventDefault(); if (!canvasKey(e) && !(canvasShown() && e.target.closest?.(".item.layer"))) return; if (state.sel && !state.sel.el && frameOf(state.sel.item.frame.screen.file)) return void deleteFrame(state.sel.item); return void arrange("delete"); }
+  if (e.key === "Backspace" || e.key === "Delete") { e.preventDefault(); if (!canvasKey(e) && !(canvasShown() && e.target.closest?.(".item.layer"))) return; if (state.sel && !state.sel.el && frameOf(state.sel.item.frame.screen.file)) return void deleteFrame(state.sel.item); if (state.sel && !state.sel.el && state.sel.item.held) return void notify(HELD_DELETE); return void arrange("delete"); } // a held app screen: nothing deleted, it says why; the selection and focus stay (#39 §5, owner 2026-12-15)
+  // ↑ ↓ ← → move the selected layer (CF1-b, CF1-c; canvas-cf1-ux.md §2): only with the keyboard on the canvas (canvasKey, as ⌫),
+  // never on a Layers row (a button: the tree keeps ←→), in a field, a menu, a dialog, focus mode or a text being edited (C5).
+  if (/^Arrow(Up|Down|Left|Right)$/.test(e.key) && !e.altKey) { if (!canvasKey(e) || typing) return; e.preventDefault(); return void arrowKey(e); }
   // The tools of the canvas: none while a menu or focus mode has the keyboard (canvasShown, C5). A tool key from a button
   // just pressed is still the canvas's (Chrome leaves the keyboard on a pressed button; Figma's tool keys work after a press too).
   if (!canvasShown()) return void (e.key === "?" && showShortcuts());
@@ -6130,6 +8105,7 @@ addEventListener("keydown", (e) => {
 // ── Selection ───────────────────────────────────────────────────────────────
 /** The nearest layer element at or above `el` that is still in the screen, or null. */
 function layerEl(screen, el) {
+  if (isDrawn(el)) return findLayer(layersOf(screen), el) ? el : layerEl(screen, screen.byId.get(holderOf(drawnOfEl.get(el).address))); // a drawn part (C15) while it is listed; gone, its holder
   if (!el || !screen.doc.contains(el)) return null;
   const layers = layersOf(screen);
   while (el && !findLayer(layers, el)) el = el.parentElement;
@@ -6234,7 +8210,7 @@ function selectInside() {
     if (editable(sel.item, sel.el) === sel.el) return startEdit(sel.item, sel.el, null);
     return chooseLayers(childrenOf(sel.item.frame.screen, sel.el).map((el) => ({ item: sel.item, el })));
   }
-  if (state.ui === "comments" || sel.item.bitmap) return false; // Comments selects no layer
+  if (state.ui === "comments" || sel.item.bitmap || sel.item.held || sel.item.frame.stuck) return false; // Comments selects no layer; Enter on a held place does nothing: it has no layers (#39 §5); nor on a stuck one, its frame can't answer (frame-block A5)
   const item = sel.item;
   levelOne(item).then((els) => { if (state.sel?.item === item && !state.sel.el) chooseLayers(els.map((el) => ({ item, el }))); });
   return true;
@@ -6281,6 +8257,7 @@ function setMany(list) {
   if (out.every((m) => m.el)) measureMany(out);
   canvas.also = out.map((m) => ({ item: m.item, rect: null, el: m.el }));
   for (const a of canvas.also) if (a.el) rectOf(a.item.frame, a.el).then((rect) => { a.rect = rect; canvas.draw(); }, () => {});
+  relinkFor(); // every selected instance's carried arrows (Q2)
   canvas.draw(); renderLeft(); renderRight(); renderReviewButton(); renderPrompt(); // the list again: every selected row marked, the first in view
 }
 function onMarquee(items, add) {
@@ -6298,20 +8275,24 @@ function select(item, el = null) {
   if (!selectingMany) { state.multi = []; canvas.also = []; } // one thing selected: the others are let go
   // Only ever select a real layer: an edit or an undo may have replaced the element meanwhile.
   if (item) el = layerEl(item.frame.screen, el);
-  if (el && item.frame.screen.closed?.size) for (let p = el.parentElement; p; p = p.parentElement) item.frame.screen.closed.delete(idOf(item.frame.screen, p)); // open what it sits inside
+  if (el && item.frame.screen.closed?.size) for (let p = parentOf(item.frame.screen, el); p; p = parentOf(item.frame.screen, p)) item.frame.screen.closed.delete(idOf(item.frame.screen, p)); // open what it sits inside: its layers above, a drawn part's holder too (C15)
   if (state.sel?.el !== el) picking = null; // an open picker belongs to the layer it was opened on
   const sel = (state.sel = item ? { item, el, rect: null } : null);
+  // A layer on a stuck screen (frame-block A11): its frame can't answer, so it is not asked; the panel says why at once (unread).
+  if (sel?.el && item.frame.stuck) sel.unread = true;
   ++hoverSeq; state.hover = null; canvas.hover = null; // what was pointed at may have moved or gone
   canvas.selection = sel;
   markAddress();
-  renderReviewButton(); placeMarkers();
+  renderReviewButton(); placeMarkers(); relinkFor(); // an instance's carried arrows come and go with its selection (Q2)
   canvas.draw(); renderLeft(); renderRight(); renderPrompt(); syncFindingRows(); // the chat's finding rows: which is current
   // A frame that does not answer in time (busy: a loaded machine, a screen just drawn again) is asked again while the layer is
   // still selected, up to 10 times: else the panel stayed on Measuring… for good after a write (qa under load, 2026-12-08:
   // the alignment grid gone after a press, V8).
   const measureSel = (tries) => Promise.all([rectOf(item.frame, el), stylesOf(item.frame, el, [...CSS_READ, ...(state.ds.tokens || [])]), inspectOf(item.frame, el), fontsOf(item.frame), tokensOf(item.frame, el, TOKEN_PROPS, true)]).then(([rect, computed, look, faces, named]) => {
     if (state.sel !== sel) return;
-    if (!computed && tries < 10 && item.frame.screen.doc.contains(el)) return measureSel(tries + 1);
+    if (!computed && item.frame.stuck) { sel.unread = true; if (!manyLayers()) renderRight(); return; } // stuck while asked: not asked again (A11)
+    if (!computed && tries < 10 && (item.frame.screen.doc.contains(el) || isDrawn(el))) return measureSel(tries + 1);
+    sel.silent = !computed; // asked 10 times with no answer: the panel says why (N5, F6), never Measuring… for good
     sel.rect = rect;
     sel.computed = computed;
     sel.layout = look;
@@ -6319,8 +8300,10 @@ function select(item, el = null) {
     sel.named = named;
     canvas.draw(); if (!manyLayers()) renderRight(); // several layers: the panel waits for all of them (measureMany)
   });
-  if (sel?.el) measureSel(1);
+  if (sel?.el) remeasure.set(sel, () => measureSel(1)); // read again when its frame is shown again (frameStuck)
+  if (sel?.el && !sel.unread) measureSel(1);
 }
+const remeasure = new WeakMap(); // a selection → its measure, for frameStuck
 
 // ── Hover: what a click would select ────────────────────────────────────────
 // Shown before the click, on the canvas (an outline and a name) and in the layer list (its row),
@@ -6341,16 +8324,17 @@ function setHover(hover) {
 /** Point at a layer from the list. */
 async function hoverLayer(item, el, name) {
   hoverFrom = "list";
+  if (item.frame.stuck) { ++hoverSeq; return setHover(null); } // its frame can't answer and is not asked (A11): no outline; its row's own hover shows
   const mine = ++hoverSeq, rect = await rectOf(item.frame, el);
   if (mine === hoverSeq) setHover(rect ? { item, el, rect, name } : null);
 }
-async function onHover(item, x, y, deep, byName = false, inner = false) {
+async function onHover(item, x, y, deep, byName = false, inner = false, shift = false) {
   // The pointer left the canvas (or is over none of its frames): only the canvas's own hover goes.
   if (!item) { if (hoverFrom === "canvas") { ++hoverSeq; setHover(null); } return; }
   hoverFrom = "canvas";
   const mine = ++hoverSeq;
   // A frame shown as a bitmap can't say what is at a point; it is pointed at as a whole.
-  if (byName || (!deep && state.sel?.item !== item) || item.bitmap) return setHover({ item, el: null }); // over its name: the screen as a whole
+  if (byName || (!deep && state.sel?.item !== item) || item.bitmap || item.held || item.frame.stuck) return setHover({ item, el: null }); // over its name: the screen as a whole; a held place has no layers (#39 §5)
   window.__hits = (window.__hits || 0) + 1; // counted, so the checks can see it stays one per animation frame
   const chain = await hitTest(item.frame, x, y);
   if (mine !== hoverSeq) return;
@@ -6359,7 +8343,9 @@ async function onHover(item, x, y, deep, byName = false, inner = false) {
   // Over a screen's blank, nothing (Figma: a frame is selected by its name; ux review of step 4, A). A screen with no layers
   // is still pointed at whole. The selected layer is already outlined.
   if (!el) return setHover(layers.length ? null : { item, el: null });
-  if (el === state.sel?.el) return setHover(null);
+  // The selected layer is already outlined. With several selected and ⇧ held, it is outlined as the others are: a ⇧-press there
+  // takes it out (C1, N6).
+  if (el === state.sel?.el && !(shift && state.multi?.length > 1)) return setHover(null);
   if (state.hover?.el === el) return; // still the same layer: nothing to ask or draw
   const rect = await rectOf(item.frame, el);
   if (mine === hoverSeq) setHover(rect ? { item, el, rect, name: findLayer(layers, el).name } : { item, el: null });
@@ -6393,7 +8379,7 @@ async function pickNow(hold, item, x, y, deep, byName = false, shift = false, in
   try {
     let chain = null, ended = null;
     if (typing) {
-      if (item && !byName && !item.bitmap) chain = await hitTest(item.frame, x, y);
+      if (item && !byName && !item.bitmap && !item.held && !item.frame.stuck) chain = await hitTest(item.frame, x, y);
       ended = (await finishEdit())?.redraw || Promise.resolve();
     }
     // A click on a comment's pin opens that comment, whatever the sidebar shows.
@@ -6412,21 +8398,30 @@ async function pickNow(hold, item, x, y, deep, byName = false, shift = false, in
       // A selection of layers grows by layers; one of screens (or nothing yet) by screens.
       let el = null;
       // The hover target, also with nothing or screens selected (ux review of step 4, C); a screen with no layers is added whole.
-      if (!byName && !item.bitmap) { el = await targetAt(item, chain || await hitTest(item.frame, x, y), inner); if (!el && layersOf(item.frame.screen).length) return; }
+      if (!byName && !item.bitmap && !item.held && !item.frame.stuck) { el = await targetAt(item, chain || await hitTest(item.frame, x, y), inner); if (!el && layersOf(item.frame.screen).length) return; }
       const same = (m) => m.item === item && m.el === el;
+      // ⇧ on the one layer selected acts as a plain press: C2 keeps it, and ⇧ never empties the selection (owner, 2026-12-16,
+      // "yes as the plain click"); ⇧⌘ on it too, when the innermost layer is the one selected (N6). With only one layer selected,
+      // a press takes that layer only from inside it. With several, ⇧ still takes out the one pressed, and ⇧⌘ still takes the innermost.
+      if (el && cur.length === 1 && same(cur[0])) return;
       return setMany(cur.some(same) ? cur.filter((m) => !same(m)) : [...cur.filter((m) => !!m.el === !!el), { item, el }]);
     }
     if (!item) { select(null); if (cameFrom) setMode(cameFrom, "back"); return; } // the selection let go: back to where the press came from
     if (state.ui === "chat") { cameFrom = "chat"; setMode("edit", "pick"); }
-    if (byName) return select(item); // a press on a screen's name selects the screen, also from a layer inside it
+    if (byName || item.held || item.frame.stuck) return select(item); // a press on a screen's name selects the screen, also from a layer inside it; a held place is selected whole (#39 §5)
     if (!deep && state.sel?.item !== item) return select(item);
     chain ||= await hitTest(item.frame, x, y);
     const layers = layersOf(item.frame.screen), el = await targetAt(item, chain, inner);
     if (!el && layers.length && !item.bitmap) { select(null); if (cameFrom) setMode(cameFrom, "back"); return; } // a screen's blank: as the empty canvas (A)
     select(item, el);
     // A press on another text while one is edited edits that one, the caret where it was pressed, whatever its depth.
-    const next = ended && editable(item, chain.find((e) => findLayer(layers, e)) || null);
-    if (next) { await ended; if (state.sel?.item === item && state.sel.el === el) startEdit(item, next, { x, y }, hold); } // still what this press selected
+    // An icon or an image inside a text is a layer of its own, yet a press on it here edits that text (C10; ux ruling 5 of
+    // canvas-media-layers-ux.md, 2026-12-16), the caret beside it on the side nearer the press.
+    const hit = chain.find((e) => findLayer(layers, e)) || null, media = hit && /^(svg|img)$/.test(hit.localName) && hit.parentElement ? hit : null;
+    const next = ended && (editable(item, hit) || (media && editable(item, media.parentElement)));
+    let at = { x, y };
+    if (next && media) { const r = await rectOf(item.frame, media); if (r) at = { x: x < r.x + r.width / 2 ? r.x - 1 : r.x + r.width + 1, y: r.y + r.height / 2 }; }
+    if (next) { await ended; if (state.sel?.item === item && state.sel.el === el) startEdit(item, next, at, hold); } // still what this press selected
   } finally { if (hold) letGo(hold); }
 }
 
@@ -6488,7 +8483,7 @@ onStrayKeys((frame, keys) => {
   // Nothing opening: they were typed for a text no longer edited (its frame kept the keyboard after a change ended the
   // editing). Never Baker's keys: a Backspace meant for the text would delete the layer. As before, nothing is done.
 });
-const canType = (item) => !looking() && state.view === "editor" && state.ui !== "comments" && !focus && !!item && !item.bitmap;
+const canType = (item) => !looking() && state.view === "editor" && state.ui !== "comments" && !focus && !!item && !item.bitmap && !item.held && !item.frame.stuck;
 /** What inside a text stays as it is while it is edited: whatever is not part of its words (an icon, a layer, an instance). */
 function keptIn(t) {
   const out = [], walk = (el) => { for (const c of el.children) { if (c.localName === "br") continue; if (partOfText(c)) walk(c); else out.push(c); } };
@@ -6499,7 +8494,7 @@ function keptIn(t) {
  *  component's (D2): refused, and said so when asked by the designer (say). */
 function editable(item, el, say = false) {
   const screen = item.frame.screen, t = el && screen.doc.contains(el) ? textOf(el) : null;
-  if (!t || t.hasAttribute(INSTANCE) || layerEl(screen, t) !== t) return null;
+  if (!t || (t.hasAttribute(INSTANCE) && formOf(t) !== "layer") || layerEl(screen, t) !== t) return null; // an instance that is one text, in the layer form, edits its words: its own text override
   const wrap = t.closest(`[${INSTANCE}]`);
   if (wrap && !onlyText(t)) { if (say) notify(`This text has formatting inside. Change it on ${wrap.getAttribute(INSTANCE)}.`); return null; }
   return t;
@@ -6616,6 +8611,7 @@ function onDouble(item, x, y, inner = false, shift = false) {
 async function doubleNow(item, x, y, inner, hold) {
   const from = pressedFrom[0], sel = state.sel;
   if (typing || !canType(item) || sel?.item !== item || !sel.el || state.multi?.length > 1) return;
+  if (from?.item === item && from.el === sel.el && isDrawn(sel.el) && textOf(sel.el) === sel.el) return void drawnText(sel.el); // a drawn text is never edited (C10, C15 §3); a drawn part with parts inside goes one level in, as any layer
   if (from?.item === item && from.el === sel.el && textOf(sel.el) === sel.el) return void startEdit(item, sel.el, { x, y }, hold);
   if (inner) return;
   const screen = item.frame.screen, layers = layersOf(screen), [chain, pass] = await Promise.all([hitTest(item.frame, x, y), wrappersOf(item)]);
@@ -6689,7 +8685,7 @@ function openFocus(item) {
       h("span", { class: "spacer" }),
       // The size it is looked at, as quiet text: not a control and not a way out (C9). A long name ends in "…", the size kept (V2).
       device && h("span", { class: "focus-device", id: "focus-device", title: "Set on the Prototype tab, with nothing selected" }, h("span", {}, device.name), h("span", {}, ` · ${sizeText(device)}`)),
-      h("button", { type: "button", class: "quiet focus-act", id: "focus-download", title: "Download a picture of it", "aria-label": "Download a picture of it", onclick: (e) => downloadPicture(focus.item, e.currentTarget) }, icon("download", { size: 16 })),
+      ((why) => h("button", { type: "button", class: "quiet focus-act", id: "focus-download", title: why || "Download a picture of it", "aria-label": "Download a picture of it", ...(why && { "aria-disabled": "true" }), onclick: (e) => (heldPictureWhy(focus.item.frame.screen.file) ? undefined : downloadPicture(focus.item, e.currentTarget)) }, icon("download", { size: 16 })))(heldPictureWhy(item.frame.screen.file)), // off while the file has a held screen: why in its tooltip, a press does nothing, as the frame name's icon (#39 §6, F7; ux ruling 2026-12-15)
       h("div", { class: "segmented focus-size", role: "radiogroup", "aria-label": "Size" }, fit, fill)),
     view);
   document.body.append(el);
@@ -6698,7 +8694,8 @@ function openFocus(item) {
     focus.fill = toFill; fit.setAttribute("aria-checked", String(!toFill)); fill.setAttribute("aria-checked", String(toFill));
     const r = view.getBoundingClientRect(), pad = 32, s = toFill ? (r.width - pad * 2) / W : Math.min((r.width - pad * 2) / W, (r.height - pad * 2) / H);
     box.style.width = W * s + "px"; box.style.height = H * s + "px";
-    focus.frame.iframe.style.transform = `scale(${s})`; focus.s = s;
+    if (focus.frame) focus.frame.iframe.style.transform = `scale(${s})`; // a held screen has no frame: its card
+    focus.s = s;
     view.classList.toggle("filled", toFill);
     unhint(); // the boxes were for the old size
   }
@@ -6735,6 +8732,15 @@ function openFocus(item) {
   function show(screen, onCanvas) {
     if (focus.frame) destroyFrame(focus.frame);
     unhint();
+    if (screen.held) { // held (#39 §6, held-gaps §4): its card, centred, with no button and no links; the trail and the way out as for any screen
+      const f = frameOf(screen.file);
+      if (device) { W = device.width; H = device.height; } else { W = onCanvas?.w || f?.width || DEVICE.width; H = onCanvas?.h || f?.height || DEVICE.height; }
+      box.replaceChildren(heldCard(screen.file, looking() ? "shared" : "focus"));
+      focus.frame = null; focus.screen = screen;
+      focus.item = onCanvas || canvas.items.find((i) => i.frame.screen === screen) || focus.item;
+      title.textContent = shownName(screen); el.setAttribute("aria-label", `Focus: ${title.textContent}${at}`); $("focus-back").title = `${title.textContent}: back to the canvas (Esc)`;
+      return void size(focus.fill);
+    }
     if (device) useProfile(state.ds, device);
     let frame;
     try { frame = createFrame(screen, item.frame.theme); } finally { if (device) useProfile(state.ds, state.device); }
@@ -6759,12 +8765,22 @@ function openFocus(item) {
   function go(to) {
     if (!focus) return;
     if (to === "back") { const back = focus.trail.pop(); if (back) show(back); return; }
-    const next = screenByLink(to);
+    const next = linkScreen(to); // a held screen is gone to as any (held-gaps §4)
     if (!next) return notify(`This goes to “${to}”, which is not a screen in this file.`);
     if (next === focus.screen) return;
     focus.trail.push(focus.screen); show(next);
   }
-  focus = { item, frame: null, screen: null, el, size, fill: false, trail: [], go, s: 1 };
+  // A stuck frame (frame-block A6): the still card, centred, over its frame, hidden, not removed; taken out when it is shown again,
+  // the keyboard back with focus if the card had it.
+  function cover(frame) {
+    if (focus?.frame !== frame) return;
+    frame.iframe.style.visibility = frame.stuck ? "hidden" : "";
+    const card = box.querySelector(":scope > [data-stuck]");
+    if (frame.stuck) { if (!card) box.append(stuckCard(frame, looking() ? "shared" : "focus")); return; }
+    if (card?.contains(document.activeElement)) el.focus({ preventScroll: true });
+    card?.remove();
+  }
+  focus = { item, frame: null, screen: null, el, size, fill: false, trail: [], go, s: 1, cover };
   show(item.frame.screen, item);
   canvas.draw(); // no arrows in focus
   // The keyboard is in focus mode, with no ring: it is always opened by a pointer (F2). Tab then reaches "‹ name" with its ring.
@@ -6772,25 +8788,40 @@ function openFocus(item) {
 }
 function closeFocus() {
   if (!focus) return;
-  destroyFrame(focus.frame); focus.el.remove(); focus = null;
+  if (focus.frame) destroyFrame(focus.frame);
+  focus.el.remove(); focus = null;
   canvas.draw();
 }
 addEventListener("resize", () => focus && focus.size(focus.fill));
 addEventListener("keydown", (e) => { if (focus && e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); closeFocus(); } }, true);
 /** A picture of one screen, as it is saved: drawn by the file's export, where the screen carries its whole design system. */
 // Busy where it was asked: Focus's Download button, or the download icon drawn on the screen's label.
-const downloadPicture = (item, button = null) => whileBusy(button || canvas.busyIcon(item, "download"), () => drawPicture(item));
+const downloadPicture = (item, button = null) => { const why = heldPictureWhy(item?.frame.screen.file); return why ? notify(why) : whileBusy(button || canvas.busyIcon(item, "download"), () => drawPicture(item), "Drawing the picture…"); }; // an icon button: its name while busy (F9)
+/** Why no picture or print of the open file can be drawn now (#39 §6), or "": the export is the whole file as on disk, drawn in a
+ *  frame that runs scripts, so while any screen of the file is held (heldOf) nothing of it is drawn. `file`: the screen asked for. */
+function heldPictureWhy(file = null) {
+  const held = [...(state.held?.keys() || [])];
+  if (!held.length) return "";
+  if (heldOf(file)) return "Take the code out first.";
+  return held.length === 1 ? `Pictures can’t be drawn while “${nameOf(held[0]).label}” holds code. Take the code out of it first.` : `Pictures can’t be drawn while ${held.length} screens in this file hold code. Take the code out of them first.`;
+}
 /** A file name made of a designer's name, as Figma names an export after its frame (settled by the lead, 2026-12-06): diacritics and
  *  spaces kept ("Chọn thời hạn · Default"); only what a file name can't hold (/ \ : * ? " < > | and control characters)
  *  becomes "-". Empty after that: the fallback (the file's stem). */
 const fileNameOf = (name, fallback) => String(name ?? "").replace(/[\/\\:*?"<>|\u0000-\u001f\u007f]/g, "-").replace(/\s+/g, " ").trim() || fallback;
 async function drawPicture(item) {
-  const screen = item.frame.screen;
+  const screen = item.frame.screen, held = heldPictureWhy(screen.file);
+  if (held) return void notify(held); // a press that got here anyway (a key, a stale menu): nothing fetched, no frame (#39 §6)
   if (screen.touched && serialize(screen) !== screen.saved) await save({ auto: true }); // the picture is of what is saved
+  const stale = stillUnsaved(screen) && !!screen.refused; // refused at that save: drawn from its last saved version, and said (§6)
   notify("Drawing the picture…");
-  let png = null;
+  let png = null, heldBy = null;
   try {
-    const html = await (await fetch(`/api/export?flow=${encodeURIComponent(state.flow)}`)).text();
+    const res = await fetch(`/api/export?flow=${encodeURIComponent(state.flow)}`);
+    // The server holds a screen the page did not (Model's D11: 409, x-baker-reason: held, its sentence naming the screen): said as
+    // the page's own refusal, and the busy state ends (F6). Nothing is drawn.
+    if (res.status === 409 && res.headers.get("x-baker-reason") === "held") { heldBy = (await res.text().catch(() => "")).replace(/\s+/g, " ").trim(); throw new Error("held"); }
+    const html = await res.text();
     const frame = h("iframe", { sandbox: "allow-scripts", style: "position:fixed;left:-10000px;top:0;width:1200px;height:900px;border:0" });
     png = await new Promise((resolve) => {
       const timer = setTimeout(() => done(null), 30000);
@@ -6801,20 +8832,24 @@ async function drawPicture(item) {
       frame.srcdoc = html; document.body.append(frame);
     });
   } catch {}
+  if (heldBy !== null) return notify(heldBy ? `No picture was drawn. ${heldBy}` : "Pictures can’t be drawn while a screen in this file holds code. Take the code out of it first."); // words, ux review 2026-12-15
   if (!png) return notify("The picture could not be drawn. Try again, or export the file and save its pictures there.");
   const a = h("a", { href: URL.createObjectURL(new Blob([png], { type: "image/png" })), download: `${fileNameOf(item.name.replace(/^❖ /, ""), screen.file.replace(/\.html$/, ""))}.png` });
   document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-  notify("Picture saved.");
+  notify(stale ? "Picture saved, from its last saved version: its latest changes aren’t saved." : "Picture saved.");
 }
 
 // Esc steps out: from a layer to its screen, from a screen to nothing selected, and from there back to the view the
 // selection was made from.
 addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || state.view !== "editor" || e.defaultPrevented || e.target.closest?.("input, select, textarea, dialog, .menu")) return;
+  // In Comments with no card open (the card's own Esc closes it first), Esc goes back to Select and leaves the selection as it
+  // is, as Figma's comment mode returns to Move; the Escs after it step out as above (owner, 2026-12-15, "2nd esc follows figma").
+  if (state.ui === "comments") return setMode("chat", "back");
   if (state.multi?.length) return select(null), void (cameFrom && setMode(cameFrom, "back")); // several selected: all let go at once
   if (state.sel?.el) return select(state.sel.item);
   if (state.sel) return select(null), void (cameFrom && setMode(cameFrom, "back"));
-  // Nothing selected: Esc leaves Edit or Comments for Select, the view they are entered from.
+  // Nothing selected: Esc leaves Edit for Select, the view it is entered from (Comments left above).
   if (state.ui !== "chat") setMode(cameFrom || "chat", "back");
 });
 
@@ -6856,9 +8891,10 @@ function renderLeft() {
   if (!state.pages?.length) screens.append(h("p", { class: "empty" }, state.flow ? "This file has one page." : "No file open."));
 
   const layers = h("section", {}, h("h2", {}, "Layers"));
-  const own = state.sel && !looking() ? ownLayers(state.sel.item.frame.screen) : new Set(); // what this state changed from its default
+  const own = state.sel && !looking() && !state.sel.item.held ? ownLayers(state.sel.item.frame.screen) : new Set(); // what this state changed from its default
   rowOf.clear();
   if (!sel) layers.append(h("p", { class: "empty" }, "Select a screen."));
+  else if (sel.item.held) layers.append(h("button", { type: "button", class: "item layer", "aria-selected": "true", title: HELD_TITLE, style: "--depth:0", onclick: () => select(sel.item) }, h("span", { class: "twisty" }), icon("screen"), h("span", { class: "name" }, sel.item.name))); // a held screen under its name, with no children (#39 §5)
   else {
     // A layer with layers inside it can be closed. What is closed is kept with the screen, by the
     // layer's id, so it survives an edit that replaces the element, and a switch of tab.
@@ -6876,12 +8912,16 @@ function renderLeft() {
         const twisty = kids ? h("span", { class: "twisty", role: "button", "aria-label": shut ? "Expand" : "Collapse", title: shut ? "Expand (→)" : "Collapse (←)",
           onclick: (e) => { e.stopPropagation(); toggle(l); } }, icon(shut ? "chevron-right" : "chevron-down", { size: 10 })) : h("span", { class: "twisty" });
         const row = h("button", {
-          class: (state.hover?.el === l.el ? "item layer hovered" : "item layer") + (own.has(l.el) ? " own" : ""), title: own.has(l.el) ? "Changed in this state: it no longer follows the default" : null, style: `--depth:${depth}`, "aria-selected": String(sel.el === l.el || !!state.multi?.some((m) => m.el === l.el)), "aria-expanded": kids ? String(!shut) : null,
+          // A part the system's script drew: its tone and this reason are its only mark (C15 §2, §10 decision 4).
+          class: (state.hover?.el === l.el ? "item layer hovered" : "item layer") + (own.has(l.el) ? " own" : "") + (l.drawn ? " drawn" : ""), title: l.drawn ? DRAWN : own.has(l.el) ? "Changed in this state: it no longer follows the default" : null, style: `--depth:${depth}`, "aria-selected": String(sel.el === l.el || !!state.multi?.some((m) => m.el === l.el)), "aria-expanded": kids ? String(!shut) : null,
           // As in any tree: → opens, ← closes.
           onkeydown: (e) => { if (kids && ((e.key === "ArrowRight" && shut) || (e.key === "ArrowLeft" && !shut))) { e.preventDefault(); toggle(l, e.key === "ArrowRight"); } },
           onpointerenter: () => (sel.el === l.el ? (hoverFrom = "list", ++hoverSeq, setHover(null)) : hoverLayer(sel.item, l.el, l.name)), onpointerleave: () => { ++hoverSeq; setHover(null); },
           onclick: () => select(sel.item, l.el),
-        }, twisty, icon(layerKind(l)), h("span", { class: l.known ? "name" : "name part", title: l.name.length > 24 ? l.name : null }, l.name), l.proto && h("span", { class: "tag" }, "Placeholder"), l.instance && h("span", { class: "tag" }, "instance"), (l.text || l.isText) && h("span", { class: "text" }, l.text || "Empty")); // an emptied text is kept (D4); a long name (a placeholder's description) whole in its tooltip
+          // A right-click selects the layer as a press on its row does (one of several selected keeps them), then opens the canvas's
+          // menu at the pointer (§8.2, Figma's layers panel); the picker it opens gives the keyboard back to this row.
+          oncontextmenu: (e) => { e.preventDefault(); if (!(sel.el === l.el || (state.multi?.length > 1 && state.multi.some((m) => m.el === l.el)))) select(sel.item, l.el); frameMenu(sel.item, e.clientX, e.clientY, rowOf.get(l.el)); },
+        }, twisty, icon(layerKind(l)), h("span", { class: l.known ? "name" : "name part", title: l.name.length > 24 ? l.name : null }, l.name), l.proto && h("span", { class: "tag" }, "Placeholder"), l.instance && h("span", { class: "tag instance" }, "Instance"), (l.text || l.isText) && h("span", { class: "text" }, l.text || "Empty"), l.drawn && h("span", { class: "sr" }, `, ${DRAWN}`)); // an emptied text is kept (D4); a long name (a placeholder's description) whole in its tooltip
         row.dataset.kind = layerKind(l);
         rowOf.set(l.el, row);
         layers.append(row);
@@ -7170,13 +9210,32 @@ function dressRight() {
 // layer's panel is drawn as a twin, never shown, and the first one's once more to be shown: what is done on a control of the
 // shown one is done on the same control of every twin, as one step (together). Properties for at most 50 layers.
 const MANY_MAX = 50;
+// A screen that doesn't answer when its layer is read (N5, F6; words approved by the coordinator, 2026-12-16): said, nothing changed.
+const SILENT_ONE = "This screen isn’t answering, so its values can’t be read. Nothing was changed. Select the layer again to try once more.";
+const SILENT_ALL = "These screens aren’t answering, so their values can’t be read. Nothing was changed. Select the layers again to try once more.";
+/** The note over several layers when some of them weren't read: two names at most, then how many more. */
+const silentMany = (names) => names.length === 1 ? `“${names[0]}” is on a screen that isn’t answering. Its values aren’t shown or changed here.`
+  : `${names.length === 2 ? `“${names[0]}” and “${names[1]}”` : `“${names[0]}”, “${names[1]}” and ${names.length - 2} more`} are on screens that aren’t answering. Their values aren’t shown or changed here.`;
 let pickAfter = null; // { many, part }: the picker to open once the panel is drawn again
+// A layer on a stuck screen (frame-block A11) is not asked: unread, unless it was read before it was stuck (the same markup, so
+// not stale), it is left out of the shared values and of what the controls write (renderMany), and read again when its frame is
+// shown again (frameStuck). A frame that isn't stuck and doesn't answer is silent (N5): left out and named the same way.
 function measureMany(list) {
   if (list.length > MANY_MAX) return;
-  Promise.all(list.map((m) => Promise.all([stylesOf(m.item.frame, m.el, [...CSS_READ, ...(state.ds.tokens || [])]), inspectOf(m.item.frame, m.el), fontsOf(m.item.frame), tokensOf(m.item.frame, m.el, TOKEN_PROPS, true)]).catch(() => [null, null, [], null])))
+  const asked = list.map((m) => !m.item.frame.stuck);
+  list.forEach((m, i) => { if (!asked[i] && !m.computed) m.unread = true; });
+  if (!asked.some(Boolean)) return void (list.ready = true); // nothing to ask: the panel says why at once
+  Promise.all(list.map((m, i) => (!asked[i] ? null : Promise.all([stylesOf(m.item.frame, m.el, [...CSS_READ, ...(state.ds.tokens || [])]), inspectOf(m.item.frame, m.el), fontsOf(m.item.frame), tokensOf(m.item.frame, m.el, TOKEN_PROPS, true)]).catch(() => [null, null, [], null]))))
     .then((answers) => {
       if (state.multi !== list) return; // a newer selection: these answers are stale
-      answers.forEach(([computed, look, faces, named], i) => Object.assign(list[i], { computed: computed || {}, look, faces: faces || [], named }));
+      answers.forEach((answer, i) => {
+        if (!answer) return; // not asked
+        const [computed, look, faces, named] = answer;
+        if (!computed && list[i].item.frame.stuck) { if (!list[i].computed) list[i].unread = true; return; } // never drawn from {} (A11)
+        // A frame that isn't stuck and didn't answer: silent, left out and named by renderMany, never drawn from {} (N5, F6).
+        if (!computed) { Object.assign(list[i], { unread: false, silent: true }); return; }
+        Object.assign(list[i], { unread: false, silent: false, computed, look, faces: faces || [], named });
+      });
       list.ready = true;
       renderRight();
     });
@@ -7191,7 +9250,22 @@ function renderMany(right) {
   // layers list. Inspect, the code view, keeps it.
   else if (n > MANY_MAX) right.replaceChildren(inspectorTabs(), note(`Properties are shown for up to ${MANY_MAX} layers. A prompt still changes all ${n}.`), note("A prompt changes each of them in turn. Shift-click adds one or takes it out; Esc lets them all go."));
   else if (!list.ready) right.replaceChildren(inspectorTabs(), h("p", { class: "empty measuring" }, "Measuring…"));
-  else right.replaceChildren(inspectorTabs(), ...manyParts(list));
+  else {
+    // Layers on a stuck screen (A11) or on one that didn't answer (N5): left out of the values and the controls, and said first;
+    // the selection itself is unchanged.
+    const read = list.filter((m) => !m.unread && !m.silent), k = list.filter((m) => m.unread).length, silent = list.filter((m) => m.silent && !m.unread);
+    // All of them: one Show again for every stuck screen (A12; none while they are being read again); some: none, the others' values are there.
+    const stuck = [...new Set(list.map((m) => m.item.frame))].filter((f) => f.stuck);
+    // Their words by why their screens were stopped: leaving, reloading (R4), or both.
+    const why = new Set(list.filter((m) => m.unread).map((m) => (reloading(m.item.frame) ? "reload" : "leave")));
+    const [oneOf, kOf, all] = why.size > 1 ? [STUCK_ONE_OF, mixedKOf, MIXED_ALL] : why.has("reload") ? [RELOAD_ONE_OF, reloadKOf, RELOAD_ALL] : [STUCK_ONE_OF, stuckKOf, STUCK_ALL];
+    const stuckNote = k ? [note(k === 1 ? oneOf : kOf(k))] : [];
+    const silentNote = silent.length ? [note(silentMany(silent.map((m) => findLayer(layersOf(m.item.frame.screen), m.el)?.name || m.el.localName)))] : [];
+    if (!read.length && !silent.length) right.replaceChildren(inspectorTabs(), note(all), stuck.length ? againButton(stuck, "Show these screens again") : null);
+    else if (!read.length && !k) right.replaceChildren(inspectorTabs(), note(SILENT_ALL));
+    else if (!read.length) right.replaceChildren(inspectorTabs(), ...stuckNote, ...silentNote, stuck.length ? againButton(stuck, "Show these screens again") : null);
+    else right.replaceChildren(inspectorTabs(), ...stuckNote, ...silentNote, ...manyParts(read));
+  }
   dressRight();
   // After + over Mixed fills or strokes, the picker on the row they now share.
   if (list.ready && pickAfter && pickAfter.many === manyKey()) { const sw = right.querySelector(`[data-part="${pickAfter.part}"] .fld.color .swatch`); pickAfter = null; if (sw && !picker.isOpen()) sw.click(); }
@@ -7246,11 +9320,14 @@ function mergePart(sec, secs, layers) {
   const said = (text) => h("p", { class: "note mixed" }, text); // one row tall, at the fields' left edge
   // Fill and Stroke: where their colour differs, or some have one and others not, the row is "Mixed fills" (strokes) and +,
   // which puts one value on all, as Figma's "Click + to replace mixed content". A stroke's − takes it from all that have one.
-  if (part === "Fill" || part === "Stroke") {
+  // An icon that draws its own colours keeps them (F6; ux ruling 4, 2026-12-16): + passes over it and says how many were kept;
+  // when every one is such an icon, the row stays off, with no +, as on one (F7). A departure from Figma, which would fill them.
+  const kept = part === "Fill" ? secs.filter((x) => x.dataset.ownInk != null).length : 0;
+  if ((part === "Fill" && kept < secs.length) || part === "Stroke") {
     const has = secs.map((x) => !x.classList.contains("empty")), colour = (x) => [...x.querySelectorAll(".fld.color input")].map((i) => i.value).join("|");
     if (new Set(secs.map((x, i) => (has[i] ? colour(x) : ""))).size > 1) {
       header.querySelectorAll(".ico").forEach((b) => b.remove());
-      header.append(button(`Add ${part.toLowerCase()}`, "plus", () => putKey(part), part.toLowerCase())); // "3 layers fill"
+      header.append(button(`Add ${part.toLowerCase()}`, "plus", () => { putKey(part); if (kept) notify(kept === 1 ? "1 icon kept its own colours." : `${kept} icons kept their own colours.`); }, part.toLowerCase())); // "3 layers fill"
       if (part === "Stroke") header.append(button("Remove stroke", "minus", () => secs.forEach((x) => x.querySelector(':scope > header [aria-label="Remove stroke"]')?.dispatchEvent(new MouseEvent("click")))));
       sec.classList.remove("empty");
       const note = said(part === "Fill" ? "Mixed fills" : "Mixed strokes");
@@ -7441,18 +9518,35 @@ function measureLinks(frame) {
     syncLinks();
   });
 }
+// A link an instance carries from its component is drawn only while that instance, or a layer in it, is selected, as Figma draws
+// inherited connections (owner, 2026-12-17, Q2 of the component links spec); the component's own and an instance's own always are.
+let linkWraps = new Set();
+/** The instances that hold a selected layer (or are selected), every one around it. */
+function selectedWraps() {
+  const out = new Set(), list = state.multi?.length ? state.multi : state.sel ? [state.sel] : [];
+  for (const m of list) for (let w = m.el?.closest?.(`[${INSTANCE}]`); w; w = w.parentElement?.closest(`[${INSTANCE}]`)) out.add(w);
+  return out;
+}
+/** A selection that moves into, out of or between instances draws the arrows again. */
+function relinkFor() {
+  const now = selectedWraps();
+  if (now.size !== linkWraps.size || [...now].some((w) => !linkWraps.has(w))) syncLinks();
+}
 function syncLinks() {
-  const out = [];
+  const out = [], wraps = (linkWraps = selectedWraps()), tied = new Map();
   for (const item of canvas.items) {
     const frame = item.frame, screen = frame.screen, boxes = linkBoxesOf.get(frame);
+    if (item.held) continue; // no document: no links of its own
     for (const source of screen.doc.querySelectorAll("[data-go], a[href]")) {
       const to = linkOf(source);
       if (!to) continue;
+      const tie = linkTie(screen, source, tied), from = tie && !tie.own ? tie.name : "";
+      if (from && !wraps.has(tie.wrap)) continue; // carried from its component, and its instance not selected (Q2)
       const id = screen.ids.get(source), box = boxes && id ? boxes.get(id) : undefined;
       if (box === null) continue; // its frame does not show it
       const el = layerEl(screen, source) || source, layer = findLayer(layersOf(screen), el)?.name || "Layer";
       const link = { item, el, source, box: box || null, target: null, node: null, tag: "", title: "" }; // source: what carries the link (step 4 writes there)
-      const dest = to === "back" ? null : screenByLink(to);
+      const dest = to === "back" ? null : linkScreen(to); // a held screen is gone to as any (held-gaps §4)
       const there = dest && (canvas.items.find((i) => i.frame.screen === dest && i.frame.theme === frame.theme) || canvas.items.find((i) => i.frame.screen === dest));
       const page = dest && !there ? state.pages?.find((p) => p.id !== state.page && filesOf(p).has(dest.file)) : null;
       if (to === "back") Object.assign(link, { node: "back", title: `${layer} → Back` });
@@ -7460,6 +9554,7 @@ function syncLinks() {
       else if (page) { const head = labelOf(dest, frame.theme, false).name, tag = `${head} on ${page.name}`; Object.assign(link, { node: "page", head, tag, title: `${layer} → ${tag}` }); }
       else if (!dest) Object.assign(link, { node: "missing", tag: "Not in this file", title: `${layer} → Not in this file` });
       else continue; // a screen of this page that is not on the canvas (a blank one, kept off it): nothing to point at
+      if (from) link.title += ` · from ${from}`; // drawn as any arrow; its title says where it comes from (§3)
       out.push(link);
     }
   }
@@ -7492,14 +9587,15 @@ canvas.onLink = (from, to) => {
   const layer = findLayer(layersOf(screen), layerEl(screen, source) || source)?.name || "Layer";
   if (!to) { // an arrow's end dropped off any frame: its link goes (data-go, and an href to a screen: unlink), and On tap reads None
     if (!from.link) return; // a new line dropped there writes nothing
-    return void edit(screen, source, `Remove link from ${layer}`, () => unlink(source));
+    return void linkEdit(screen, source, `Remove link from ${layer}`, () => unlink(source));
   }
+  if (to.held) return void notify(HELD_FIRST), false; // no link to a held place until its code is out (#39 §5)
   const dest = to.frame.screen, stem = dest.file.replace(/\.html$/, "");
   if (from.link && linkOf(source) === stem) return; // dropped on the frame it already goes to: nothing written
   if (!from.link) select(from.item, from.el); // the layer is selected, and On tap shows where it now goes
   // The first link on a page with no start sets it, in the same undo step (proto-spec.md step 5, L).
   const had = linkOf(source) || "", at = state.done, told = $("toast").textContent;
-  edit(screen, source, `Link to ${nameOf(dest.file).label}`, () => source.setAttribute("data-go", stem));
+  linkEdit(screen, source, `Link to ${nameOf(dest.file).label}`, () => source.setAttribute("data-go", stem));
   firstLinkStart(screen, had, at, told);
 };
 
@@ -7509,13 +9605,28 @@ canvas.onLink = (from, to) => {
 // browser does not put it back to the top. Each tab keeps its own place for the selection: back on Design, it is where Design
 // was; first opened, a tab is at its top (ux review, 2026-12-05). Another selection opens both at the top.
 let place = { key: null, tab: null, at: {} }; // at: for each tab, { top, height }
+// The file read again (C6, L5): the panel's place, kept for the layer that was selected, found again by its data-layer, since its
+// element and id may be new. Taken just before the reading; used by the first panel drawn for that layer, else dropped after it.
+let placeCarry = null;
+function carryPlace() {
+  const right = $("right"), sel = state.sel, layer = sel ? (sel.el ? sel.el.getAttribute(LAYER) : "") : null;
+  if (layer == null || manyLayers() || place.key !== placeKey()) return null;
+  if (place.tab && !right.querySelector(":scope .measuring")) place.at[place.tab] = { top: right.scrollTop, height: right.scrollHeight }; // where it is scrolled now
+  return { file: sel.item.frame.screen.file, layer, place };
+}
+const carried = (key) => {
+  const c = placeCarry, sel = state.sel;
+  if (!c || !sel || manyLayers() || sel.item.frame.screen.file !== c.file || (sel.el ? sel.el.getAttribute(LAYER) : "") !== c.layer) return null;
+  placeCarry = null;
+  return { ...c.place, key };
+};
 const placeKey = () => { const sel = state.sel, screen = sel?.item.frame.screen; return manyKey() || (sel ? `${screen.file}|${sel.el ? idOf(screen, sel.el) : ""}` : ""); };
 function renderRight() {
   if (VIEW || state.access === "viewer") return; /* someone only looking has no inspector: nothing is read for it */
   if (batch) return; // several layers being changed: drawn once, after (together)
   const right = $("right"), key = placeKey(), tab = tabNow(), had = document.activeElement;
   if (had && had !== right && right.contains(had) && had.matches("input, select, button")) panelFocus = { key: controlKey(had), place: key, until: Date.now() + 2500 };
-  if (key !== place.key) place = { key, tab: null, at: {} };
+  if (key !== place.key) place = carried(key) || { key, tab: null, at: {} };
   else if (place.tab && !right.querySelector(":scope .measuring")) place.at[place.tab] = { top: right.scrollTop, height: right.scrollHeight };
   const moved = place.tab !== tab;
   place.tab = tab;
@@ -7541,9 +9652,14 @@ function refocus(right, key) {
 }
 function drawRight(right) {
   colorRows.clear(); queueMicrotask(followPicker); // the colour picker follows its row, once the panel is drawn
+  queueMicrotask(followShowFocus); // a Show again pressed here keeps the keyboard (A12, rule 3)
   const sel = state.sel;
   // The tabs show whenever the panel does, with nothing selected too (proto-spec.md step 2): the tab is the one chosen.
   right.dataset.tab = tabNow();
+  // A held place (#39 §5): the card in place of the properties, with the same button: the keyboard's way to it (C4, C5).
+  if (sel?.item.held && !(state.multi?.length > 1)) { right.replaceChildren(inspectorTabs(), h("section", { class: "held-panel" }, heldCard(sel.item.frame.screen.file, "panel"))); return dressRight(); }
+  // A stuck screen selected whole (frame-block A12, rule 1): its card here too, the keyboard's way to Show again (the canvas's is the pointer's).
+  if (sel?.item.frame.stuck && !sel.el && !(state.multi?.length > 1)) { right.replaceChildren(inspectorTabs(), h("section", { class: "held-panel" }, stuckCard(sel.item.frame, "panel"))); return dressRight(); }
   if (tabNow() === "prototype") { right.replaceChildren(inspectorTabs(), ...prototypeParts(sel)); return dressRight(); }
   if (manyLayers()) return renderMany(right);
   if (state.multi?.length > 1) {
@@ -7581,8 +9697,19 @@ function drawRight(right) {
   if (tabNow() === "inspect") {
     // The box as Design says it: X and Y in its parent, its own size before any rotation; by the number rule.
     const box = sel.layout || (sel.rect && { x: sel.rect.x, y: sel.rect.y, w: sel.rect.width, h: sel.rect.height });
-    right.replaceChildren(inspectorTabs(), head, box ? h("section", { id: "box", title: "X and Y from its parent's top left; its size before any rotation, as Design shows them" }, h("h2", {}, "Box"), metrics([["X", fmt(box.x)], ["Y", fmt(box.y)], ["W", fmt(box.w)], ["H", fmt(box.h)]])) : h("p", { class: "empty" }, "Measuring…"),
-      codeLayout(screen, el, layer, sel.computed), styleSection(screen, el, layer), classSection(screen, el, layer), attributeSection(screen, el, layer), checkSection(screen, sel.item, el));
+    // A part the system's script drew (C15 §5, V10): the element and its classes, and why it is in no markup. Nothing here writes.
+    if (isDrawn(el) && !sel.unread) { // on a stuck screen the reason line and its Show again win (frame-block A11, A12; Canvas, 2026-12-16)
+      head.querySelector("code.kind")?.setAttribute("title", startTag);
+      head.append(h("p", { class: "note" }, "Not in the screen’s markup: the design system’s script adds it when the screen runs."));
+      right.replaceChildren(inspectorTabs(), head, box ? h("section", { id: "box", title: "X and Y from its parent's top left; its size before any rotation, as Design shows them" }, h("h2", {}, "Box"), metrics([["X", fmt(box.x)], ["Y", fmt(box.y)], ["W", fmt(box.w)], ["H", fmt(box.h)]])) : h("p", { class: "empty" }, sel.silent ? SILENT_ONE : "Measuring…"),
+        el.classList.length ? h("section", { id: "classes" }, h("h2", {}, "Classes"), h("div", { class: "classes" }, ...[...el.classList].map((c) => h("code", {}, c)))) : null);
+      return dressRight();
+    }
+    const code = [codeLayout(screen, el, layer, sel.computed), styleSection(screen, el, layer), classSection(screen, el, layer), attributeSection(screen, el, layer)], part = partOfInstance(el);
+    if (part) lockDrawn(code, PART_OF(part.getAttribute(INSTANCE))); // read only: a part of an instance takes its link and its words, nothing else (Q1)
+    else if (layer.instance && turnsIntoLayer(el)) lockDrawn(code, OLDER_FORM(el.getAttribute(INSTANCE)));
+    right.replaceChildren(inspectorTabs(), head, ...(box ? [h("section", { id: "box", title: "X and Y from its parent's top left; its size before any rotation, as Design shows them" }, h("h2", {}, "Box"), metrics([["X", fmt(box.x)], ["Y", fmt(box.y)], ["W", fmt(box.w)], ["H", fmt(box.h)]]))] : sel.unread ? stuckLine(sel.item.frame) : [h("p", { class: "empty" }, sel.silent ? SILENT_ONE : "Measuring…")]),
+      ...code, checkSection(screen, sel.item, el));
     return dressRight();
   }
   const out = [inspectorTabs(), twin && twin.outerHTML !== el.outerHTML && h("section", { id: "own-layer" }, h("h2", {}, "This state"), h("p", { class: "note" }, `Changed in this state. In “${nameOf(base.file).state}” it is different, and changes made there no longer reach it.`),
@@ -7592,19 +9719,23 @@ function drawRight(right) {
 
 
   // An instance, or a text in one (D2): what it is an instance of, and the way to its component.
-  const wrap = layer.instance ? el : el.parentElement?.closest(`[${INSTANCE}]`);
+  const wrap = layer.instance ? el : el.parentElement?.closest(`[${INSTANCE}]`), part = isDrawn(el) ? null : partOfInstance(el); // part: a layer inside an instance, no text (Q1)
   if (wrap) {
-    const name = wrap.getAttribute(INSTANCE), master = componentNamed(name);
+    const name = wrap.getAttribute(INSTANCE), master = componentNamed(name), outer = partOfInstance(wrap); // outer: an instance nested in another is that one's structure
     out.push(h("section", { id: "instance" }, h("h2", {}, "Component"),
       h("p", { class: "note" }, master ? `An instance of ${name}: it follows the component, and keeps what was changed on it here.` : `${name} is not a component of this file any more.`),
       h("div", { class: "actions" },
         master && h("button", { type: "button", id: "edit-component", onclick: () => openComponent(master) }, "Edit component"),
-        h("button", { type: "button", class: "quiet", id: "detach-instance", onclick: () => edit(screen, wrap, `Detach ${name}`, () => detach(wrap)) }, "Detach"))));
+        h("button", { type: "button", class: "quiet", id: "detach-instance", disabled: !!outer, title: outer ? PART_OF(outer.getAttribute(INSTANCE)) : null, onclick: () => edit(screen, wrap, `Detach ${name}`, () => detach(wrap, bodyOfComponent)) }, "Detach"),
+        master && resetButton(screen, wrap, name, master, outer))));
   }
-  const media = assetSection(screen, layer);
+  if (isDrawn(el) && !sel.unread) out.push(h("section", { id: "drawn-note" }, h("p", { class: "note" }, DRAWN))); // the reason at the top, not only on a hover (C15 §5)
+  // An instance's own Icons section lists its icons and images as it did when its layers were its texts (before Q1), so a swap
+  // there stays an override of it; a part of it has none.
+  const media = isDrawn(el) || part ? null : assetSection(screen, layer.instance ? { ...layer, children: textsOf(layer.children) } : layer); // no swap for a drawn part (C15 §5)
   if (media) out.push(media);
 
-  const found = state.engine.nodeFor(el);
+  const found = isDrawn(el) || part ? null : state.engine.nodeFor(el);
   if (found && found.root === el) {
     const values = state.engine.read(el, found.node);
     out.push(h("section", {}, h("h2", {}, "Properties"), ...found.node.props.map((p) => propControl(screen, el, found.node, p, values[p.name]))));
@@ -7628,7 +9759,13 @@ function drawRight(right) {
       return field(name, textInput(part.textContent.replace(/\s+/g, " ").trim(), (v) => edit(screen, part, `${layer.name} ${name.toLowerCase()}`, () => { part.textContent = v; })), [part.localName, ...part.classList].join("."));
     })));
   }
-  out.push(...(sel.computed ? designParts(screen, el, layer, sel.computed, sel.layout, sel.faces, sel.named) : [h("p", { class: "empty measuring" }, "Measuring…")]));
+  // A layer on a stuck screen (A11): the sections read from its frame are not drawn, the reason is; those read from the file stay.
+  // One whose frame didn't answer (N5): the same, with its own reason. A part of an instance: why its style is not changed here.
+  if (part) out.push(h("p", { class: "empty", id: "instance-part" }, PART_OF(part.getAttribute(INSTANCE))));
+  else out.push(...(sel.computed ? designParts(screen, el, layer, sel.computed, sel.layout, sel.faces, sel.named) : sel.unread ? stuckLine(sel.item.frame) : sel.silent ? [h("p", { class: "empty" }, SILENT_ONE)] : [h("p", { class: "empty measuring" }, "Measuring…")]));
+  // Read only, every field with its reason (C15 §5; §10 decision 3). The tabs are the panel's, not the part's: they stay usable.
+  if (isDrawn(el) && !sel.unread) lockDrawn(out.filter((n) => n && n.id !== "inspector-tabs"));
+  else if (layer.instance && turnsIntoLayer(el)) lockDrawn(out.filter((n) => n && n.id !== "inspector-tabs" && n.id !== "instance"), OLDER_FORM(el.getAttribute(INSTANCE))); // its Component section stays usable
   out.push(fitSection(screen, sel.item, el)); // last: a row that comes while editing moves nothing below (K1 A). A review is the chat's, never Design's (C2 step 2, §7)
   right.replaceChildren(...out.filter(Boolean)); // what is not there is left out, not written as the word "null"
   dressRight();
@@ -7637,20 +9774,124 @@ function drawRight(right) {
 /** Say something to the designer in the status line, and keep it there long enough to read. */
 let noticeUntil = 0;
 let toastEl = null; // kept: a dialog that holds it may replace its own content (Shell 3.4)
+let toastWatched = false, toastFrom = null; // the element the keyboard came to the toast's action from (P7)
 /** `hint`: what the designer can do about it, as [keys, words], shown beside the message: ["⌘Z", "to undo"]. */
-function notify(text, hint = null) {
+// ── A picture from the internet (C3 §4.2): the frame's policy refuses every picture that isn't Baker's own (img-src: this
+// address, data:, blob:), so a remote address in the screen's own markup is exactly a picture refused. Read from the inert
+// document, never the frame: reading writes nothing (C8). The design system's own files are its view's note (§4.1). Said once
+// per screen per open of the file, the screens of a build in one toast; a screen that gets one later by an edit says it then.
+const remoteSeen = { flow: null, scanned: new Set(), told: new Set() }; // files read, files said; reset when another file opens
+const REMOTE_ADDRESS = /^\s*(?:https?:)?\/\//i;
+const remoteAddress = (v) => { if (!v || !REMOTE_ADDRESS.test(v)) return false; try { return new URL(v.trim(), location.href).origin !== location.origin; } catch { return false; } };
+const remoteUrls = (css) => [...css.replace(/@font-face\s*\{[^}]*\}/gi, "").replace(/@import[^;]*;/gi, "").matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)].some((m) => remoteAddress(m[2])); // fonts are the system's (§4.1)
+function remotePicture(screen) {
+  const doc = screen.doc, srcset = (v) => (v || "").split(",").some((part) => remoteAddress(part.trim().split(/\s+/)[0]));
+  for (const el of doc.querySelectorAll("img, input[type=image], picture source, image, [style*='url(' i], style")) {
+    const tag = el.localName;
+    if (tag === "style") { if (remoteUrls(el.textContent)) return true; continue; }
+    if ((tag === "img" || tag === "input") && (remoteAddress(el.getAttribute("src")) || srcset(el.getAttribute("srcset")))) return true;
+    if (tag === "source" && srcset(el.getAttribute("srcset"))) return true;
+    if (tag === "image" && (remoteAddress(el.getAttribute("href")) || remoteAddress(el.getAttributeNS("http://www.w3.org/1999/xlink", "href")))) return true;
+    if (el.hasAttribute("style") && remoteUrls(el.getAttribute("style"))) return true;
+  }
+  return false;
+}
+// ── A screen that tries to open another page (claudesign-frame-block-ux.md §3, option B; owner, 2026-12-16, "yes, B now, A
+// later"). frames.js finds the frame the page's policy refused and draws it again; this says so in the toast, once per screen
+// per open of the file, as remoteSeen does: Focus and Play share the file's set, and a shared link's lasts as long as the page.
+// One name per screen, whichever theme's frame tried. A refusal no frame was found for (WebKit) is said once per open too,
+// unnamed. Frames of no screen of the open file (the dashboard's thumbnails) and other views (a design system's page says its
+// own) are not told. A text being edited in the frame is written first, as commitEdit writes it; when that draws the screen
+// again, frames.js does not. Nothing is written (C8).
+const blockSeen = { flow: null, told: new Set(), unnamed: false }; // files said, and whether the unnamed line was; reset on each open of a file (openFlowNow sets flow to null)
+// Two more kinds (frameblock-formleft-design.md, R2 to R4, 2026-12-17): a screen's own form submit, refused by the sandbox, and a
+// screen stopped because it keeps reloading itself. Each kind is its own news: told once per screen, per kind, per open (owner,
+// 2026-12-17, "take all"), a batch of one kind in one toast, never two kinds in one sentence. A form's toast names no unnamed
+// case: its frame is always found.
+const BLOCK_WORDS = {
+  leave: [(name) => `“${name}” tried to open another page. A screen can’t leave Claudesign, so it stays here.`, (n) => `${n} screens tried to open other pages. A screen can’t leave Claudesign, so they stay here.`],
+  form: [(name) => `“${name}” tried to send a form. A screen can’t send anything out of Claudesign, so nothing was sent.`, (n) => `${n} screens tried to send forms. A screen can’t send anything out of Claudesign, so nothing was sent.`],
+  reload: [(name) => `“${name}” keeps reloading itself, so Claudesign stopped showing it.`, (n) => `${n} screens keep reloading themselves, so Claudesign stopped showing them.`],
+};
+function tellFrameBlocked({ frames, unnamed, kind = "leave" }) {
+  if (blockSeen.flow !== state.flow) Object.assign(blockSeen, { flow: state.flow, told: new Set(), unnamed: false });
+  if (state.view !== "editor") return;
+  if (!Object.hasOwn(BLOCK_WORDS, kind)) return;
+  if (unnamed) {
+    if (kind !== "leave" || blockSeen.unnamed) return;
+    blockSeen.unnamed = true;
+    return notify("A screen tried to open another page. A screen can’t leave Claudesign, so it stays here.");
+  }
+  const key = (file) => `${kind}|${file}`;
+  const files = [...new Set(frames.filter((f) => state.screens.includes(f.screen)).map((f) => f.screen.file))].filter((file) => !blockSeen.told.has(key(file)));
+  if (!files.length) return;
+  for (const file of files) blockSeen.told.add(key(file));
+  const [one, many] = BLOCK_WORDS[kind];
+  notify(files.length === 1 ? one(nameOf(files[0]).label) : many(files.length));
+}
+/** A frame stuck or shown again (frames.js, frame-block A3): its place on the canvas, its card in focus; a frame of neither (a
+ *  dashboard thumbnail) is only hidden, its box's own look showing. */
+function frameStuck(frame) {
+  const placed = canvas.items.some((it) => it.frame === frame);
+  if (focus?.frame === frame) focus.cover(frame);
+  else if (!placed) frame.iframe.style.visibility = frame.stuck ? "hidden" : "";
+  if (placed) { placeHeldCards(); canvas.draw(); }
+  // Shown again with an unread layer of it selected (A11): read again on its own; the selection, scroll, tab and folds stay. A
+  // frame that becomes stuck keeps what was read: the same markup, not stale.
+  const sel = state.sel;
+  if (sel && !sel.el && sel.item.frame === frame && !manyLayers()) return renderRight(); // selected whole: its card in the panel, or its Frame again (A12)
+  if (frame.stuck) return;
+  if (manyLayers()) { if (state.multi.some((m) => m.unread && m.item.frame === frame)) measureMany(state.multi); }
+  else if (sel?.unread && sel.item.frame === frame) { sel.unread = false; renderRight(); remeasure.get(sel)?.(); }
+}
+onFrameBlocked({ before: (frame) => typing?.item.frame === frame && !!commitEdit(), told: tellFrameBlocked, stuck: frameStuck });
+/** screens: those just drawn (a build) or just changed (edited: read again even if read before). */
+function tellRemotePictures(screens, edited = false) {
+  if (remoteSeen.flow !== state.flow) Object.assign(remoteSeen, { flow: state.flow, scanned: new Set(), told: new Set() });
+  const found = [];
+  for (const screen of screens) {
+    if (!screen?.doc || remoteSeen.told.has(screen.file) || (!edited && remoteSeen.scanned.has(screen.file))) continue;
+    remoteSeen.scanned.add(screen.file);
+    if (remotePicture(screen)) { remoteSeen.told.add(screen.file); found.push(screen); }
+  }
+  if (!found.length) return;
+  const one = found.length === 1 ? nameOf(found[0].file).label : null;
+  notify(VIEW ? (one ? `A picture on “${one}” is from the internet, so it isn’t shown.` : `Pictures on ${found.length} screens are from the internet, so they aren’t shown.`) // a shared link can't be edited
+    : one ? `A picture on “${one}” is from the internet, so Claudesign doesn’t show it. Replace it with one from this computer to see it.`
+      : `Pictures on ${found.length} screens are from the internet, so Claudesign doesn’t show them. Replace them with ones from this computer to see them.`);
+}
+
+/** `action`: one button in the toast, { label, run }, as Figma's Undo after a delete (P7, for Shell's Delete; 2026-12-16). A
+ *  press, or Enter or Space with the keyboard on it, closes the toast first and then runs it, so a toast that run shows is
+ *  its own. The toast takes no focus: Tab reaches the button, and it stays while the keyboard is on it. */
+function notify(text, hint = null, action = null) {
   const toast = (toastEl ||= $("toast"));
+  if (!toastWatched) { toastWatched = true; toast.addEventListener("focusin", (e) => { if (!toast.contains(e.relatedTarget)) toastFrom = e.relatedTarget; }); } // where the keyboard came from
+  const had = toast.contains(document.activeElement) ? document.activeElement : null, ring = !!had?.matches(":focus-visible");
+  // The keyboard goes back where it came from when the toast it was on closes or is replaced, never to the page (as F3's menus).
+  const giveBack = () => { if (had && !toast.contains(document.activeElement) && toastFrom?.isConnected) toastFrom.focus({ preventScroll: true, focusVisible: ring }); };
   // Over an open modal dialog the toast goes inside it, into the top layer, at the same place and in the same style (F6, Shell
   // 3.4); it goes back when that dialog closes. Outside, it would be under the dialog's backdrop.
   const over = [...document.querySelectorAll("dialog[open]")].filter((d) => d.matches(":modal")).pop();
   if (over && toast.parentNode !== over) { over.append(toast); over.addEventListener("close", () => { if (toast.parentNode === over || !toast.isConnected) document.body.append(toast); }, { once: true }); }
   if (!over && toast.parentNode !== document.body) document.body.append(toast); // its dialog left without a close (removed, replaced)
-  toast.replaceChildren(h("span", {}, text), ...(hint ? [h("span", { class: "hint" }, h("kbd", {}, hint[0]), " " + hint[1])] : [])); // no hint: nothing, not the word "null"
+  const label = typeof action?.run === "function" ? String(action.label ?? "").trim() : ""; // no label or no run: no button (W3, F7)
+  toast.replaceChildren(h("span", {}, text), ...(hint ? [h("span", { class: "hint" }, h("kbd", {}, hint[0]), " " + hint[1])] : []), // no hint: nothing, not the word "null"
+    ...(label ? [h("button", { type: "button", class: "action", onclick: () => {
+      const back = toast.contains(document.activeElement), on = back && document.activeElement.matches(":focus-visible");
+      clearTimeout(noticeUntil); toast.hidden = true;
+      if (back && toastFrom?.isConnected) toastFrom.focus({ preventScroll: true, focusVisible: on });
+      action.run();
+    } }, label)] : []));
+  giveBack();
   toast.hidden = false;
   clearTimeout(noticeUntil);
-  // Long enough to be read (F6): 6 s, or 300 ms a word (200 words a minute) when longer, the hint included.
-  noticeUntil = setTimeout(() => { toast.hidden = true; }, Math.max(6000, toast.textContent.trim().split(/\s+/).length * 300));
+  // Long enough to be read (F6): 6 s, or 300 ms a word (200 words a minute) when longer, the hint and the action included. It
+  // stays while the keyboard is on its button, and closes a second after the keyboard leaves.
+  const close = () => { if (toast.contains(document.activeElement)) noticeUntil = setTimeout(close, 1000); else toast.hidden = true; };
+  noticeUntil = setTimeout(close, Math.max(6000, toast.textContent.trim().split(/\s+/).length * 300));
 }
+window.baker.notify = notify; // for the checks: a toast with an action before Shell's Delete gives one (P7)
 
 function renderStatus() {
   // What the numbers are is in the line itself, and in its tooltip.
@@ -7723,4 +9964,4 @@ addEventListener("keydown", (e) => { if (e.key === "Backspace" && !e.defaultPrev
 
 // The splash leaves when the page is ready, and not before it has been seen: a flash of it would be worse than none.
 const endSplash = () => { const s = $("splash"); if (!s) return; setTimeout(() => { s.classList.add("gone"); setTimeout(() => s.remove(), 320); }, Math.max(0, 650 - performance.now())); };
-start().catch((e) => { $("status").textContent = `Failed to start: ${e.message}`; notify(`Claudesign failed to start: ${e.message}`); }).finally(endSplash);
+start().catch((e) => { const why = failedWhy(e, "Claudesign couldn’t start. Reload the page, then try again."); $("status").textContent = why || `Failed to start: ${e.message}`; notify(why || `Claudesign failed to start: ${e.message}`); }).finally(endSplash);

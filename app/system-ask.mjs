@@ -100,13 +100,14 @@ export function namedIn(request, draft) {
 }
 
 /** The model's input for a request about a design system: the whole draft, or the parts the request names (the rule above).
- *  name: the system's name; attached: the attachments' text ("" for none), pictures: how many go with it; safe: what makes a
+ *  name: the system's name; said: what was said before, as talkOf writes it ("" for none: the input is as it was without it),
+ *  after the design system and before the attachments; attached: the attachments' text ("" for none), pictures: how many go with it; safe: what makes a
  *  value safe to put inside a block. → { input, narrowed: null | { components, uses, tokenUsers, tokens }, cut }. */
-export function systemAskInput({ name, draft: d, request, attached = "", pictures = 0, stylesheetLimit, safe }) {
+export function systemAskInput({ name, draft: d, request, said = "", attached = "", pictures = 0, stylesheetLimit, safe }) {
   const tag = (t, attrs, body) => `<${t}${attrs}>\n${safe(body)}\n</${t}>`;
   const component = (c, preview = true) => `<component name="${c.name}" root-class="${safe(c.rootClass).replace(/"/g, "'")}"${preview ? "" : ' preview="not-shown"'}>\n${tag("guidelines", "", c.readme)}${preview ? `\n${tag("preview", "", c.preview)}` : ""}\n</component>`;
   const stylesheet = (css, attrs = "") => { const cut = css.length > stylesheetLimit; return { text: tag("stylesheet", `${attrs}${cut ? ' cut-short="yes"' : ""}`, cut ? css.slice(0, stylesheetLimit) : css), cut }; };
-  const assemble = (parts) => [...parts, attached.trimEnd(), `<request>\n${safe(request)}\n</request>`, ""].filter((x, i, all) => x !== "" || i === all.length - 1).join("\n");
+  const assemble = (parts) => [...parts, said.trimEnd(), attached.trimEnd(), `<request>\n${safe(request)}\n</request>`, ""].filter((x, i, all) => x !== "" || i === all.length - 1).join("\n");
   const head = (excerpt) => `<design-system name="${safe(name).replace(/"/g, "'")}"${excerpt ? ' parts="excerpt"' : ""}>`;
 
   const wholeSheet = stylesheet(d.bundleCss);

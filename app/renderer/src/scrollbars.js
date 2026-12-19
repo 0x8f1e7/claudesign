@@ -136,17 +136,22 @@ export function initScrollbars() {
 
   thumb.addEventListener("pointerenter", () => { over = true; clearTimeout(timer); });
   thumb.addEventListener("pointerleave", () => { over = false; if (!drag) later(); });
+  // The thumb is drawn outside its area, so a drag on it is said to the area: a scroll the reader makes by hand, as a wheel's
+  // is (a chat that follows its end stops following while the reader holds the thumb away from it; L1, L5). "handscroll"
+  // on the area, held true from the press to the release.
+  const hand = (el, held) => el.dispatchEvent(new CustomEvent("handscroll", { detail: { held } }));
   thumb.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !box || !track) return;
     e.preventDefault(); e.stopPropagation();
     thumb.setPointerCapture(e.pointerId);
     const room = track.len - track.size;
-    drag = { y: e.clientY, from: box.scrollTop, per: room > 0 ? (box.scrollHeight - box.clientHeight) / room : 0 };
+    drag = { y: e.clientY, from: box.scrollTop, per: room > 0 ? (box.scrollHeight - box.clientHeight) / room : 0, box };
     thumb.classList.add("drag");
+    hand(box, true);
     clearTimeout(timer);
   });
   thumb.addEventListener("pointermove", (e) => { if (drag) box.scrollTop = drag.from + (e.clientY - drag.y) * drag.per; });
-  const drop = (e) => { if (!drag) return; drag = null; thumb.classList.remove("drag"); if (thumb.hasPointerCapture?.(e.pointerId)) thumb.releasePointerCapture(e.pointerId); if (!over) later(); };
+  const drop = (e) => { if (!drag) return; hand(drag.box, false); drag = null; thumb.classList.remove("drag"); if (thumb.hasPointerCapture?.(e.pointerId)) thumb.releasePointerCapture(e.pointerId); if (!over) later(); };
   thumb.addEventListener("pointerup", drop);
   thumb.addEventListener("pointercancel", drop);
   // A press on the thumb is the thumb's: nothing under it is clicked, nothing loses the focus.

@@ -7,6 +7,17 @@ export function useLayerRule(layers, standIn) { RULE = layers || { all: true }; 
 
 const SKIP = new Set(["script", "style", "br", "template"]);
 
+// Images and icons (owner, 2026-12-16: "the assets are not able to be selected on the canvas: image, icon"; Canvas spec
+// canvas-media-layers-ux.md): every <img> and every inline <svg> is a layer under any layer rule, with a class prefix or none, so
+// a system with a prefix behaves as one without already did. Known by the element alone, never by a class (D1). What an svg
+// draws (path, use, g) is the icon's, not a layer. An svg whose every child draws nothing (a sprite sheet: defs, symbols,
+// gradients, a style…) is no layer, under any rule. By structure only, never by size: a layer does not come and go with the
+// screen size (C11; ux ruling 3, 2026-12-16).
+const UNDRAWN = new Set(["defs", "symbol", "title", "desc", "style", "metadata", "script", "lineargradient", "radialgradient", "pattern", "clippath", "mask", "filter", "marker"]);
+const sheet = (el) => el.children.length > 0 && [...el.children].every((c) => UNDRAWN.has(c.localName.toLowerCase()));
+/** An image (img) or an icon (an inline svg, not inside another, that draws something). */
+const isMedia = (el) => el.localName === "img" || (el.localName === "svg" && !sheet(el) && !el.parentElement?.closest("svg"));
+
 /** What kind of layer an element is (its design-system class, or its tag and first class), or null. */
 export function layerClass(el) {
   if (RULE.classPrefix) return [...el.classList].find((c) => c.startsWith(RULE.classPrefix)) || null;
@@ -59,6 +70,7 @@ const INPUTS = { button: "Button", submit: "Button", reset: "Button", image: "Bu
 /** What an element is by its role: its ARIA role first, then the element; a custom element by its tag; else Frame (Figma's word for a box). */
 export function roleName(el) {
   const role = (el.getAttribute("role") || "").trim().split(/\s+/)[0].toLowerCase();
+  if (el.localName === "svg" && role === "img") return "Icon"; // an icon labelled for readers is still an icon (spec §1)
   if (ROLES[role]) return ROLES[role];
   const tag = el.localName;
   if (tag === "input") return INPUTS[(el.getAttribute("type") || "").toLowerCase()] || "Input";
@@ -78,11 +90,14 @@ export function wordsOf(el, text) {
   if (by) return by;
   if (el.localName === "input" || el.localName === "textarea") return said(el.localName === "input" ? el.getAttribute("value") : el.textContent) || said(el.getAttribute("placeholder"));
   if (el.localName === "img") return said(el.getAttribute("alt"));
+  if (el.localName === "svg") return said(el.getAttribute("data-icon")); // which icon it is: the value the swap writes (spec §1)
   return words(el) ? allWords(el) : ""; // words of its own inside a text it is part of ("VND" in "24,580,000 VND")
 }
 
 /** components: [{ name, rootClass }] from the profile. Returns root layers: { el, name, known, proto, text, isText, children }.
- *  An instance's layers are its texts (D2): what can be changed on it; nothing else of it is listed. */
+ *  An instance's layers are every layer of its component, by the same rule (owner, 2026-12-17, Q1 of the component links spec,
+ *  superseding "an instance's layers are its texts" of 2026-12-05): each can be selected, so a link can be set on it. What can
+ *  be changed on one stays its words and its link (app.js); its structure and style are the component's. */
 export function buildLayers(doc, components) {
   const names = new Map();
   for (const c of components) if (c.rootClass && !names.has(c.rootClass)) names.set(c.rootClass, c.name); // shared by several: the first listed
@@ -106,24 +121,15 @@ export function buildLayers(doc, components) {
     return { name: partOf(el) || (text ? textName(el) : roleName(el)), known: false };
   };
   const layerOf = (el, proto, text) => ({ el, ...nameOf(el, proto, text), proto, isText: text, text: wordsOf(el, text), children: [] }); // a text says all its words, its formatted ones too
-  // In an instance, a text of the design system's is still named and drawn as the component it is (review, 2026-12-05).
-  const textsIn = (el, out) => {
-    for (const child of el.children) {
-      if (SKIP.has(child.localName) || child.localName === "svg" || child.hasAttribute("data-bk-instance")) continue;
-      if (!isText(child)) { textsIn(child, out); continue; }
-      out.push(layerOf(child, !!STAND_IN && child.hasAttribute(STAND_IN), true));
-    }
-    return out;
-  };
-
   const walk = (el, out, inText = false) => {
     for (const child of el.children) {
       if (SKIP.has(child.localName)) continue;
       // An instance of a component made in the file is one layer: what is inside follows the component (instances.js).
-      if (child.hasAttribute("data-bk-instance")) { out.push({ el: child, name: child.getAttribute("data-bk-instance"), known: true, instance: true, proto: false, text: wordsOf(child, false), children: textsIn(child, []) }); continue; }
+      if (child.hasAttribute("data-bk-instance")) { out.push({ el: child, name: child.getAttribute("data-bk-instance"), known: true, instance: true, proto: false, text: wordsOf(child, false), children: walk(child, []) }); continue; }
       if (RULE.classPrefix && inText && partOfText(child)) { walk(child, out, true); continue; } // its words are the text's
+      if (child.localName === "svg" && sheet(child)) continue; // a sprite sheet: nothing drawn, no layer
       const cls = layerClass(child), proto = !!STAND_IN && child.hasAttribute(STAND_IN), text = isText(child);
-      if (!cls && !proto && !text) { walk(child, out); continue; }
+      if (!cls && !proto && !text && !isMedia(child)) { walk(child, out); continue; }
       const layer = layerOf(child, proto, text);
       if (child.localName !== "svg") walk(child, layer.children, text); // an icon is one layer, not its paths
       out.push(layer);

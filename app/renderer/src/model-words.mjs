@@ -102,6 +102,20 @@ const present = (v) => typeof v === "string" && v.trim() !== "" && !/^(null|unde
 /** Dollars as a designer reads them: at most 2 decimals, a "$" before ("$2", "$0.5"); null when it is not a positive amount. */
 const dollars = (usd) => { const n = typeof usd === "number" ? usd : typeof usd === "string" && usd.trim() ? Number(usd) : NaN; return Number.isFinite(n) && n > 0 ? `$${Math.round(n * 100) / 100}` : null; };
 
+/** Check again refused twice for a token from an earlier run of Baker's server (model-state.js; a 403, then a fresh token and a
+ *  403 again): the state shown is the last one. Worded as the page's other out-of-date refusal (app.js refusal()). */
+export const CHECK_REFUSED = "Claudesign couldn’t check again, because this page is out of date. Reload it, then try again.";
+
+/** What each destination route (Share's Sync, a window's report of it, Forget, Sign in) says when a refusal came with no words
+ *  of its own (W1, F6: never an empty message, nor the raw body; Shell's find, 2026-12-16). The server sends it (dev-server.mjs,
+ *  refused()); Share's replyOf shows it for a refusal that reaches the page with none. */
+export const REFUSED_SAID = {
+  sync: "It wasn’t synced, and Claudesign couldn’t tell why. Try again; if it happens again, save a report (the ? button) and send it.",
+  done: "Claudesign couldn’t take this sync’s result. Sync again; if it happens again, save a report (the ? button) and send it.",
+  forget: "Claudesign couldn’t forget it. Try again; if it happens again, save a report (the ? button) and send it.",
+  connect: "Sign-in couldn’t be started. Try again; if it happens again, save a report (the ? button) and send it.",
+};
+
 /** The words for a reason: { state, tag, line, todo, action, label }. An unknown key gives no-answer's words. `name` is the
  *  model's name as /api/models gives it ("this model" when missing, "This model" at a sentence's start); `where: "settings"`
  *  leaves the place off (the designer is on that page); `until` (a time the program stated), `file` and `usd` fill the

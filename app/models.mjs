@@ -33,6 +33,8 @@ import path from "node:path";
 import tls from "node:tls";
 import { account as chatgptAccount, hosts as chatgptHosts, runChatGPT, strict, usedBefore as chatgptUsedBefore } from "./chatgpt.mjs";
 import { KIND_LABEL, sayFor, wordsFor } from "./renderer/src/model-words.mjs"; // the words, shared with the page (MS-3 §4)
+import { webReads } from "./web-read.mjs"; // whether this Baker reads web pages (`webReads` in the state); web-read.mjs imports realModels from here
+import { webSites } from "./web-site.mjs"; // whether “Add a website…” is on (`webSites` in the state), off until the blind test
 
 const KINDS = ["claude-cli", "codex-cli", "chatgpt", "anthropic", "openai"];
 let home = null; // the list's file: what an account's sign-in is kept beside
@@ -701,7 +703,7 @@ export async function modelState(file, { local, programs: which = null, join = f
   else if (!S.running && isStale(providers)) checkAll(file).catch(() => {});
   const entries = providers.map(entryOf);
   changed(); // a limit that has passed, or a key changed in the environment, ends as the entries are read: the version moves
-  return { version: S.version, checkedAt: iso(S.checkedAt), checking: !!S.running, network: { ...S.network }, busy: S.busy, ...(local ? { programs: programs() } : {}), providers: entries };
+  return { version: S.version, checkedAt: iso(S.checkedAt), checking: !!S.running, network: { ...S.network }, busy: S.busy, webReads: webReads(), webSites: webSites(), ...(local ? { programs: programs() } : {}), providers: entries };
 }
 /** The one model request running, for the state (C4); null when none. */
 export function setBusy(busy) { S.busy = busy ? { kind: busy.kind || null, flow: busy.flow || null, system: busy.system || null, since: new Date().toISOString() } : null; changed(); }
@@ -892,22 +894,8 @@ export const CLAUDE_MODELS = ["sonnet", "opus", "haiku"], CLAUDE_EFFORTS = ["low
 export const ANTHROPIC_PRICES = { "claude-sonnet-5-5": [2, 10, 0.1], "claude-opus-5-5": [4, 20, 0.2], "claude-haiku-5-5": [0.1, 0.5, 0.01], "claude-fable-5-2": [8, 40, 0.2] };
 export const ANTHROPIC_MODELS = Object.keys(ANTHROPIC_PRICES);
 PRESETS.anthropic.models = ANTHROPIC_MODELS;
-/** How a cost can be estimated before a request, from the provider's type alone (no model name decides it): in dollars
- *  where each request reports what it cost (Claude Code, also on a Claude plan; the Anthropic API); paid by a plan (a
- *  ChatGPT account, Codex); or not at all (an OpenAI-compatible model: Baker is told no price). */
-export const ESTIMATE_MODE = { "claude-cli": "dollars", anthropic: "dollars", chatgpt: "plan", "codex-cli": "plan", openai: "none" };
 /** A Claude model's family word, from its id ("opus", "claude-opus-5-5" → "Opus"); null for any other model. */
 export const familyOf = (model) => { const m = /(opus|sonnet|haiku|fable)/i.exec(String(model || "")); return m ? m[1][0].toUpperCase() + m[1].slice(1).toLowerCase() : null; };
-/** What the page needs to show models side by side for a provider: its estimate mode, the variants to compare in the
- *  order shown (Opus, then Sonnet, as the provider names them), and the family word of each model it may answer with. */
-export function estimateOf(p) {
-  const mode = ESTIMATE_MODE[p.type] || "none";
-  const variants = p.type === "claude-cli" ? CLAUDE_MODELS : p.type === "anthropic" ? ANTHROPIC_MODELS : [];
-  const families = {};
-  if (mode === "dollars") for (const m of [...variants, p.model]) if (familyOf(m)) families[m] = familyOf(m);
-  const compare = mode === "dollars" ? ["Opus", "Sonnet"].map((f) => variants.find((v) => familyOf(v) === f)).filter(Boolean) : [];
-  return { id: p.id, type: p.type, mode, compare, families };
-}
 /** What the page may know about a provider: its name, kind and state. No address, no key, no name of a variable an operator chose. */
 export async function describe(p, { file = true, local = false } = {}) {
   const host = p.baseUrl ? new URL(p.baseUrl).host : "";
@@ -1070,6 +1058,155 @@ function runClaude(provider, { system, input, schema, cwd, seconds, usd, onAbort
   });
 }
 
+// ── Web research: Claude Code with WebSearch and nothing else (PLAN.md "Web research, phase 2"; M4, M5) ─────────────────────
+// One call per question, the designer's own act ("Search the web…"). It holds nothing from the file: the question on stdin, Baker's
+// fixed research prompt and schema in the arguments, an empty folder made for the call (the caller's), no --add-dir, no MCP, no
+// settings, and none of Baker's own environment (BAKER_*: the files folder's path, among others). The tools are checked in the
+// stream's first line, on every call: anything but these and the call is stopped and its answer never used (F6).
+/** The built-ins a research call may list (its `system/init` tools). EndConversation is always there unless the list is empty
+ *  (Docs check, 2026-12-16); StructuredOutput is how --json-schema answers, if this Claude Code lists it as a tool (not seen yet:
+ *  the paid test's first call shows it; named to the lead). Any other name stops the call. */
+export const RESEARCH_TOOLS = Object.freeze(["WebSearch", "EndConversation", "StructuredOutput"]);
+/** `--permission-prompts none` came in Claude Code 2.1.259 (Docs check): given when `claude --version` says that or later, or
+ *  when it can't be read (the read mode has given it since 2026-12-01, so a Claude Code Baker already runs takes it). Asked once
+ *  per program for 10 minutes. */
+const PERMISSION_PROMPTS_SINCE = [2, 1, 259], versions = new Map();
+async function knowsPermissionPrompts(bin) {
+  const had = versions.get(bin);
+  if (had && Date.now() - had.at < 600000) return had.knows;
+  const r = await ask("claude", bin, ["--version"], 5000);
+  const m = r.code === 0 ? /(\d+)\.(\d+)\.(\d+)/.exec(r.out || "") : null;
+  const v = m ? m.slice(1, 4).map(Number) : null;
+  const [a, b, c] = PERMISSION_PROMPTS_SINCE, knows = !v || (v[0] - a || v[1] - b || v[2] - c) >= 0;
+  versions.set(bin, { at: Date.now(), knows });
+  return knows;
+}
+/** The argument list of a research call, exactly (the checks compare it): model omitted when the provider names none (Claude
+ *  Code's own default). No --effort: the default effort, as every call since Q2. */
+export const researchArgs = ({ system, schema, model, usd, permissionPrompts }) => ["-p", "--system-prompt", system, "--tools", "WebSearch", "--allowedTools", "WebSearch", "--disallowedTools", "mcp__*",
+  "--strict-mcp-config", "--setting-sources", "", ...(permissionPrompts ? ["--permission-prompts", "none"] : []), ...(model ? ["--model", model] : []), "--max-budget-usd", usd,
+  "--output-format", "stream-json", "--verbose", "--json-schema", JSON.stringify(schema)];
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,79}$/;
+/** Ask Claude Code one research question (runModel's guard, watchdog and learning around researchClaude). input: the
+ *  <question> block only. → { output, results (every address the call's WebSearch results held), searches (WebSearch calls
+ *  made), searchRequests (the stream's usage count, or null), costUsd, ms, turns, model }. A failure is thrown with `reason`:
+ *  a words key, or `unavailable` (no WebSearch for this account or region) or `tools` (it listed a tool it may not have). */
+export async function runResearch(provider, { system, input, schema, cwd, seconds, usd, onAbort: giveUp, onStep = () => {} }) {
+  const started = Date.now();
+  if (provider?.type !== "claude-cli") throw Object.assign(new Error("not claude code"), { reason: "no-model" });
+  if (providerOff(provider)) throw modelsOffError(); // MS-7
+  let stopped = false, cut = null;
+  const stops = [];
+  const onAbort = (fn) => { stops.push(fn); giveUp(() => { stopped = true; fn(); }); };
+  const watch = watchConnection(provider, (reason) => { cut = reason; for (const stop of stops) { try { stop(); } catch {} } });
+  try {
+    const bin = process.env.BAKER_CLAUDE || "claude";
+    const permissionPrompts = await knowsPermissionPrompts(bin);
+    const model = typeof provider.model === "string" && MODEL_NAME.test(provider.model) ? provider.model : null;
+    const out = await researchClaude(bin, researchArgs({ system, schema, model, usd, permissionPrompts }), { input, cwd, seconds, onAbort, onStep });
+    learnAnswer(provider);
+    return { ...out, ms: out.ms ?? Date.now() - started, model: model || null };
+  } catch (e0) {
+    const e = e0 && typeof e0 === "object" ? e0 : new Error(String(e0));
+    if (e.reason === "unavailable" || e.reason === "tools") throw e; // its own: says nothing of the connection
+    if (cut) { e.reason = cut; e.cut = true; }
+    else if (stopped) e.reason = "stopped";
+    else e.reason = await learnFailure(provider, failureReason(provider, e), e).catch(() => failureReason(provider, e));
+    throw e;
+  } finally {
+    watch.stop();
+  }
+}
+/** Every web address in a value (a search result's text or its structured form): `url` fields and http(s) addresses in strings. */
+function addressesIn(v, out, depth = 0) {
+  if (depth > 8 || out.size > 2000) return;
+  if (typeof v === "string") { for (const m of v.matchAll(/https?:\/\/[^\s"'<>\\`\])}]+/g)) out.add(m[0].replace(/[.,;:!?]+$/, "")); return; }
+  if (Array.isArray(v)) { for (const x of v.slice(0, 500)) addressesIn(x, out, depth + 1); return; }
+  if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) { if (k === "url" && typeof x === "string") out.add(x.trim()); else addressesIn(x, out, depth + 1); }
+}
+/** What a WebSearch result says when search is not offered to this account or region ("only available in the US", and the like). */
+const SEARCH_UNAVAILABLE = /only available in|not available (?:in|for|on)|isn['’]t available|unavailable|not supported in|not enabled/i;
+const TOOL_USE_ID = /^[A-Za-z0-9_-]{1,120}$/; // a tool use's id as Claude Code streams it (toolu_…, srvtoolu_…)
+function researchClaude(bin, args, { input, cwd, seconds, onAbort, onStep }) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("BAKER_"))); // none of Baker's own settings or paths
+    const child = modelSpawn("claude", bin, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    const fail = (e) => { if (settled) return; settled = true; clearTimeout(timer); try { child.kill(); } catch {} reject(e); };
+    const timer = setTimeout(() => fail(new Error("timeout")), seconds * 1000);
+    onAbort(() => child.kill());
+    const searches = new Map(), results = new Set(), refusedSearch = []; // searches: each WebSearch tool use's id → the query its line said
+    let init = null, result = null, line = "", size = 0, writing = false;
+    const step = (p) => { try { onStep(p); } catch {} };
+    const take = (text) => {
+      if (!text.startsWith("{")) return;
+      let m; try { m = JSON.parse(text); } catch { return; }
+      if (!m || typeof m !== "object") return;
+      if (m.type === "system" && m.subtype === "init" && !init) {
+        init = { tools: Array.isArray(m.tools) ? m.tools.map(String) : null, mcp: Array.isArray(m.mcp_servers) ? m.mcp_servers.length : 0 };
+        const extra = init.tools ? init.tools.filter((t) => !RESEARCH_TOOLS.includes(t)) : ["(no list)"];
+        if (extra.length || init.mcp) return fail(Object.assign(new Error("research tools"), { reason: "tools", tools: (init.tools || []).slice(0, 40) }));
+        if (!init.tools.includes("WebSearch")) return fail(Object.assign(new Error("no web search"), { reason: "unavailable" }));
+        return;
+      }
+      if (!init) return; // nothing is read before the tools were seen
+      if (m.type === "assistant" && Array.isArray(m.message?.content)) {
+        for (const c of m.message.content) {
+          if (c?.type === "tool_use" && c.name === "WebSearch" && typeof c.id === "string") {
+            // The tool use's id goes with its line, so a query that comes in a later event for the same search redraws the same
+            // row (spec §14.3, L1). It goes only to this request's progress lines: never logged, kept or sent anywhere else.
+            const query = typeof c.input?.query === "string" ? c.input.query.replace(/[\u0000-\u001f]+/g, " ").trim().slice(0, 300) : "";
+            const id = TOOL_USE_ID.test(c.id) ? c.id : null;
+            if (!searches.has(c.id)) { searches.set(c.id, query); step({ search: { ...(id && { id }), query } }); }
+            else if (id && query && query !== searches.get(c.id)) { searches.set(c.id, query); step({ search: { id, query } }); }
+          } else if (searches.size && !writing && (c?.type === "text" || (c?.type === "tool_use" && c.name === "StructuredOutput"))) { writing = true; step({ phase: "writing" }); }
+        }
+      } else if (m.type === "user") {
+        const content = Array.isArray(m.message?.content) ? m.message.content : [];
+        for (const c of content) {
+          if (c?.type !== "tool_result" || !searches.has(c.tool_use_id)) continue;
+          if (c.is_error) { const said = typeof c.content === "string" ? c.content : JSON.stringify(c.content || ""); if (SEARCH_UNAVAILABLE.test(said)) refusedSearch.push(c.tool_use_id); continue; }
+          addressesIn(c.content, results);
+          if (m.tool_use_result !== undefined) addressesIn(m.tool_use_result, results); // the structured form, where Claude Code gives it
+        }
+      } else if (m.type === "result") result = m;
+    };
+    child.stdout.on("data", (c) => {
+      if (settled) return;
+      size += c.length;
+      if (size > 16 * 1024 * 1024) return fail(new Error("no result"));
+      line += c.toString("utf8");
+      let at;
+      while (!settled && (at = line.indexOf("\n")) >= 0) { const one = line.slice(0, at).trim(); line = line.slice(at + 1); take(one); }
+    });
+    let errText = "";
+    child.stderr.on("data", (c) => { if (errText.length < 8000) errText += c; });
+    child.on("error", (e) => fail(e.code === "ENOENT" ? new Error("not installed") : e));
+    child.on("close", (code) => {
+      if (settled) return;
+      if (line.trim()) take(line.trim());
+      if (settled) return;
+      settled = true; clearTimeout(timer);
+      if (!result) return reject(claudeFailure(null, errText, code));
+      if (!init) return reject(Object.assign(new Error("research tools"), { reason: "tools", tools: null })); // its tools were never shown: not used
+      if (result.is_error || !result.structured_output || typeof result.structured_output !== "object") {
+        if (searches.size && refusedSearch.length === searches.size) return reject(Object.assign(new Error("no web search"), { reason: "unavailable" }));
+        return reject(claudeFailure(result, errText, code));
+      }
+      if (searches.size && refusedSearch.length === searches.size && !results.size) return reject(Object.assign(new Error("no web search"), { reason: "unavailable" }));
+      if (!writing && searches.size) step({ phase: "writing" });
+      const u = result.usage && typeof result.usage === "object" ? result.usage : null, n = (v) => (Number.isFinite(v) ? v : 0);
+      const requests = u?.server_tool_use && Number.isFinite(u.server_tool_use.web_search_requests) ? u.server_tool_use.web_search_requests : null;
+      resolve({ output: result.structured_output, results: [...results], searches: searches.size, searchRequests: requests,
+        costUsd: typeof result.total_cost_usd === "number" ? result.total_cost_usd : null, ms: typeof result.duration_ms === "number" ? result.duration_ms : null,
+        tokens: u ? { in: n(u.input_tokens) + n(u.cache_creation_input_tokens), cached: n(u.cache_read_input_tokens), out: n(u.output_tokens) } : null,
+        turns: Number.isInteger(result.num_turns) ? result.num_turns : null });
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(input);
+  });
+}
+
 /** Why Claude Code gave no answer, as it said it: its result's own words (it answers "Not logged in · Please run /login"
  *  and the like as an error result), else the first line it wrote to stderr. The message is a reason Baker knows
  *  (dev-server.mjs WHY), the detail what Claude Code said, for the person and for the log. */
@@ -1141,6 +1278,23 @@ async function runCodex(provider, { system, input, schema, cwd, seconds, onAbort
 }
 
 // ── OpenAI-compatible chat completions ──────────────────────────────────────
+/** M-1: what the designer is told when the model read clearly less than Baker sent (W1). Shown in the chat with the answer. */
+export const INPUT_CUT_WORDS = "The model may not have read all of this request: it reported reading much less than Claudesign sent, so its answer may rest on only part of it. A model set up to take longer requests avoids this.";
+// Usual tokenizers average 3 to 5 characters a token on prose, markup and code (an estimate, not measured here; other
+// languages and pictures only add tokens), so 8 a token is a floor a tokenizer difference should not cross. Below it by
+// more than CUT_MARGIN tokens, the request was cut. Nothing is said for a small request, or when the server reports nothing.
+const CUT_CHARS_PER_TOKEN = 8, CUT_MARGIN = 256;
+/** The characters of text in a chat request's messages (pictures not counted: they only add to what the server reports). */
+const textChars = (messages) => (messages || []).reduce((n, m) => n + (typeof m.content === "string" ? m.content.length
+  : Array.isArray(m.content) ? m.content.reduce((k, p) => k + (p?.type === "text" && typeof p.text === "string" ? p.text.length : 0), 0) : 0), 0);
+/** { reported, floor } when the server's usage.prompt_tokens is clearly below what `chars` of text can be; else null.
+ *  Absent, zero or not a number: null (Ollama and others may not report it). */
+export function inputCut(usage, chars) {
+  const reported = usage && typeof usage === "object" ? usage.prompt_tokens : undefined;
+  if (!Number.isFinite(reported) || reported <= 0) return null;
+  const floor = Math.floor((Number(chars) || 0) / CUT_CHARS_PER_TOKEN);
+  return reported + CUT_MARGIN <= floor ? { reported, floor } : null;
+}
 async function runOpenAI(provider, { system, input, schema, seconds, onAbort, images = [] }) {
   trustThisMac(); // before its first outside call (M-c)
   // Pictures go beside the text as image parts (data: addresses: nothing is fetched from anywhere).
@@ -1152,7 +1306,8 @@ async function runOpenAI(provider, { system, input, schema, seconds, onAbort, im
   onAbort(() => control.abort());
   const headers = { "content-type": "application/json" };
   if (key) headers.authorization = `Bearer ${key}`;
-  const ask = (body) => modelFetch(`${provider.baseUrl}/chat/completions`, { method: "POST", headers, signal: control.signal, redirect: "error", body: JSON.stringify({ model: provider.model, ...body }) });
+  let sent = 0; // the characters of text in the request last sent (M-1): what the model says it read is set against it
+  const ask = (body) => { sent = textChars(body.messages); return modelFetch(`${provider.baseUrl}/chat/completions`, { method: "POST", headers, signal: control.signal, redirect: "error", body: JSON.stringify({ model: provider.model, ...body }) }); };
   try {
     // First with the schema enforced by the server. A server that only knows "answer in JSON"
     // refuses that; then ask again with the schema written into the instructions instead.
@@ -1170,7 +1325,10 @@ async function runOpenAI(provider, { system, input, schema, seconds, onAbort, im
     if (!output || typeof output !== "object" || Array.isArray(output)) throw new Error("no result");
     // The schema is the contract: a server that did not enforce it may have left a field out.
     for (const key of schema.required || []) if (!(key in output)) throw new Error("no result");
-    return { output, costUsd: null }; // the API reports tokens, not money
+    // M-1: a server whose context is smaller than the request (a local model's default, often) may drop part of it and
+    // answer anyway. When it says how much it read, and that is clearly less than was sent, the designer is told (F6).
+    const cut = inputCut(data?.usage, sent);
+    return { output, costUsd: null, ...(cut ? { note: INPUT_CUT_WORDS, cut } : {}) }; // the API reports tokens, not money
   } catch (e) {
     throw e.name === "AbortError" ? new Error("timeout") : e;
   } finally {
@@ -1197,7 +1355,8 @@ function forAnthropic(schema) {
 
 /** One request to the Messages API, streamed (a long answer is not cut by a timeout on the way), read to its end.
  *  The instructions are the cached part: the same for every request of a kind, so a second request within five minutes
- *  pays a twentieth for them. Pictures and PDFs go beside the text as content blocks. The answer is held to the schema. */
+ *  pays the model's cache-read price for them (ANTHROPIC_PRICES, its third figure). Pictures and PDFs go beside the text
+ *  as content blocks. The answer is held to the schema. */
 async function runAnthropic(provider, { system, input, schema, seconds, usd, onAbort, images = [], onStep = () => {} }) {
   trustThisMac(); // before its first outside call (M-c)
   const auth = await anthropicAuth(provider);

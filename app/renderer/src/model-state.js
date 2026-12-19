@@ -16,6 +16,8 @@
 //   (L-g). online and offline fire in Chrome only, never in the Mac app (M-j), so nothing relies on them.
 // A `checking: true` answer is asked again once, with checkNow().
 
+import { CHECK_REFUSED } from "./model-words.mjs";
+
 /** The statuses that turn a request off (§6). `unknown` and `limit` never do. */
 export const OFF = ["not-installed", "signed-out", "not-set-up", "update-needed", "offline"];
 /** The statuses only the model's owner can end (`ready` in /api/models: "set up"): an option with one cannot be chosen. */
@@ -25,6 +27,9 @@ const POLL_MS = 30000, AUTO_FLOOR_MS = 10000, FOLLOW_MS = 3000, FOLLOW_FOR_MS = 
 let last = null; // the last answer the server gave, as plain data
 const subs = new Set();
 let started = false, lastForced = -Infinity, cameFromOutside = false, token = null;
+/** The Mac app started Baker's server again under this page (Shell, shell-keep-edits-spec.md §3; 2026-12-17): the token is per
+ *  run, so the old one is let go and the next check reads the new one; kept, every check would be refused. */
+export function forgetToken() { token = null; }
 const inFlight = new Map(); // one check of each kind at a time: "wait" (GET ?wait=1), "net" ({network: true}), "clear" ({network: false})
 let following = null; // { timer, until }
 
@@ -44,7 +49,9 @@ export function chosen(id) {
 
 /** Ask the server again. With no argument, every program and key is asked again (GET ?wait=1, no connection check: D1).
  *  {network: true} is an explicit press (Check again, Add on the artifact way): the same, plus one connection check of at most
- *  3 s (L-a). {network: false} clears a learned offline and probes nothing (L-g). One of each in flight; gives the state. */
+ *  3 s (L-a). {network: false} clears a learned offline and probes nothing (L-g). One of each in flight; gives the state.
+ *  When the server refused the page's token twice (a 403, then a fresh token and a 403 again), it gives the last state with
+ *  `refused`: CHECK_REFUSED's sentence, for the caller to say where the press was (F6). */
 export function checkNow({ network } = {}) { return force(network === true ? "net" : network === false ? "clear" : "wait"); }
 
 /** The plain read, now: the state as the server holds it, asking no program, key or connection again. For what the server has
@@ -115,17 +122,25 @@ function force(kind, again = false) {
   if (inFlight.has(kind)) return inFlight.get(kind);
   lastForced = performance.now();
   const run = (async () => {
+    let refused = "";
     try {
       let res;
       if (kind === "wait") res = await fetch("/api/model/state?wait=1");
       else {
-        token ||= (await (await fetch("/api/session")).json()).token;
-        res = await fetch("/api/model/check", { method: "POST", headers: { "content-type": "application/json", "x-baker-token": token }, body: JSON.stringify({ network: kind === "net" }) });
+        const post = async () => {
+          token ||= (await (await fetch("/api/session")).json()).token;
+          return fetch("/api/model/check", { method: "POST", headers: { "content-type": "application/json", "x-baker-token": token }, body: JSON.stringify({ network: kind === "net" }) });
+        };
+        res = await post();
+        // A 403 is a token from an earlier run of Baker's server (it is per run): the server started again under this page with
+        // no `started` to forgetToken(), as in a browser, or while this check was in flight. The token is read again once and the
+        // check sent once more; a second 403 keeps the last answer, and the promise carries why (F6). No other status is retried.
+        if (res.status === 403) { token = null; res = await post(); if (res.status === 403) refused = CHECK_REFUSED; }
       }
       if (res.ok) take(await res.json(), again);
     } catch {} // Baker not answering: the last answer stands
     finally { inFlight.delete(kind); }
-    return last;
+    return refused ? { ...last, refused } : last;
   })();
   inFlight.set(kind, run);
   return run;

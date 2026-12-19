@@ -13,8 +13,6 @@ export default {
   timeoutMs: 10 * 60 * 1000,
   timedOut: "No word from Claude after 10 minutes. If Terminal is still working, this updates when you open Share again; otherwise sync again.",
   init(ctx) { canvas = ctx.claudeCanvas; },
-  // For the record of runs: Claude Code, with the model Baker starts it with for a sync.
-  run: () => ({ kind: "canvas-sync", type: "claude-cli", model: canvas.model() }),
   async way(flow) { return (await canvas.twoWay(flow)) ? "two" : "one"; },
   async offers(flow) { const two = await canvas.twoWay(flow); return { sync: true, pull: two, comments: true, open: true, forget: true, label: true }; },
   // Share's words for it: the ones the Claude card had before it was a destination, unchanged.
@@ -50,9 +48,8 @@ export default {
   },
   async sync(flow, { label, who, origin, job }) {
     const done = await canvas.sync(flow, label, who, origin);
-    if (done.ran) job.ran = true; // Claude Code was started (here, or in a window): a run, however it ends
     // A reason the model state words (MS-3: Claude Code's state, the network) is passed on as it is.
-    if (done.code) throw Object.assign(new Error(done.text), { refusal: true, costUsd: done.costUsd, reason: done.reason || (done.code === 409 && /edited on Claude/.test(done.text) ? "changed" : done.code === 409 && /Another file/.test(done.text) ? "busy" : "failed") });
+    if (done.code) throw Object.assign(new Error(done.text), { refusal: true, reason: done.reason || (done.code === 409 && /edited on Claude/.test(done.text) ? "changed" : done.code === 409 && /Another file/.test(done.text) ? "busy" : "failed") });
     if (done.data.started === "terminal") return { waiting: "terminal", firstTime: !!done.data.first };
     // The words Share said before it was a destination.
     const costUsd = done.data.costUsd;

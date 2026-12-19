@@ -1,0 +1,512 @@
+// “Search the web…”: a question the designer types, answered by one search Claude Code runs with WebSearch and nothing else,
+// holding nothing from the file (web access, phase 2; PLAN.md "Web research, phase 2", the owner’s “take all” of 2026-12-16;
+// spec-web-research.md §1–§10, its eight questions decided as recommended, “take all”, 2026-12-16; PRINCIPLES M1’s clause, M3,
+// M4, M5, D10). The server’s side is /api/web/search and app/web-research.mjs.
+//
+// Why a module of its own beside web-pages.js, not more of it: a page is read by Baker and lives in the composer only; an answer
+// is a model run that lives in the chat (its progress block and its card) and goes into the composer only by Add to request.
+// What the two share is the composer’s “+” menu, its chips row, its one limit of 3 web items and the preview card’s surface:
+// web-pages.js keeps those and makes one of these per composer (webPages → webResearch), so both chats, and every send path
+// that already takes webPages.take()/body(), carry answers with no wiring of their own.
+//
+// What it holds: the menu row’s off reasons, the question field (phase 1’s address field, with its count and refusals), the run
+// (one progress block in the chat, Canvas’s chat-kit), the research card (Add to request, Dismiss, its kept form), the answer
+// chips and their preview, the pills of a sent message, and what a chat keeps (never the answer, D7). Nothing of an answer is
+// kept anywhere but in this page’s memory (decision 4). Every word of the answer and its sources is drawn as text, never as
+// markup, a link or anything loaded (D10).
+//
+// Importing it does nothing; the checks and the words are plain functions, so a check reads them in Node.
+
+import { icon } from "./icons.js";
+import { spinner, SHOW_AFTER, SHOWN_AT_LEAST } from "./busy.js";
+import { modelState } from "./model-state.js";
+import { wordsFor, sayFor, MODEL_WORDS } from "./model-words.mjs";
+import { heldByText } from "./strip-code.mjs";
+
+/** The limits the page knows (app/web-research.mjs RESEARCH): a question of 500 characters, its count drawn from 450; 3 web
+ *  items a request, pages and answers together (decision 3). */
+/** The card’s rise (styles.css run-rise, 140 ms), with room for the frame it starts in: after it the card holds still. */
+export const RISE_MS = 200;
+export const LIMITS = Object.freeze({ question: 500, countFrom: 450, items: 3 });
+
+// ── The words (spec §1.1, §2, §3, §4, §5, §6, §8; W1, W4) ─────────────────────────────────────────────────────────────────
+/** The one limit’s sentence (§1.1 row 5, §1.2, §4.3): on both menu rows and on Add to request. */
+export const LIMIT = "Up to 3 web items can go with a request: pages, sites and answers. Remove one to add another."; // a site is one of the 3 (spec-add-website.md §6; the server’s 422 says the same)
+export const ROW = "Search the web…";
+export const ROW_WORDS = Object.freeze({
+  offline: "Claudesign needs a network to search the web.", // after C3’s offline line (model-words.mjs), its single source
+  claude: "Searching the web uses Claude Code.", // before Claude Code’s own reason (sayFor)
+  unavailable: "Web search isn’t available on this Claude account. If you know the page, add it with Add a web page.",
+});
+export const FIELD_WORDS = Object.freeze({
+  label: "Question to search the web for", placeholder: "Ask a question to search the web",
+  hint: "Enter searches. Only this question is sent.",
+  hintTitle: "Enter searches the web with Claude Code. Only this question is sent: nothing from your file or design system.",
+});
+/** Refused before any call, in the field’s line (§2.3, §5.1). {n}: the question’s length. */
+export const REFUSED_WORDS = Object.freeze({
+  "too-long": "A question can be up to 500 characters. This one has {n}.",
+  code: "A question can’t hold code. Ask it in plain words.",
+  offline: "This computer is offline. Claudesign needs a network to search the web.",
+});
+/** After it started, in the block’s prose (§5.2). Claude Code’s own reasons are model-words.mjs’s (failedWords). */
+export const FAILED_WORDS = Object.freeze({
+  unavailable: "Web search isn’t available on this Claude account, so nothing was searched. If you know the page, add it with Add a web page.",
+  budget: "The search reached Claudesign’s limit for one search before it was done. Ask a narrower question.",
+  timeout: "The search took longer than 2½ minutes, so Claudesign stopped it. Try again, or ask a narrower question.",
+  "no-sources": "The search found no sources Claudesign could show, so there’s no answer. Try other words.",
+  code: "A question can’t hold code. Ask it in plain words.",
+  stopped: "Stopped before an answer came back. Nothing was kept.",
+  // Baker’s own stop when Claude Code offered more than web search, before any search (§14.1): the server’s RESEARCH_SAID.tools.
+  tools: "Claudesign stopped this search before it began, because Claude Code offered more than web search. Nothing was searched. If it happens again, tell whoever runs Claudesign.",
+});
+export const CARD_WORDS = Object.freeze({
+  kicker: "Web search",
+  trust: "An answer’s words aren’t trusted: they’re a model’s reading of search results. Check the sources before you rely on it. If you add it, the model is told to use it only as reference.",
+  unsure: "Not sure: ", sources: "Sources",
+  dismiss: "Dismiss", add: "Add to request",
+  added: "Added to the request below.", sent: "Sent with a request.", already: "It’s already in the request below.",
+  dismissed: "Dismissed. The answer isn’t kept.", reloaded: "The answer isn’t kept after Claudesign reloads. Search again to see it.",
+  copy: "Copy address", copied: "Copied.", notCopied: "It could not be copied here: select the text and press ⌘C.",
+  removedSaid: "Answer removed",
+});
+/** Why a source was left out (§4.2.6), one line per cause, in this order (LEFT_OUT’s): [one, many]. `limit` (past the 8 kept)
+ *  is last (§14.2). */
+export const LEFT_OUT_WORDS = Object.freeze({
+  results: ["{n} source was left out: it wasn’t among the search results.", "{n} sources were left out: they weren’t among the search results."],
+  private: ["{n} source was left out: its address leads to a computer or a private network.", "{n} sources were left out: their addresses lead to a computer or a private network."],
+  credentials: ["{n} source was left out: its address has a name and password in it.", "{n} sources were left out: their addresses have a name and password in them."],
+  scheme: ["{n} source was left out: it isn’t a web address.", "{n} sources were left out: they aren’t web addresses."],
+  limit: ["{n} source was left out: an answer lists at most 8 sources.", "{n} sources were left out: an answer lists at most 8 sources."],
+});
+/** The block’s words for a search (§3.1, §3.2): a row’s label, and the header while the answer is written. */
+export const BLOCK_WORDS = Object.freeze({ writing: "Writing the answer", stoppedRow: "stopped before this search" });
+
+export const sourcesWord = (n) => `${n} ${n === 1 ? "source" : "sources"}`;
+/** A search’s row, one form in every state (F11): Search for “{query}”. A query the stream gave empty is “Search the web”. */
+export const searchLabel = (query) => { const q = String(query ?? "").replace(/\s+/g, " ").trim(); return q ? `Search for “${q}”` : "Search the web"; }; // no query: no empty “” (W3, §14.3); its header reads “Searching the web”
+/** The question’s count at the line’s right (§2.1): from 450 characters, “468 of 500”; nothing below. */
+export const countOf = (n) => (n >= LIMITS.countFrom ? `${n} of ${LIMITS.question}` : "");
+const thousands = (n) => n.toLocaleString("en-US");
+
+// ── The question (§2.3): the server’s own normal form (app/web-research.mjs checkQuestion), so the count is the server’s ─────
+/** A typed question as the server will read it: line breaks as \n, control characters as spaces, trimmed. */
+export const normalQuestion = (raw) => String(raw ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, (c) => (c === "\x1b" ? c : " ")).trim();
+/** null: nothing to do (empty); { refused: "too-long", count } or { refused: "code" }; or { question }. The text rule is #39’s
+ *  (strip-code.mjs heldByText), one rule with the server (D11, D12). */
+export function checkQuestion(raw) {
+  const q = normalQuestion(raw);
+  if (!q) return null;
+  if (q.length > LIMITS.question) return { refused: "too-long", count: q.length };
+  if (heldByText(q)) return { refused: "code" };
+  return { question: q };
+}
+
+// ── Claude Code, as the state says it (§1.1 rows 1 to 3) ───────────────────────────────────────────────────────────────
+/** Claude Code’s own reason for the search to be off, from the state: { reason } or null (ready, unknown or still checking turn
+ *  nothing off). Its program as the connect row reads it (programs["claude-code"]), else a listed Claude Code model’s entry.
+ *  One rule with the server (§14.5, models.mjs refusalOf): models off, or not installed, signed out (an expired sign-in
+ *  included), not set up, needs an update. Never a key account (its words are about artifacts; a search can run) or the usage
+ *  limit (a guess from an earlier call: a run that meets it says so in its block). */
+export function claudeCodeOff(state) {
+  const own = state?.programs?.["claude-code"], entry = (state?.providers || []).find((p) => p?.type === "claude-cli");
+  const from = own && typeof own.reason === "string" ? own : entry;
+  const reason = typeof from?.reason === "string" ? from.reason : null;
+  if (reason === "models-off") return { reason };
+  if (from && ["not-installed", "signed-out", "not-set-up", "update-needed"].includes(from.status) && reason) return { reason };
+  return null;
+}
+/** Why “Search the web…” is off now, ranked; only the first that holds (§1.1): models off, offline, Claude Code not ready, web
+ *  search refused for this account in this session, 3 web items. { why, rank } or null. total: the web items in the composer. */
+export function searchOff({ state = modelState(), unavailable = false, total = 0 } = {}) {
+  const cc = claudeCodeOff(state);
+  if (cc?.reason === "models-off") return { rank: 1, why: sayFor("models-off") };
+  if (state?.network?.status === "offline" || cc?.reason === "offline") return { rank: 2, why: `${wordsFor("offline").line} ${ROW_WORDS.offline}` };
+  if (cc) return { rank: 3, why: `${ROW_WORDS.claude} ${sayFor(cc.reason, { name: "Claude Code", until: cc.until ?? undefined, noSwitch: true })}` };
+  if (unavailable) return { rank: 4, why: ROW_WORDS.unavailable };
+  if (total >= LIMITS.items) return { rank: 5, why: LIMIT };
+  return null;
+}
+/** A refusal before any call, in the field’s line (§5.1): the server’s code, as words. */
+export function refusedWords(reason, count) {
+  if (reason === "too-long") return Number.isInteger(count) ? REFUSED_WORDS["too-long"].replace("{n}", String(count)) : REFUSED_WORDS["too-long"].replace(/ This one has \{n\}\.$/, ""); // W3: no empty count
+  if (reason === "code" || reason === "offline") return REFUSED_WORDS[reason];
+  if (reason === "models-off") return sayFor("models-off");
+  if (reason === "busy" || reason === "busy-here") return sayFor("busy-here");
+  if (reason === "unavailable") return ROW_WORDS.unavailable;
+  if (typeof reason === "string" && reason !== "no-answer" && Object.hasOwn(MODEL_WORDS, reason)) return `${ROW_WORDS.claude} ${sayFor(reason, { name: "Claude Code", noSwitch: true })}`;
+  return sayFor("no-answer"); // `fields`, and anything else: never a designer’s doing
+}
+/** A failure after the start, in the block’s prose (§5.2): Baker’s words for its own codes, Claude Code’s for its own (noSwitch:
+ *  choosing another model doesn’t help, research always runs on Claude Code). */
+export function failedWords(reason) {
+  if (typeof reason === "string" && Object.hasOwn(FAILED_WORDS, reason)) return FAILED_WORDS[reason];
+  if (typeof reason === "string" && Object.hasOwn(MODEL_WORDS, reason)) return sayFor(reason, { name: "Claude Code", noSwitch: true });
+  return sayFor("no-answer", { name: "Claude Code" });
+}
+/** The left-out lines (§4.2.6), in their order; none for a cause with 0. */
+export const leftOutLines = (leftOut) => Object.keys(LEFT_OUT_WORDS).flatMap((k) => {
+  const n = leftOut && Number.isInteger(leftOut[k]) && leftOut[k] > 0 ? leftOut[k] : 0;
+  return n ? [LEFT_OUT_WORDS[k][n === 1 ? 0 : 1].replace("{n}", String(n))] : [];
+});
+
+// ── What the server answered (§11.4): read as plain data; the page draws what it gets ────────────────────────────────────
+const str = (v, n) => (typeof v === "string" && v.length <= n ? v : null);
+const isWeb = (u) => { try { const x = new URL(u); return (x.protocol === "http:" || x.protocol === "https:") && !!x.hostname && !x.username && !x.password; } catch { return false; } };
+/** A 200 from /api/web/search: { question, answer, sources: [{ title, url, host }], unsure?, cut?, leftOut, searches }, or null
+ *  when it is not that shape (a source not a web address included: nothing is drawn of an answer that isn’t). */
+export function answerOf(a) {
+  if (!a || typeof a !== "object" || Array.isArray(a)) return null;
+  const answer = str(a.answer, 20000), question = str(a.question, 2000);
+  if (!answer || !answer.trim() || question === null || !Array.isArray(a.sources) || !a.sources.length || a.sources.length > 8) return null;
+  const sources = [];
+  for (const s of a.sources) {
+    if (!s || typeof s !== "object" || typeof s.url !== "string" || !isWeb(s.url) || (s.title !== undefined && typeof s.title !== "string") || (s.host !== undefined && typeof s.host !== "string")) return null;
+    const host = (s.host || new URL(s.url).hostname).replace(/^www\./i, "").replace(/^\[|\]$/g, "");
+    sources.push({ title: String(s.title || "").replace(/[\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 300), url: s.url, host });
+  }
+  const leftOut = Object.fromEntries(Object.keys(LEFT_OUT_WORDS).map((k) => [k, Number.isInteger(a.leftOut?.[k]) && a.leftOut[k] > 0 ? a.leftOut[k] : 0]));
+  const unsure = typeof a.unsure === "string" && a.unsure.trim() ? a.unsure.slice(0, 2000) : null;
+  return { question, answer, sources, ...(unsure ? { unsure } : {}), ...(a.cut === true ? { cut: true } : {}), leftOut, searches: Number.isInteger(a.searches) && a.searches >= 0 ? a.searches : 0 };
+}
+/** An answer’s text as parts: plain text, and each citation “[2]” or “[1, 3]” on its own (§4.2.3). */
+export function citeParts(text) {
+  const out = [], re = /\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]/g;
+  let at = 0, m;
+  while ((m = re.exec(text))) { if (m.index > at) out.push({ text: text.slice(at, m.index) }); out.push({ cite: m[0], n: m[1].split(",").map((x) => Number(x.trim())) }); at = m.index + m[0].length; }
+  if (at < text.length) out.push({ text: text.slice(at) });
+  return out;
+}
+
+// ── What goes with a request, and what a chat keeps (§4.5, §6; D7) ────────────────────────────────────────────────────────
+/** What a request sends of an answer (the server’s readResearch takes it): its question, answer and sources’ titles and addresses. */
+export const sendOf = (items) => items.map((it) => ({ question: it.question, answer: it.answer, sources: it.sources.map((s) => ({ title: s.title, url: s.url })) }));
+/** What the designer’s message keeps of them (its pills): the question and the sources’ titles; never the answer or an address. */
+export const shownOf = (items) => items.map((it) => ({ question: it.question, sources: it.sources.map((s) => s.title || s.host).filter(Boolean) }));
+/** A research message as a chat keeps it (spec §6, the server’s researchMessage): never the answer, the unsure text, a query or
+ *  an address. */
+export const keptOf = (m) => ({ role: "model", kind: "research", text: "", question: m.question, sources: (m.sources || []).map((s) => (typeof s === "string" ? s : s?.title || s?.host || "")).filter(Boolean),
+  searches: Number.isInteger(m.searches) ? m.searches : (m.steps || []).length, ended: m.ended || "failed", ...(m.ended === "failed" && typeof m.reason === "string" && { reason: m.reason }),
+  ...(Number.isFinite(m.worked) && m.worked >= 0 && { worked: Math.round(m.worked) }), ...(m.at && { at: m.at }) });
+/** The words that one source’s title, or titles, take in a pill’s tooltip (§4.5): titles only (D7). */
+const titlesOf = (r) => (Array.isArray(r?.sources) ? r.sources : []).map((s) => (typeof s === "string" ? s : s?.title || s?.host || "")).filter(Boolean);
+
+/** “Web search isn’t available on this Claude account”: remembered in this page’s memory for the rest of the session, for every
+ *  chat (§1.1 row 4, Q5); a reload forgets it. */
+let unavailable = false;
+
+// ── One composer’s answers ────────────────────────────────────────────────────────────────────────────────────────────
+/** deps: { h, kit (the chat’s chatKit), post(url, body, signal, onProgress) → Response, id, button() → the “+”, focusText(),
+ *  changed() → the chips row is drawn again, total() → the web items in the composer (pages and answers), say(words) → the shared
+ *  live region, notify(words), card: { open(owner, inner, first), close(back), owner() } → web-pages.js’s preview surface,
+ *  host: { begin(m) → the message as stored in the chat, redraw(m), end(m), busy() → a request holds the composer,
+ *  canTake() → why the composer can’t take a chip, or null } }. */
+export function webResearch(deps) {
+  const { h } = deps, host = deps.host || {};
+  const items = []; // the answer chips: { m, question, answer, sources, node, parts }
+  const talk = new Map(); // a whole-file talk’s answers, by file, as the pages’ talk (web-pages.js)
+  const cards = new Map(); // m → its card, for this session’s answers: painted in place, so its buttons keep the keyboard across a redraw
+  let fieldOpen = false, wait = null, runs = 0, idN = 0;
+
+  // ── The question field (§2): phase 1’s block, kept while it is open ────────────────────────────────────────────────────
+  const hintId = `${deps.id}-research-hint`;
+  const input = h("input", { type: "text", class: "web-question", autocomplete: "off", spellcheck: "true", autocapitalize: "sentences",
+    placeholder: FIELD_WORDS.placeholder, "aria-label": FIELD_WORDS.label, "aria-describedby": hintId });
+  const ico = h("span", { class: "web-ico" }, icon("search"));
+  const cancel = h("button", { type: "button", class: "web-cancel", "aria-label": "Cancel", title: "Cancel (Esc)", onclick: () => closeField(true) }, icon("close", { size: 12 }));
+  const box = h("div", { class: "web-box" }, ico, input, cancel);
+  const hintText = h("span", { class: "text" }), count = h("span", { class: "web-qcount" });
+  const hint = h("div", { class: "web-hint", id: hintId, "aria-live": "polite" });
+  const block = h("div", { class: "web-field research" }, box, hint);
+  let invalid = false;
+  function showHint(reason) {
+    invalid = !!reason;
+    box.classList.toggle("invalid", invalid);
+    if (reason) { input.setAttribute("aria-invalid", "true"); hintText.textContent = reason; hint.title = reason; hint.replaceChildren(icon("info", { size: 12 }), hintText, count); }
+    else { input.removeAttribute("aria-invalid"); hintText.textContent = FIELD_WORDS.hint; hint.title = FIELD_WORDS.hintTitle; hint.replaceChildren(hintText, count); }
+    paintCount();
+  }
+  function paintCount() { const t = countOf(normalQuestion(input.value).length); if (count.textContent !== t) count.textContent = t; }
+  showHint(null);
+  input.addEventListener("input", () => { if (invalid) showHint(null); else paintCount(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    // Enter and Esc stop at the field: Enter never submits the composer’s form, Esc never steps out of the selection (C5).
+    if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); enter(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeField(true); }
+  });
+  const leave = () => setTimeout(() => { if (fieldOpen && !wait && !input.value.trim() && !block.contains(globalThis.document?.activeElement)) closeField(false); }, 0);
+  input.addEventListener("blur", leave);
+  cancel.addEventListener("blur", leave);
+
+  function openField() {
+    deps.card?.close();
+    if (!fieldOpen) { fieldOpen = true; input.value = ""; showHint(null); deps.changed(); }
+    input.focus();
+  }
+  /** Esc, Cancel, or the field left empty: closed with nothing sent. While it waits for the server, the post is given up. */
+  function closeField(back) {
+    if (!fieldOpen) return;
+    if (wait) { wait.ctrl.abort(); endWait(); }
+    fieldOpen = false; input.value = ""; showHint(null);
+    deps.changed();
+    if (back) deps.button()?.focus();
+  }
+  function enter() {
+    if (wait) return; // waiting for the server: Enter again does nothing (F5)
+    const got = checkQuestion(input.value);
+    if (!got) return; // empty: nothing happens
+    const off = got.refused ? null : searchOff({ unavailable });
+    const why = got.refused ? refusedWords(got.refused, got.count) : off && off.rank <= 4 ? off.why : host.busy?.() ? sayFor("busy-here") : null; // a reason that came on since the menu opened; a request running here, said before asking (F6), as the server’s 409 busy
+    if (why) { showHint(why); input.select(); return; } // the field keeps its text, selected, and the focus
+    search(got.question, deps.about?.());
+  }
+  // ── Busy on the field (F5): nothing before 180 ms, then the spinner in the icon’s place for at least 300 ms ───────────────
+  function startWait(ctrl) {
+    wait = { ctrl, shownAt: 0, timer: setTimeout(() => { if (wait?.ctrl === ctrl) { wait.shownAt = performance.now(); ico.replaceChildren(spinner()); } }, SHOW_AFTER) };
+    input.readOnly = true; block.setAttribute("aria-busy", "true");
+  }
+  async function waitShown() { for (let left; wait?.shownAt && (left = wait.shownAt + SHOWN_AT_LEAST - performance.now()) > 0;) await new Promise((r) => setTimeout(r, left)); }
+  function endWait() { if (!wait) return; clearTimeout(wait.timer); wait = null; input.readOnly = false; block.removeAttribute("aria-busy"); ico.replaceChildren(icon("search")); }
+
+  // ── The run (§2.2, §3): one progress block in the chat (F12, F15, F16) ───────────────────────────────────────────────────
+  /** where: the chat the question was typed in (deps.about() at Enter): its block starts there, whichever file is open when
+   *  the server accepts (§2.2). */
+  async function search(question, where) {
+    const run = ++runs, ctrl = new AbortController();
+    startWait(ctrl);
+    let m = null, accepting = null;
+    const draft = { role: "model", kind: "research", text: "", question, steps: [], pending: true, since: Date.now(), stop: () => ctrl.abort() };
+    const cur = () => m || draft;
+    // Accepted: the server’s { accepted } line, or failing it the first search or phase. The field closes once its spinner has
+    // shown its 300 ms, the block starts in the chat it was typed in, and the focus goes to the prompt’s text.
+    const accept = () => accepting ||= (async () => {
+      await waitShown();
+      if (run !== runs || ctrl.signal.aborted) return;
+      if (host.busy?.()) { ctrl.abort(); endWait(); showHint(sayFor("busy-here")); input.select(); return; } // a request started meanwhile: one pending message a chat (F15)
+      endWait();
+      fieldOpen = false; input.value = ""; showHint(null);
+      draft.since = Date.now();
+      m = host.begin ? host.begin(draft, where) || draft : draft;
+      deps.changed();
+      deps.focusText();
+    })();
+    const progress = (p) => {
+      if (!p || typeof p !== "object") return;
+      if (p.accepted === true) return void accept();
+      const t = cur();
+      if (p.search && typeof p.search === "object") {
+        // A line for a search already drawn (the same id) gives its query later: the same row takes it in place, at the same
+        // height (§14.3, L1). The server sends no id today: each line is a new search.
+        const id = typeof p.search.id === "string" && p.search.id ? p.search.id : null, same = id && t.steps.find((s) => s.id === id);
+        if (same) { if (String(p.search.query ?? "").trim()) same.label = searchLabel(p.search.query); }
+        else {
+          for (const s of t.steps) if (s.status === "active") s.status = "done";
+          t.steps.push({ kind: "search", label: searchLabel(p.search.query), status: "active", ...(id && { id }) });
+        }
+        t.searches = t.steps.length;
+      } else if (p.phase === "writing") {
+        for (const s of t.steps) if (s.status === "active") s.status = "done";
+        t.phase = BLOCK_WORDS.writing;
+      } else return;
+      accept();
+      if (m) host.redraw?.(m);
+    };
+    let res = null, thrown = null;
+    try { res = await deps.post("/api/web/search", { question }, ctrl.signal, progress); } catch (e) { thrown = e; }
+    let out = null, reason = null, said = null;
+    if (thrown) reason = thrown.name === "AbortError" ? "stopped" : "no-answer";
+    else if (res.status === 200) { out = answerOf(await res.json().catch(() => null)); if (!out) reason = "form"; }
+    else { const a = await res.json().catch(() => null); reason = typeof a?.reason === "string" ? a.reason : "no-answer"; said = a; }
+    if (!m && !accepting && !out) { // refused before it started: in the field’s line, where the designer is looking (§2.2, F6); no block
+      if (reason === "stopped") return endWait();
+      await waitShown(); endWait();
+      if (reason === "unavailable") unavailable = true;
+      if (fieldOpen) { showHint(refusedWords(reason, said?.count)); input.focus(); input.select(); }
+      return;
+    }
+    if (!m) { await accept(); if (!m) return; } // a 200 before any line: it was accepted
+    if (reason === "tools") m.steps = []; // stopped before any search: no rows, so no header (§14.1)
+    for (const s of m.steps) if (s.status === "active") s.status = reason === "stopped" ? "waiting" : reason ? "failed" : "done";
+    if (reason === "stopped") for (const s of m.steps) if (s.status === "waiting" && !s.reason) s.reason = BLOCK_WORDS.stoppedRow;
+    if (reason === "unavailable") unavailable = true;
+    Object.assign(m, { pending: false, stop: null, stopping: false, worked: Date.now() - m.since, searches: m.steps.length, phase: undefined });
+    if (out) {
+      Object.assign(m, { ended: "done", card: out, sources: out.sources.map((s) => s.title || s.host), summary: `Answer ready: ${sourcesWord(out.sources.length)}.` });
+    } else {
+      const leftOut = reason === "no-sources" && said?.leftOut && typeof said.leftOut === "object" ? said.leftOut : null;
+      Object.assign(m, { ended: reason === "stopped" ? "stopped" : "failed", reason, error: failedWords(reason), ...(leftOut && { leftOut }) });
+    }
+    host.end?.(m);
+  }
+
+  // ── The research card (§4) ────────────────────────────────────────────────────────────────────────────────────────────
+  /** Why Add to request is off now (§4.3), the first that holds; null when it is on. */
+  function addOff(m) {
+    if (items.some((it) => it.m === m)) return CARD_WORDS.already;
+    if (deps.total() >= LIMITS.items) return LIMIT;
+    return host.canTake?.() || null;
+  }
+  const textNode = (t) => globalThis.document.createTextNode(t);
+  /** The answer as text nodes only (D10): its citations as their own spans, not pressable (§4.2.3). */
+  const answerNodes = (text) => citeParts(text).map((p) => (p.cite ? h("span", { class: "rc-cite", "aria-label": `source ${p.n.join(", ")}` }, p.cite) : textNode(p.text)));
+  const copyButton = (s) => h("button", { type: "button", class: "rc-copy", "aria-label": `Copy the address of ${s.title || s.host}`, title: CARD_WORDS.copy,
+    onclick: async () => { try { await navigator.clipboard.writeText(s.url); deps.notify?.(CARD_WORDS.copied); } catch { deps.notify?.(CARD_WORDS.notCopied); } } }, icon("copy"));
+  /** A source’s row (§4.2.7): its number, its title and host, Copy; kept (after a reload or a Dismiss): its number and title only. */
+  const sourceRow = (s, i, kept) => {
+    const title = typeof s === "string" ? s : s.title || s.host, host2 = typeof s === "string" || !s.title ? "" : s.host;
+    return h("div", { class: "rc-src", role: "listitem" }, h("span", { class: "rc-n" }, String(i + 1)),
+      h("div", { class: "rc-text" }, h("span", { class: "rc-title", title }, title), !kept && host2 && h("span", { class: "rc-host" }, host2)),
+      !kept && copyButton(s));
+  };
+  const line = (cls, text) => h("p", { class: cls }, icon("info", { size: 12 }), h("span", {}, text));
+  const sourcesList = (list, kept) => list.length > 0 && h("div", { class: "rc-sources" }, h("div", { class: "rc-label" }, CARD_WORDS.sources), h("div", { role: "list" }, ...list.map((s, i) => sourceRow(s, i, kept))));
+  /** The card’s parts: whole (this session) or kept (§6: after a reload or a Dismiss; the question and the titles, its line).
+   *  { nodes, parts }: parts are the whole card’s status line and buttons, painted in place. */
+  function cardParts(m, qid) {
+    const head = [h("div", { class: "rc-kicker" }, icon("search", { size: 12 }), h("span", {}, CARD_WORDS.kicker)), h("p", { class: "rc-question", id: qid, title: m.question }, m.question)];
+    if (!m.card) return { nodes: [...head, sourcesList(m.sources || [], true), line("rc-kept", m.dismissed ? CARD_WORDS.dismissed : CARD_WORDS.reloaded)].filter(Boolean), parts: null };
+    const c = m.card, parts = {
+      status: h("p", { class: "fix-status", "aria-live": "polite" }),
+      dismiss: h("button", { type: "button", class: "quiet fix-all rc-dismiss", onclick: () => dismiss(m) }, CARD_WORDS.dismiss),
+      add: h("button", { type: "button", class: "quiet fix-all rc-add", onclick: () => addToRequest(m) }, CARD_WORDS.add),
+    };
+    return { parts, nodes: [...head, h("div", { class: "rc-answer" }, ...answerNodes(c.answer)),
+      line("rc-trust web-trust", CARD_WORDS.trust),
+      c.unsure && h("p", { class: "rc-unsure" }, icon("info", { size: 12 }), h("span", {}, h("strong", {}, CARD_WORDS.unsure), c.unsure)),
+      ...leftOutLines(c.leftOut).map((t) => line("rc-left", t)),
+      sourcesList(c.sources, false),
+      h("div", { class: "fix-bar rc-acts" }, parts.status, parts.dismiss, parts.add)].filter(Boolean) };
+  }
+  /** The card of a message, made once for this session’s answer and painted in place after (its buttons keep the keyboard
+   *  across the chat’s redraw); the kept form is made each time, as it has nothing to keep. */
+  function cardOf(m) {
+    let c = cards.get(m);
+    if (!c) {
+      const qid = `${deps.id}-research-q-${++idN}`, { nodes, parts } = cardParts(m, qid);
+      c = { node: h("section", { class: "research-card", "aria-labelledby": qid }, ...nodes), qid, parts };
+      if (!parts) return c.node; // the kept form, made at each redraw: it never rises (a reload, another file’s chat), so it never moves
+      // The card rises in once (F8), when its answer arrives: the chat draws again by moving the same node, and a node put back
+      // in the page starts its animation again, so the rise is a class taken off once it has played; a redraw never moves it (L1).
+      c.node.classList.add("rise"); setTimeout(() => c.node.classList.remove("rise"), RISE_MS);
+      cards.set(m, c);
+    }
+    paintCard(m);
+    return c.node;
+  }
+  /** Add to request’s state and the status line, in place (§4.3): aria-disabled with its reason, never disabled (F7). */
+  function paintCard(m) {
+    const c = cards.get(m);
+    if (!c?.parts) return;
+    const why = addOff(m), { add, status } = c.parts;
+    if (why) { add.setAttribute("aria-disabled", "true"); add.title = why; } else { add.removeAttribute("aria-disabled"); add.removeAttribute("title"); }
+    const words = items.some((it) => it.m === m) ? CARD_WORDS.added : m.sentWith ? CARD_WORDS.sent : "";
+    if (status.textContent !== words) { status.textContent = words; status.title = words; }
+  }
+  const paintCards = () => { for (const m of cards.keys()) paintCard(m); };
+  function addToRequest(m) {
+    if (!m.card || addOff(m)) return;
+    items.push(build({ m, question: m.question, answer: m.card.answer, sources: m.card.sources }));
+    m.sentWith = false;
+    deps.changed(); // the chips row; every card’s Add (the limit) with it, and its status line, which says it (polite): said once
+    // The button keeps the focus (F5’s rule for a pressed control), now aria-disabled with its reason.
+  }
+  function dismiss(m) {
+    const it = items.find((x) => x.m === m);
+    if (it) remove(it, { focus: false, quiet: true });
+    const c = cards.get(m);
+    cards.delete(m);
+    Object.assign(m, { card: null, dismissed: true }); // the answer leaves the page’s memory (§4.4)
+    if (c) c.node.replaceChildren(...cardParts(m, c.qid).nodes); // the kept form, in place (§10: no motion)
+    deps.focusText();
+  }
+
+  // ── The answer chip (§4.5) and its preview ────────────────────────────────────────────────────────────────────────────
+  function build(it) {
+    const n = it.sources.length, cut = it.question.length > 40 ? `${it.question.slice(0, 39)}…` : it.question;
+    const name = h("button", { type: "button", class: "name", "aria-haspopup": "dialog", title: `${it.question}\n${sourcesWord(n)}. Press to see the answer.`, onclick: () => toggleCard(it) }, it.question);
+    const x = h("button", { type: "button", class: "web-remove", "aria-label": `Remove the answer to “${cut}”`, title: "Remove", onclick: () => remove(it) }, icon("close", { size: 12 }));
+    it.parts = { name, x };
+    it.node = h("span", { class: "file web-chip research" }, h("span", { class: "web-ico" }, icon("search")), name, h("span", { class: "dot", "aria-hidden": "true" }, "·"), h("span", { class: "meta" }, sourcesWord(n)), x);
+    return it;
+  }
+  function remove(it, { focus = true, quiet = false } = {}) {
+    const i = items.indexOf(it);
+    if (i < 0) return;
+    if (deps.card?.owner() === it) deps.card.close();
+    items.splice(i, 1);
+    deps.changed();
+    if (!quiet) deps.say?.(CARD_WORDS.removedSaid);
+    if (!focus) return;
+    const next = items[i] || items[i - 1];
+    if (next) next.parts.name.focus(); else deps.focusText();
+  }
+  function toggleCard(it) { if (deps.card?.owner() === it) deps.card.close(true); else openCard(it); }
+  /** The preview (§4.5): phase 1’s card, its body what the model gets of this answer. */
+  function openCard(it) {
+    const titleId = `${deps.id}-research-card-title`;
+    const region = h("div", { class: "web-text", tabindex: "0", role: "region", "aria-label": "The answer the model gets" }, ...answerNodes(it.answer));
+    const removeBtn = h("button", { type: "button", class: "quiet", onclick: () => remove(it) }, "Remove");
+    const inner = h("div", { class: "web-card research", role: "dialog", "aria-modal": "false", "aria-labelledby": titleId },
+      h("header", {},
+        h("div", { class: "web-head" },
+          h("div", { class: "web-title", id: titleId, title: it.question }, it.question),
+          h("div", { class: "web-addr" }, `${CARD_WORDS.kicker} · ${sourcesWord(it.sources.length)}`)),
+        h("button", { type: "button", class: "web-close", "aria-label": "Close", title: "Close (Esc)", onclick: () => deps.card.close(true) }, icon("close"))),
+      h("div", { class: "web-trust" }, icon("info", { size: 12 }), h("span", {}, CARD_WORDS.trust)),
+      region,
+      h("div", { class: "rc-sources" }, h("div", { class: "rc-label" }, CARD_WORDS.sources), h("div", { role: "list" }, ...it.sources.map((s, i) => sourceRow(s, i, false)))),
+      h("footer", { class: "web-foot" }, h("span", { class: "web-count" }, `${thousands(it.answer.length)} characters`), h("span", { class: "web-acts" }, removeBtn)));
+    deps.card?.open(it, inner, region);
+  }
+
+  // ── What the composer and the chats call ─────────────────────────────────────────────────────────────────────────────
+  /** Take the answers out of the composer for a request (as web-pages.js take): `send` for the body, `shown` for the designer’s
+   *  message, `back` for restore, `list` for sent(). Add is on again on each one’s card (§4.3). */
+  function take(flow = null, goesOn = false) {
+    const fresh = items.splice(0);
+    if (deps.card?.owner() && fresh.includes(deps.card.owner())) deps.card.close();
+    let list = fresh;
+    if (flow != null) {
+      if (fresh.length) talk.set(flow, fresh); else if (!goesOn) talk.delete(flow);
+      list = fresh.length ? fresh : talk.get(flow) || [];
+    }
+    if (fresh.length) deps.changed();
+    return { send: sendOf(list), shown: shownOf(list), back: fresh, list };
+  }
+  /** The answers a request’s body carries: each card says “Sent with a request.” (§4.3). Not at take(): a quick start takes the
+   *  composer’s answers and sends none of them. */
+  function sent(t) {
+    for (const it of t?.list || []) if (!it.m.sentWith) { it.m.sentWith = true; paintCard(it.m); }
+  }
+  /** A request not sent puts its answers back, before any added since, up to the limit; one already there is not doubled. */
+  function restore(t) {
+    const back = (t?.back || []).filter((it) => it.m.card && !items.some((x) => x.m === it.m));
+    if (!back.length) return;
+    for (const it of back) it.m.sentWith = false;
+    items.unshift(...back.slice(0, Math.max(0, LIMITS.items - deps.total())));
+    deps.changed();
+  }
+  /** The answers in the designer’s message (§4.5), after its pages: not pressable. */
+  const pills = (list) => (Array.isArray(list) ? list : []).filter((r) => r && typeof r.question === "string" && r.question).map((r) => {
+    const titles = titlesOf(r);
+    return h("span", { class: "file web-pill research", title: `${CARD_WORDS.kicker}: ${r.question}${titles.length ? `\nSources: ${titles.join("; ")}` : ""}` }, icon("search", { size: 12 }), h("span", { class: "name" }, r.question));
+  });
+  /** A research message in the chat (§3, §4, §6): its block, then the card, or the reason it ended without one, then its foot. */
+  function message(m) {
+    const ended = m.pending ? null : m.ended || (m.error ? "failed" : "done"), bad = ended === "failed" || ended === "stopped";
+    const words = bad ? (typeof m.error === "string" && m.error) || (ended === "stopped" ? FAILED_WORDS.stopped : failedWords(m.reason)) : "";
+    return h("div", { class: ["msg", "model", "research", bad && "error", m.pending && "pending"].filter(Boolean).join(" ") },
+      deps.kit.block(m, ""),
+      bad && h("p", { class: "said" }, words),
+      ...(bad && m.reason === "no-sources" ? leftOutLines(m.leftOut).map((t) => line("rc-left meta note", t)) : []),
+      ended === "done" && cardOf(m),
+      !m.pending && m.worked >= 1000 && h("div", { class: "foot" }, deps.kit.runNote("", { worked: m.worked })));
+  }
+
+  return {
+    openField, closeField, chips: () => items.map((it) => it.node), field: () => (fieldOpen ? block : null), fieldNodes: () => [block, ...items.map((it) => it.node)],
+    rowOff: () => searchOff({ unavailable, total: deps.total() }), count: () => items.length, waiting: () => !!wait,
+    take, sent, restore, pills, message, kept: keptOf, paintCards, cards: () => cards.size,
+  };
+}

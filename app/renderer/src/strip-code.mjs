@@ -204,3 +204,25 @@ export function quietCode(text) {
     return at >= 0 && risky(out.slice(at)) ? `${out.slice(0, at)} (changed)` : out;
   }).join("\n");
 }
+
+// ── What a model reads as reference (owner, 2026-12-17: "give edits the same quietCode and escape Review already uses … no new behaviour") ──
+// A design system's guidelines, its components' markup, its rules for screens, and a file's own components reach every model
+// call (an edit, several screens, a repair, Review, the brief, a build, the file's chat) only through quietReference, which is
+// Review's rule from before (reviewSafe) for every call:
+//   1. quietCode: a line written as a hand-edit log names a handler's change without its value (D12);
+//   2. the closing tag of every block Baker wraps a model's input in is escaped ("</fragment" becomes "<\/fragment"), so
+//      nothing in a reference can end its block early or open one. Only Baker's own block names, none of them an HTML
+//      element's, so a component's own markup keeps every closing tag; a name followed by a letter or "-" (a custom element
+//      such as <model-viewer>) is not a block's end and is kept.
+// It takes no code out of a system's markup: a <script> or onclick there reaches the model as it did Review's (taking it out
+// is a question for the owner). Clean text passes byte for byte. Markup a model is asked to change (a screen's fragment, a
+// design system's draft in its own chat) is not reference and does not pass here: the model writes it back.
+export const MODEL_BLOCKS = Object.freeze(["reference", "design-system-notes", "design-system", "screen", "screens", "screen-size", "measurements", "markup",
+  "fragment", "instruction", "hand-edits", "scope", "alone", "conversation", "you", "model", "edit", "step", "plan", "planned", "request", "answers",
+  "file-components", "component", "components", "components-not-shown", "attachments", "attachment", "document", "web-pages", "web-page", "web-site",
+  "web-research", "research", "question", "repair-screens", "repair-screen", "findings", "finding", "brief", "build", "built", "file", "page",
+  "readme", "tokens", "guidelines", "preview", "stylesheet"]);
+const BLOCK_END = new RegExp(`<\\/(${MODEL_BLOCKS.join("|")})(?![\\w-])`, "gi");
+export function quietReference(text) {
+  return quietCode(String(text ?? "")).replace(BLOCK_END, "<\\/$1");
+}

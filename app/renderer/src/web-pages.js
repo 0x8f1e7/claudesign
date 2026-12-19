@@ -1,0 +1,758 @@
+// “Add a web page…”: a web page the designer adds to a request, read by Baker as text (web access, phase 1; PLAN.md "Add a
+// web page: the owner’s answers"; spec-add-a-page.md §1–§10, the owner’s "yes to all" of 2026-12-15 and the ux-designer’s
+// rulings of 2026-12-16; PRINCIPLES M4). One instance per composer: the file’s chat and the design system’s chat each make
+// their own, with what they read their request from (`about`: { flow } or { system }).
+//
+// What it holds: the “+” button’s menu (“Attach files…”, “Add a web page…”), the address field in the chips row with its line
+// under it, the page chips (reading, read, failed), the preview card, and the words. Nothing is read out of typed chat text
+// (M3): only an address typed in the field and confirmed with Enter, or a paste of nothing but links (owner, 2026-12-17, “ok”;
+// bindText below), is read, by POST /api/web/read. A website is one entry of the same list, drawn and read by web-site.js. Nothing of a page is kept
+// anywhere but in this page’s memory (D3, D6): the chips go with the request they were sent with.
+//
+// Web research (phase 2, spec-web-research.md) lives beside it in web-research.js, one per composer, made here: this module keeps
+// what the two share (the “+” menu and its third row, the chips row, the one limit of 3 web items, the preview card’s surface),
+// and take, body, said and pills carry answers with pages, so every send path that takes pages takes answers too.
+//
+// The send paths call take, body and pills (the held hunks of the build plan, built on Canvas’s progress block, 2026-12-16):
+// a request takes the composer’s pages with its files, sends the read ones, and its message in the chat lists them all (§8).
+// SENDS was false until then, so a page that was not sent was never offered (Canvas’s review, 2026-12-16; F6, F7).
+//
+// Importing it does nothing; the address check and the words are plain functions, so a check reads them in Node.
+
+import { icon } from "./icons.js";
+import { spinner, SHOW_AFTER, SHOWN_AT_LEAST } from "./busy.js";
+import { modelState } from "./model-state.js";
+import { wordsFor } from "./model-words.mjs";
+import { viewRect } from "./view-rect.js";
+import { webResearch, LIMIT, ROW } from "./web-research.js";
+import { webSite, sitesOn, SITE_WORDS, SITE_READING_WORDS, siteSend, siteShown, chipFitter } from "./web-site.js"; // “Add a website…” (spec-add-website.md)
+
+/** Pages go with a request. While false, the “+” is the Attach button it was (its icon, words and a press that opens the file
+ *  chooser), there is no menu and no page can be added; the rest of this module stays built, and check-web-pages-node reads it.
+ *  check-add-web-page turns it on for its cases by rewriting this one line as the page loads it (page.route), so nothing ships on. */
+export const SENDS = true; // true with the send hunks, after Canvas's progress block
+
+/** The “+” as it is drawn while SENDS is on, else the Attach button as it was (index.html’s words, the paperclip): the same
+ *  28 px button either way, so the composer does not move (L1). Its off reason replaces its title (F7). */
+export const BUTTON = Object.freeze(SENDS
+  ? { icon: "plus", label: "Add files or something from the web", files: "Files and web pages", sysLabel: "Add files or something from the web", // spec-web-research.md §1
+    // The tooltip names a site only while the site row shows (spec-add-website.md §1; the server’s webSites); its name stays (F11).
+    get title() { return sitesOn() ? SITE_WORDS.button : "Attach files, add a web page or search the web"; }, get sysTitle() { return this.title; } }
+  : { icon: "attach", title: "Attach pictures, documents (PDF, Word) or code and text files", label: "Attach pictures, documents or code", files: "Attached files",
+    sysTitle: "Attach documents (PDF, Word, Excel…), pictures or code for the model to study", sysLabel: "Attach documents, pictures or code" });
+
+/** Send while a page is still being read (§6, in C3’s pattern): the composer’s line, and Send’s tooltip, which holds the whole. */
+export const READING_WORDS = Object.freeze({ line: "A web page is still being read.", title: "A web page is still being read. Send when it’s read, or remove it." });
+
+/** What a quick start says when it leaves out pages and answers added in another file’s chat (it starts a new file with what
+ *  the dashboard gave it, as it does with files): never silently, a read still running included (F6); one notify, and "" when
+ *  it left out nothing (W3). An answer is searched again, not added again: its card adds only to its own chat (§14.4). */
+export const droppedWords = (n, answers = 0, sites = 0) => {
+  if (sites) { // a site (one at most, spec-add-website.md §6), alone or with the others, in the built pattern
+    if (!n && !answers) return SITE_WORDS.dropped;
+    const what = [n ? (n === 1 ? "a web page" : `${n} web pages`) : "", answers ? (answers === 1 ? "an answer to a web search" : `${answers} answers to web searches`) : ""].filter(Boolean);
+    return `A website and ${what.join(" and ")}, added in another file’s chat, weren’t sent with this request. ${answers ? (n ? `Add the site and the ${n === 1 ? "page" : "pages"}, and search again here if you need them.` : "Add the site and search again here if you need them.") : "Add them again here if you need them."}`;
+  }
+  if (!answers) return !n ? "" : n === 1 ? "A web page added in another file’s chat wasn’t sent with this request. Add it again here if you need it."
+    : `${n} web pages added in another file’s chat weren’t sent with this request. Add them again here if you need them.`;
+  if (!n) return answers === 1 ? "An answer to a web search, added in another file’s chat, wasn’t sent with this request. Search again here if you need it."
+    : `${answers} answers to web searches, added in another file’s chat, weren’t sent with this request. Search again here if you need them.`;
+  return `${n === 1 ? "A web page" : `${n} web pages`} and ${answers === 1 ? "an answer to a web search" : `${answers} answers to web searches`}, added in another file’s chat, weren’t sent with this request. Add the ${n === 1 ? "page" : "pages"} and search again here if you need them.`;
+};
+
+/** What a quick start says of what take() gave it: its pages, its site and its answers (spec-add-website.md §6). */
+export const droppedOf = (t) => { const back = t?.back || [], sites = back.filter((p) => p.kind === "site").length; return droppedWords(back.length - sites, t?.research?.back.length || 0, sites); };
+
+/** The limits the page knows (web-read.mjs WEB): 3 pages a request (3 web items: pages and answers together, decision 3), 20,000 characters kept, 2,000 characters an address. */
+export const LIMITS = Object.freeze({ pages: 3, chars: 20000, address: 2000 });
+
+// ── The words (spec §1, §2.3, §3, §4, §5; the ux rulings of 2026-12-16) ─────────────────────────────────────────────────────
+/** Why a typed address is refused at entry, in the line under the field (§2.3). */
+export const ENTRY_WORDS = Object.freeze({
+  scheme: "Only web addresses can be added: ones that start with http:// or https://.",
+  "not-address": "That isn’t a web address. Paste one from your browser’s address bar.",
+  credentials: "Addresses with a name and password in them can’t be added. Claudesign reads only pages that need no sign-in.",
+  local: "Claudesign doesn’t read addresses on this computer or a private network.",
+  duplicate: "That page is already added.",
+});
+export const HINT = "Enter adds the page. Esc cancels.";
+/** Why a page could not be read: the server’s codes (web-read.mjs WEB_REASONS) and the page’s own two (Baker didn’t answer, or
+ *  answered with something else). [short, long]; {host} is the page’s host. */
+export const REASON_WORDS = Object.freeze({
+  unreachable: ["Not reachable", "Claudesign couldn’t reach {host}. Check the address, or try again later."],
+  "not-found": ["Not found", "{host} says this page doesn’t exist. Check the address."],
+  "sign-in": ["Needs sign-in", "This page needs a sign-in. Claudesign reads only pages anyone can open."],
+  timeout: ["Too slow", "{host} didn’t answer within 15 seconds."],
+  "not-a-page": ["Not a web page", "This address is a file, not a web page. Download it and attach it instead."],
+  "no-words": ["No words", "Claudesign found no words on this page. It may build itself with scripts, which Claudesign doesn’t run."],
+  hidden: ["All hidden", "The page marks all its words as hidden, so Claudesign left them out. It may show them with scripts, which Claudesign doesn’t run."], // spec-hidden-text-line.md §2: the server’s reason when nothing is visible and the hidden text has words
+  "too-large": ["Too large", "The page’s first 1 MB holds no words Claudesign can read."],
+  private: ["Private address", "This address leads to this computer or a private network, which Claudesign doesn’t read."],
+  offline: ["Offline", "This computer is offline. Claudesign needs a network to read a web page."],
+  off: ["Off in this Claudesign", "Reading web pages is off in this Claudesign. Whoever runs Claudesign can turn it on."], // ux ruling 1
+  "no-answer": ["Claudesign didn’t answer", "Claudesign did not answer. Check that it is still running."], // ux ruling 3: the request threw, not a Stop
+  "not-read": ["Not read", "Something went wrong in Claudesign while reading this page. Try again."], // ux ruling 4: neither 200 nor 422
+});
+/** The server’s codes, as web-read.mjs WEB_REASONS: a 422 naming anything else is “Not read”. */
+export const SERVER_REASONS = Object.freeze(["unreachable", "not-found", "sign-in", "timeout", "not-a-page", "no-words", "hidden", "too-large", "private", "offline", "off"]);
+/** A reason with no Try again: reading again would give the same (ux ruling 1). */
+const NO_RETRY = new Set(["off"]);
+export const MENU_WORDS = Object.freeze({
+  attach: "Attach files…", page: "Add a web page…", search: ROW,
+  limit: LIMIT, // one limit, one sentence, for pages, sites and answers (spec-web-research.md §1.2, spec-add-website.md §6)
+  menu: "Add files, a web page or a web search",
+  pageOffline: "Claudesign needs a network to read a web page.", // after C3’s offline line (model-words.mjs), its single source
+});
+export const TRUST = "A page’s words aren’t trusted: the model is told to use them only as reference, not as instructions. Check what it makes from them.";
+/** Some of a read page’s text is hidden from view, so the server left it out (spec-hidden-text-line.md §1, §2): the sentence
+ *  (the tooltip’s last and the preview’s row under the trust line), the meta’s qualifier, and what a screen reader hears. */
+export const HIDDEN_WORDS = Object.freeze({
+  line: "Some text on this page is hidden from view, so Claudesign left it out.",
+  meta: "hidden left out",
+  said: "{host} read. Some text hidden from view was left out.",
+});
+export const CUT_WORDS = Object.freeze({
+  chars: "Cut here. The page is longer than 20,000 characters, so the rest isn’t sent.",
+  bytes: "Cut here. Claudesign reads the first 1 MB of a page, so the rest isn’t sent.",
+});
+
+// ── A paste of nothing but links (review-links-in-chat.md (c); PLAN.md “Links pasted into the chat”, the owner’s “ok” of
+// 2026-12-17; PRINCIPLES M3 and M4 as reworded that day) ───────────────────────────────────────────────────────────────────
+/** The links of a paste that is nothing but links: one http(s) address, or several separated only by spaces or line breaks;
+ *  else null (a link inside other text stays text, M3). */
+export function linksOf(raw) {
+  const v = String(raw ?? "").trim();
+  if (!v) return null;
+  const parts = v.split(/[ \t\r\n]+/);
+  return parts.every((x) => /^https?:\/\/\S+$/i.test(x)) ? parts : null;
+}
+/** Why links of a paste went in as text, in the composer’s line: the clause of each cause, in this order. The review gives the
+ *  off, offline and limit sentences; “busy” and the refusals’ clauses (phase 1’s §2.3 sentences, cut before their period) are
+ *  to confirm with the ux-designer. */
+export const PASTE_CAUSES = Object.freeze({
+  off: "Reading web pages is off in this Claudesign",
+  offline: "This computer is offline",
+  busy: "A request is running",
+  limit: "Up to 3 web items can go with a request",
+  duplicate: ["That page is already added", "Those pages are already added"],
+  local: "Claudesign doesn’t read addresses on this computer or a private network",
+  credentials: "Addresses with a name and password in them can’t be added",
+  "not-address": "That isn’t a web address",
+  scheme: "Only web addresses can be added",
+});
+/** The composer’s line after a paste (one sentence per cause): causes, [[code, n]] in the order met; total, the links pasted. */
+export function pasteNote(causes, total) {
+  const order = Object.keys(PASTE_CAUSES), list = [...causes].sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
+  return list.map(([code, n]) => {
+    const c = PASTE_CAUSES[code], clause = Array.isArray(c) ? c[n === 1 ? 0 : 1] : c;
+    const tail = total === 1 ? "the link was" : n === total ? "the links were" : n === 1 ? "1 link was" : `${n} links were`;
+    return `${clause}, so ${tail} pasted as text.`;
+  }).join(" ");
+}
+
+/** A reason’s words for one host: { short, long }. An unknown code is “Not read”. */
+export function reasonWords(code, host) {
+  const [short, long] = REASON_WORDS[Object.hasOwn(REASON_WORDS, code) ? code : "not-read"];
+  return { short, long: long.replace(/\{host\}/g, () => host || "The site") };
+}
+const thousands = (n) => n.toLocaleString("en-US");
+/** A read page’s size, as the chip’s meta says it (§3): “840 chars”, “12.5k chars”, “20k chars · cut”; then “hidden left out”
+ *  when some of its text was hidden from view (spec-hidden-text-line.md §1: size, cut, hidden, each joined with “ · ”). */
+export function metaOf(chars, cut, hidden = false) {
+  const n = Math.max(0, Math.round(chars) || 0);
+  const size = n < 1000 ? `${n} chars` : `${String(Math.round(n / 100) / 10)}k chars`;
+  return [size, cut && "cut", hidden === true && HIDDEN_WORDS.meta].filter(Boolean).join(" · ");
+}
+/** The page chip’s meta forms, widest first, for a narrow chat (spec-add-website.md, addendum 8): the size goes first, then
+ *  “hidden left out”; “cut” never goes (the only sign at rest that the model gets part of the page), and a page not cut keeps its
+ *  size, so the meta is never empty. “20k chars · cut · hidden left out” → “cut · hidden left out” → “cut”; “12.5k chars ·
+ *  hidden left out” → “12.5k chars”. The words are metaOf’s own parts. */
+export function pageMetaForms(chars, cut, hidden = false) {
+  const [size, ...rest] = metaOf(chars, cut, hidden).split(" · "), floor = cut ? rest[0] : size; // rest: [“cut”?, hidden?]
+  const forms = [[size, ...rest], cut ? rest : null, [floor]].filter(Boolean).map((f) => f.join(" · "));
+  return [...new Set(forms)];
+}
+/** The count in the preview’s footer: “12,480 characters”, or “20,000 characters, cut”. */
+export const countOf = (chars, cut) => `${thousands(chars)} characters${cut ? ", cut" : ""}`;
+
+// ── The address (§2.2) ──────────────────────────────────────────────────────────────────────────────────────────────────
+// The server’s rule is web-read.mjs webAddress: an http or https URL with a host and no name or password, no whitespace or
+// control character, at most 2,000 characters, its #… dropped. This page says the same with its own words, adds https:// to a
+// bare host first, and refuses a host it can already tell is local or private; the server checks that again once the name is
+// resolved, and on every redirect. check-web-pages-node.mjs proves the two agree.
+/** The hostname as the chip shows it: without a leading “www.”, an international name in its xn-- form (the URL API’s). */
+export const hostOf = (address) => { try { return new URL(address).hostname.replace(/^www\./i, "").replace(/^\[|\]$/g, ""); } catch { return ""; } };
+const V4_LOCAL = [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16]];
+const v4 = (ip) => ip.split(".").reduce((n, x) => n * 256 + Number(x), 0);
+const inV4 = (ip, [base, bits]) => Math.floor(v4(ip) / 2 ** (32 - bits)) === Math.floor(v4(base) / 2 ** (32 - bits));
+const isV4 = (s) => /^\d{1,3}(?:\.\d{1,3}){3}$/.test(s) && s.split(".").every((x) => Number(x) <= 255);
+/** A host the page can tell is this computer or a private network: localhost, *.localhost, *.local, and IP literals in the
+ *  loopback, private, link-local, shared (CGNAT) or metadata ranges, IPv4 inside IPv6 included. */
+export function localHost(hostname) {
+  const h = String(hostname).toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return true;
+  if (isV4(h)) return V4_LOCAL.some((r) => inV4(h, r));
+  if (!h.includes(":")) return false;
+  if (h === "::1" || h === "::") return true;
+  if (/^f[cd][0-9a-f]{0,2}:/.test(h) || /^fe[89ab][0-9a-f]?:/.test(h)) return true; // unique local fc00::/7, link-local fe80::/10
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h); // the URL API writes ::ffff:a.b.c.d in hex
+  if (mapped) { const hi = parseInt(mapped[1], 16), lo = parseInt(mapped[2], 16); return localHost(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`); }
+  return false;
+}
+const NON_WEB = /^(?:mailto|javascript|data|file|about|tel|sms|blob|vbscript|view-source|chrome|ftp|ws|wss):/i;
+/** A typed address, checked: null when there is nothing to check (empty); { refused: code } with an ENTRY_WORDS code; or
+ *  { address, host }. added: the addresses already added, as this gives them. */
+export function checkAddress(raw, added = []) {
+  const v = String(raw ?? "").trim();
+  if (!v) return null;
+  let typed = v;
+  const scheme = /^https?:/i.test(v) || /^[a-z][a-z0-9+.-]*:\/\//i.test(v) || NON_WEB.test(v); // http:example.com is the URL’s too
+  // A bare host gets https:// in front, as Figma’s link field and browsers do: no spaces, and a dot (or localhost, or an IPv6
+  // literal, so those are refused for what they are).
+  if (!scheme && !/\s/.test(v) && (/^[^/?#]*\.[^/?#]/.test(v) || /^localhost(?:[:/?#]|$)/i.test(v) || /^\[[0-9a-f:.]+\]/i.test(v))) typed = `https://${v}`;
+  if (typed.length > LIMITS.address || /[\u0000-\u001f\s\u007f]/.test(typed)) return { refused: "not-address" };
+  let u;
+  try { u = new URL(typed); } catch { return { refused: NON_WEB.test(v) ? "scheme" : "not-address" }; }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return { refused: "scheme" };
+  if (!u.hostname) return { refused: "not-address" };
+  if (u.username || u.password) return { refused: "credentials" };
+  if (localHost(u.hostname)) return { refused: "local" };
+  u.hash = "";
+  if (u.href.length > LIMITS.address) return { refused: "not-address" };
+  if (added.includes(u.href)) return { refused: "duplicate" };
+  return { address: u.href, host: hostOf(u.href) };
+}
+
+/** What /api/web/read answered, as plain data, or null when it is not its shape (§3; web-read.mjs readPages’ keys), with
+ *  `hidden: true` kept when the server says some text was hidden from view (spec-hidden-text-line.md §4; left out otherwise, W3). */
+export function readAnswer(a) {
+  if (!a || typeof a !== "object" || Array.isArray(a)) return null;
+  const { address, host, title, text, chars, cut, hidden } = a;
+  if (typeof address !== "string" || typeof host !== "string" || typeof title !== "string" || typeof text !== "string" || !Number.isInteger(chars) || chars < 0 || ![false, "chars", "bytes"].includes(cut)) return null;
+  return { address, host, title, text, chars, cut, ...(hidden === true && { hidden: true }) };
+}
+/** What a request sends of its pages (§6): the read ones, exactly as /api/web/read answered them, which is what the server’s
+ *  readPages takes (web-read.mjs). Failed and reading pages are left out. `hidden: true` goes with a page whose read left out
+ *  text hidden by a style, so the model is told so in one line (owner, 2026-12-17, “ok”; until then never sent, §4); never
+ *  `hidden: false` (W3). */
+export const sendOf = (list) => list.filter((p) => p.state === "read" && p.kind !== "site").map((p) => ({ address: p.address, host: p.host, title: p.title, text: p.text, chars: p.chars, cut: p.cut, ...(p.hidden === true && { hidden: true }) }));
+/** What the chat shows of them (§8): each page that ended, read or not, with its reason when not. */
+export const shownOf = (list) => list.filter((p) => p.state !== "reading" && p.kind !== "site").map((p) => ({ address: p.address, title: p.state === "read" ? p.title || p.host : p.host, read: p.state === "read", ...(p.state === "failed" ? { reason: p.reason } : {}) }));
+/** A title as the chip shows it: text, whitespace collapsed, at most 120 characters. */
+const tidyTitle = (t) => String(t || "").replace(/[\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+
+/** The one live region every instance speaks in (“{host} read”, “{host} could not be read: …”, §3): made on the first word,
+ *  and again if it was taken out, so a design system’s chat opened and closed many times leaves nothing behind. */
+let live = null;
+function status() {
+  if (live?.isConnected) return live;
+  live = Object.assign(document.createElement("span"), { className: "sr" });
+  live.setAttribute("role", "status"); live.setAttribute("aria-live", "polite");
+  document.body.append(live);
+  return live;
+}
+
+// ── One composer’s pages ────────────────────────────────────────────────────────────────────────────────────────────────
+/** deps: { h, post(url, body, signal) → Response, about() → { flow } | { system }, button() → the “+” button now on screen,
+ *  attach() → opens the file chooser, changed() → the composer draws its chips row again (it calls chips()), focusText() → the
+ *  prompt’s text box, id: a prefix for this instance’s ids ("prompt", "sys"), settled() → whether a page is reading changed,
+ *  so Send is painted again (§6), kit → the chat’s chatKit, notify(words), research → the chat’s hooks for a web search
+ *  (web-research.js host: begin, redraw, end, busy, canTake) }. */
+export function webPages(deps) {
+  const { h } = deps;
+  const pages = []; // { address, host, state: "reading" | "read" | "failed", title, text, chars, cut, reason, ctrl, run, shownAt, timer, node, parts }; a site is { kind: "site", … } (web-site.js)
+  const talk = new Map(); // a whole-file talk’s pages, by file, as app.js’s talkFiles: in this page’s memory only (§6)
+  let menu = null, card = null, cardFor = null;
+  const fitter = chipFitter(); // every web chip’s meta form in a narrow chat, page and site alike (web-site.js, addenda 7 and 8)
+  const say = (text) => { const sr = status(); sr.textContent = ""; setTimeout(() => { sr.textContent = text; }, 30); };
+  const total = () => pages.length + research.count(); // the web items in the composer: one limit of 3 (decision 3), a site one of them
+  const isSite = (p) => p.kind === "site";
+  const pageAddresses = () => pages.filter((p) => !isSite(p)).map((p) => p.address); // a page’s duplicate is a page (a site is its host)
+  const changed = () => { deps.changed(); research.paintCards(); }; // the chips row, and each answer card’s Add (the limit)
+  const research = webResearch({ h, kit: deps.kit, post: deps.post, id: deps.id, button: () => deps.button(), focusText: () => deps.focusText(), changed: () => changed(), total: () => total(), say, notify: deps.notify, about: () => deps.about(),
+    host: deps.research, card: { open: (owner, inner, first) => showCard(owner, inner, first), close: (back) => closeCard(back), owner: () => cardFor } });
+  const site = webSite({ h, fitter, id: deps.id, post: deps.post, about: () => deps.about(), say, changed: () => changed(), settled: () => deps.settled?.(), focusText: () => deps.focusText(),
+    showCard: (owner, inner, first) => showCard(owner, inner, first), closeCard: (back) => closeCard(back), cardFor: () => cardFor, entries: () => pages,
+    drop: (p, o) => remove(p, o), note: (words) => note({ line: words, title: words }), base: reasonWords, size: metaOf, count: countOf, cutBytes: CUT_WORDS.bytes });
+
+  // ── The address field (§2): one block, kept while it is open, so its text, caret and focus survive a redraw of the row.
+  const hintId = `${deps.id}-web-hint`;
+  const input = h("input", { type: "text", inputmode: "url", class: "web-address", autocomplete: "off", spellcheck: "false", autocapitalize: "off", maxlength: String(LIMITS.address),
+    placeholder: "Paste a web address", "aria-label": "Web page address", "aria-describedby": hintId });
+  const cancel = h("button", { type: "button", class: "web-cancel", "aria-label": "Cancel", title: "Cancel (Esc)", onclick: () => closeField(true) }, icon("close", { size: 12 }));
+  const box = h("div", { class: "web-box" }, icon("link"), input, cancel);
+  let mode = "page"; // "site": the same field for “Add a website…” (spec-add-website.md §2)
+  const hint = h("div", { class: "web-hint", id: hintId, "aria-live": "polite" });
+  const block = h("div", { class: "web-field" }, box, hint);
+  let fieldOpen = false;
+  function showHint(reason) {
+    box.classList.toggle("invalid", !!reason);
+    if (reason) { input.setAttribute("aria-invalid", "true"); hint.replaceChildren(icon("info", { size: 12 }), h("span", { class: "text" }, reason)); hint.title = reason; }
+    else if (mode === "site") { input.removeAttribute("aria-invalid"); hint.replaceChildren(h("span", { class: "text" }, SITE_WORDS.hint)); hint.title = SITE_WORDS.hintTitle; }
+    else { input.removeAttribute("aria-invalid"); hint.replaceChildren(h("span", { class: "text" }, HINT)); hint.removeAttribute("title"); }
+  }
+  /** Page or site mode, switched in place (§2): the text, its selection and the focus stay; the icon, label, placeholder and hint
+   *  swap in the same frame, the block’s height doesn’t change (L1), and an invalid mark clears. The icon is put back before the
+   *  text box, never around it, so the box keeps the keyboard. */
+  function setMode(m) {
+    mode = m;
+    box.firstElementChild.remove(); box.prepend(icon(m === "site" ? "globe" : "link"));
+    input.setAttribute("aria-label", m === "site" ? SITE_WORDS.label : "Web page address");
+    input.setAttribute("placeholder", m === "site" ? SITE_WORDS.placeholder : "Paste a web address");
+    block.classList.toggle("site", m === "site");
+    showHint(null);
+  }
+  showHint(null);
+  input.addEventListener("input", () => { if (box.classList.contains("invalid")) showHint(null); });
+  input.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    // Enter and Esc stop at the field: Enter never submits the composer’s form, Esc never steps out of the selection (C5).
+    if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); add(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeField(true); }
+  });
+  // Losing the focus with nothing typed closes it; with text in it, it stays (what was typed is never lost). Read after the
+  // event: a redraw that moves the block puts the focus back first.
+  input.addEventListener("blur", () => setTimeout(() => { if (fieldOpen && !input.value.trim() && !block.contains(document.activeElement)) closeField(false); }, 0));
+  cancel.addEventListener("blur", () => setTimeout(() => { if (fieldOpen && !input.value.trim() && !block.contains(document.activeElement)) closeField(false); }, 0));
+
+  function openField(m = "page") {
+    closeCard();
+    if (mode !== m) setMode(m);
+    if (!fieldOpen) { fieldOpen = true; input.value = ""; showHint(null); changed(); }
+    input.focus();
+  }
+  function closeField(back) {
+    if (!fieldOpen) return;
+    fieldOpen = false; input.value = ""; showHint(null);
+    changed();
+    if (back) deps.button()?.focus();
+  }
+  function add() {
+    if (mode === "site") return addSite();
+    const got = checkAddress(input.value, pageAddresses());
+    if (!got) return; // empty: nothing happens
+    if (got.refused) { showHint(ENTRY_WORDS[got.refused]); input.select(); return; } // the field keeps its text, selected, and the focus
+    if (total() >= LIMITS.pages) return;
+    const p = { address: got.address, host: got.host, state: "reading", title: "", text: "", chars: 0, cut: false, reason: null, ctrl: null, run: 0, shownAt: 0, timer: 0 };
+    build(p);
+    pages.push(p);
+    fieldOpen = false; input.value = ""; showHint(null);
+    read(p);
+    changed();
+    deps.settled?.(); // Send waits while it reads (§6)
+    deps.focusText();
+  }
+
+  /** Enter in site mode (§2): phase 1’s address rule; a site whose host is already a site chip is refused in the line; one site a
+   *  request (§12 Q1, taken). The chip takes the field’s place, reading, and the focus goes to the prompt’s text. */
+  function addSite() {
+    const got = checkAddress(input.value, []);
+    if (!got) return;
+    const had = pages.find(isSite), refused = got.refused ? ENTRY_WORDS[got.refused] : had ? (had.host === got.host ? SITE_WORDS.duplicate : SITE_WORDS.oneSite) : null;
+    if (refused) { showHint(refused); input.select(); return; }
+    if (total() >= LIMITS.pages) return;
+    const p = site.make(got.address, got.host);
+    pages.push(p);
+    fieldOpen = false; input.value = ""; showHint(null);
+    site.read(p);
+    changed();
+    deps.settled?.();
+    deps.focusText();
+  }
+
+  // ── A read: busy on its chip (F5’s times: nothing before 180 ms, then the spinner for at least 300 ms) ───────────────────
+  async function read(p) {
+    const run = ++p.run, ctrl = (p.ctrl = new AbortController());
+    Object.assign(p, { state: "reading", reason: null, shownAt: 0 });
+    clearTimeout(p.timer);
+    p.timer = setTimeout(() => { if (p.run === run && p.state === "reading") { p.shownAt = performance.now(); paint(p); } }, SHOW_AFTER);
+    paint(p);
+    let out;
+    try {
+      const res = await deps.post("/api/web/read", { address: p.address, ...deps.about() }, ctrl.signal);
+      if (res.status === 200) out = readAnswer(await res.json().catch(() => null)) || { reason: "not-read" };
+      else if (res.status === 422) { const a = await res.json().catch(() => null); out = { reason: SERVER_REASONS.includes(a?.reason) ? a.reason : "not-read" }; }
+      else out = { reason: "not-read" }; // the server’s words are never shown (ux ruling 4)
+    } catch (e) {
+      if (e?.name === "AbortError") return; // a Stop: the chip has gone, and nothing is said (ux ruling 5)
+      out = { reason: "no-answer" };
+    }
+    clearTimeout(p.timer);
+    for (let left; p.shownAt && (left = p.shownAt + SHOWN_AT_LEAST - performance.now()) > 0;) await new Promise((r) => setTimeout(r, left));
+    if (p.run !== run || !pages.includes(p)) return;
+    p.ctrl = null;
+    if (out.reason) { Object.assign(p, { state: "failed", reason: out.reason }); say(`${p.host} could not be read: ${reasonWords(p.reason, p.host).short}`); }
+    else {
+      Object.assign(p, { state: "read", title: tidyTitle(out.title), text: out.text, chars: out.text.length, cut: out.cut });
+      if (out.hidden) p.hidden = true; else delete p.hidden; // a Try again reads the page anew
+      say(p.hidden ? HIDDEN_WORDS.said.replace("{host}", () => p.host) : `${p.host} read`);
+    }
+    paint(p);
+    deps.settled?.();
+  }
+  function remove(p, { focus = true } = {}) {
+    const i = pages.indexOf(p);
+    if (i < 0) return;
+    p.run++; clearTimeout(p.timer); p.ctrl?.abort();
+    if (cardFor === p) closeCard();
+    pages.splice(i, 1);
+    if (armed?.chips.includes(p)) armed = null; // a pasted chip taken out by hand: ⌘Z no longer turns the paste back
+    changed();
+    deps.settled?.();
+    if (!focus) return;
+    if (focus === "text") return deps.focusText(); // a site stopped with nothing read (spec-add-website.md §3.2)
+    const next = pages[i] || pages[i - 1];
+    if (next) next.parts.name.focus(); else deps.focusText();
+  }
+
+  // ── The chip (§3) ─────────────────────────────────────────────────────────────────────────────────────────────────
+  function build(p) {
+    const ico = h("span", { class: "web-ico" });
+    const name = h("button", { type: "button", class: "name", "aria-haspopup": "dialog", onclick: () => { if (p.state !== "reading") toggleCard(p); } });
+    const meta = h("span", { class: "meta" });
+    const x = h("button", { type: "button", class: "web-remove", onclick: () => remove(p) }, icon("close", { size: 12 }));
+    const dot = h("span", { class: "dot", "aria-hidden": "true" }, "·");
+    p.parts = { ico, name, dot, meta, x };
+    p.node = h("span", { class: "file web-chip" }, ico, name, dot, meta, x);
+    fitter.watch(p); // its meta’s form in a narrow chat (addendum 8)
+  }
+  function paint(p) {
+    const { ico, name, meta, x } = p.parts, shown = p.state === "read" ? p.title || p.host : p.host;
+    p.node.classList.toggle("failed", p.state === "failed");
+    p.node.classList.toggle("reading", p.state === "reading");
+    const spin = p.state === "reading" && p.shownAt;
+    const want = spin ? "spin" : p.state === "failed" ? "info" : p.state === "read" ? "link" : "link-quiet";
+    if (ico.dataset.is !== want) { ico.dataset.is = want; ico.replaceChildren(spin ? spinner() : icon(p.state === "failed" ? "info" : "link")); }
+    if (name.textContent !== shown) name.textContent = shown;
+    if (p.state === "reading") {
+      name.setAttribute("aria-disabled", "true");
+      name.title = `Reading ${p.host}… Claudesign waits up to 15 seconds.`;
+      meta.textContent = "Reading…";
+      x.setAttribute("aria-label", `Stop reading ${p.host}`); x.title = "Stop reading";
+    } else if (p.state === "read") {
+      name.removeAttribute("aria-disabled");
+      const cut = p.cut === "chars" ? " The page was cut at 20,000 characters." : p.cut === "bytes" ? " The page was cut at 1 MB." : "";
+      const hid = p.hidden ? ` ${HIDDEN_WORDS.line}` : ""; // after the cut sentence (spec-hidden-text-line.md §1)
+      name.title = [p.title, p.address, `${thousands(p.chars)} characters. Press to see what the model gets.${cut}${hid}`].filter(Boolean).join("\n");
+      p.forms = pageMetaForms(p.chars, p.cut, p.hidden); // the words changed, or may have: the form for the room it has (addendum 8)
+      fitter.fit(p);
+      x.setAttribute("aria-label", `Remove ${p.title || p.host}`); x.title = "Remove";
+    } else {
+      name.removeAttribute("aria-disabled");
+      const w = reasonWords(p.reason, p.host);
+      name.title = `${p.address}\n${w.long} Press for more.`;
+      meta.textContent = w.short;
+      x.setAttribute("aria-label", `Remove ${p.host}`); x.title = "Remove";
+    }
+  }
+
+  // ── The preview (§4) ──────────────────────────────────────────────────────────────────────────────────────────────
+  function toggleCard(p) { if (cardFor === p) closeCard(true); else openCard(p); }
+  function closeCard(back = false) {
+    if (!card) return;
+    const p = cardFor;
+    card.remove(); card = null; cardFor = null;
+    removeEventListener("pointerdown", outsideCard, true);
+    removeEventListener("resize", placeCard);
+    if (back && p?.node.isConnected) p.parts.name.focus(); // its chip, a page’s or an answer’s, still in the composer
+  }
+  function outsideCard(e) { if (card && !card.contains(e.target) && !cardFor?.parts.name.contains(e.target)) closeCard(); }
+  function openCard(p) {
+    closeCard(); closeMenu();
+    const titleId = `${deps.id}-web-card-title`, failed = p.state === "failed", w = failed ? reasonWords(p.reason, p.host) : null;
+    const btn = (label, run, cls = "quiet") => h("button", { type: "button", class: cls, onclick: run }, label);
+    const tryAgain = failed && !NO_RETRY.has(p.reason) ? btn("Try again", () => { closeCard(); read(p); p.parts.name.focus(); }) : null;
+    const removeBtn = btn("Remove", () => remove(p));
+    // “Read the whole site” (review-links-in-chat.md (c)): only while sites are on; off with its reason (F7), the one-site limit
+    // included; the 3-item limit doesn’t apply, as the site takes this page’s place.
+    const whyWhole = sitesOn() ? wholeOff() : null, whole = sitesOn() ? btn(SITE_WORDS.wholeSite, () => { if (!whyWhole) readWhole(p); }) : null;
+    if (whyWhole) { whole.setAttribute("aria-disabled", "true"); whole.title = whyWhole; }
+    const text = failed ? null : h("div", { class: "web-text", tabindex: "0", role: "region", "aria-label": `What the model gets from ${p.host}` }, p.text);
+    showCard(p, h("div", { class: "web-card", role: "dialog", "aria-modal": "false", "aria-labelledby": titleId },
+      h("header", {},
+        h("div", { class: "web-head" },
+          h("div", { class: "web-title", id: titleId, title: failed ? p.host : p.title || p.host }, failed ? p.host : p.title || p.host),
+          h("div", { class: "web-addr", title: p.address }, p.address)),
+        h("button", { type: "button", class: "web-close", "aria-label": "Close", title: "Close (Esc)", onclick: () => closeCard(true) }, icon("close"))),
+      failed ? h("p", { class: "web-why" }, w.long) : h("div", { class: p.hidden ? "web-trust tight" : "web-trust" }, icon("info", { size: 12 }), h("span", {}, TRUST)),
+      !failed && p.hidden && h("p", { class: "web-hidden" }, HIDDEN_WORDS.line), // right under the trust line, which gives it its 8 px (spec-hidden-text-line.md §1)
+      text,
+      !failed && p.cut && h("p", { class: "web-cut" }, CUT_WORDS[p.cut]),
+      h("footer", { class: "web-foot" }, failed ? h("span") : h("span", { class: "web-count" }, countOf(p.chars, p.cut)), h("span", { class: "web-acts" }, whole, tryAgain, removeBtn))),
+      text || tryAgain || removeBtn);
+  }
+  /** Why “Add a website…” and “Read the whole site” are off now, ranked (spec-add-website.md §1.1): web reads off, offline, then
+   *  for the row only the 3 web items, then one site a request. */
+  function siteOff(row = false) {
+    const s = modelState();
+    if (s?.webReads === "off") return REASON_WORDS.off[1];
+    if (s?.network?.status === "offline") return `${wordsFor("offline").line} ${SITE_WORDS.offline}`;
+    if (row && total() >= LIMITS.pages) return MENU_WORDS.limit;
+    if (pages.some(isSite)) return SITE_WORDS.oneSite;
+    return null;
+  }
+  const wholeOff = () => siteOff(false);
+  /** A page’s card’s “Read the whole site”: the page’s chip becomes a site chip, in its place, reading with that page first. */
+  function readWhole(p) {
+    const i = pages.indexOf(p);
+    if (i < 0 || wholeOff()) return;
+    closeCard();
+    p.run++; clearTimeout(p.timer); p.ctrl?.abort();
+    if (armed?.chips.includes(p)) armed = null;
+    const s = site.make(p.address, p.host);
+    pages.splice(i, 1, s);
+    site.read(s);
+    changed(); deps.settled?.();
+    s.parts.name.focus();
+  }
+
+  /** The preview’s surface (§4), for a page’s chip or an answer’s (web-research.js): owner has the chip (node) and its name
+   *  (parts.name); first takes the focus. */
+  function showCard(owner, inner, first) {
+    closeCard(); closeMenu();
+    card = h("div", { class: "pin-pop web-pop" }, inner);
+    cardFor = owner;
+    inner.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); return closeCard(true); }
+      if (e.key === "Tab") { // the keyboard goes round inside the card, as the token picker’s
+        const all = [...inner.querySelectorAll("button:not([tabindex='-1']), [tabindex='0']")].filter((x) => x.offsetParent); // a site’s rows rove: the list is one stop (spec-add-website.md §9)
+        const i = all.indexOf(document.activeElement), next = e.shiftKey ? (i <= 0 ? all.length - 1 : i - 1) : (i === all.length - 1 ? 0 : i + 1);
+        e.preventDefault(); return all[next]?.focus();
+      }
+      if (e.metaKey || e.ctrlKey) return; // ⌘K and the like still reach the page
+      // Stopped here, a Backspace never reaches app.js's last stop (⌫ never leaves Baker), and WebKit goes Back on one nothing took,
+      // which left the file (check-web-site run 2, a site's left-out row). So ⌫ and Delete are taken here, whether a row acted on
+      // them or not; a row that removes on Delete does on ⌫ too (web-site.js). Nothing in a card types text.
+      if (e.key === "Backspace" || e.key === "Delete") e.preventDefault();
+      e.stopPropagation(); // no canvas key fires inside it (C5)
+    });
+    document.body.append(card);
+    placeCard();
+    addEventListener("pointerdown", outsideCard, true);
+    addEventListener("resize", placeCard);
+    first?.focus({ preventScroll: true });
+  }
+  /** 4 px over the chip, its left on the chip’s left, 8 px inside the window; under the chip when less than 200 px is free above.
+   *  In the window’s pixels, written in the host’s (not scaled); the card itself is at the interface’s zoom (.pin-pop > *). */
+  function placeCard() {
+    if (!card || !cardFor) return;
+    const inner = card.firstElementChild, chip = viewRect(cardFor.node);
+    inner.style.animation = "none";
+    const scale = viewRect(inner).width / inner.offsetWidth || 1;
+    const W = Math.min(400 * scale, innerWidth - 16);
+    inner.style.width = `${W / scale}px`;
+    const above = chip.top - 12, below = innerHeight - chip.bottom - 12, up = above >= 200 * scale;
+    const H = Math.min(480 * scale, up ? above : below);
+    inner.style.maxHeight = `${H / scale}px`;
+    inner.style.height = inner.classList.contains("site") ? inner.style.maxHeight : ""; // a site’s card takes its full height at once, so list ↔ page never moves an edge (spec-add-website.md §7)
+    const h2 = Math.min(H, inner.offsetHeight * scale);
+    const left = Math.max(8, Math.min(chip.left, innerWidth - W - 8));
+    card.style.left = `${left}px`;
+    card.style.top = `${up ? chip.top - 4 - h2 : chip.bottom + 4}px`;
+    inner.style.transformOrigin = up ? "bottom left" : "top left";
+    inner.style.animation = "";
+  }
+
+  // ── The “+” menu (§1) ─────────────────────────────────────────────────────────────────────────────────────────────
+  /** Why “Add a web page…” is off now, ranked (ux ruling 1): this Baker reads no web pages, the computer is offline, 3 pages. */
+  function pageOff() {
+    const s = modelState();
+    if (s?.webReads === "off") return REASON_WORDS.off[1];
+    if (s?.network?.status === "offline") return `${wordsFor("offline").line} ${MENU_WORDS.pageOffline}`;
+    if (total() >= LIMITS.pages) return MENU_WORDS.limit;
+    return null;
+  }
+  function closeMenu(back = false) {
+    if (!menu) return;
+    menu.remove(); menu = null;
+    removeEventListener("pointerdown", outsideMenu, true);
+    removeEventListener("blur", blurMenu);
+    const b = deps.button();
+    b?.setAttribute("aria-expanded", "false");
+    if (back) b?.focus();
+  }
+  function outsideMenu(e) { if (menu && !menu.contains(e.target) && !deps.button()?.contains(e.target)) closeMenu(); }
+  function blurMenu() { closeMenu(); }
+  function openMenu() {
+    const b = deps.button();
+    if (!SENDS || !b || b.getAttribute("aria-disabled") === "true") return;
+    closeMenu(); closeCard();
+    const off = pageOff(), full = total() >= LIMITS.pages, searchOff = research.rowOff();
+    const count = () => (full ? h("span", { class: "web-count" }, `${total()} of ${LIMITS.pages}`) : null); // “3 of 3” on the web rows (§1.2)
+    const sites = sitesOn(); // “Add a website…” only while the server says so (site-api-contract.md, “The flag”)
+    const row = (name, label, run, why, extra) => h("button", { type: "button", role: "menuitem", ...(why ? { "aria-disabled": "true", title: why } : {}),
+      onclick: () => { if (why) return; closeMenu(); run(); } }, h("span", {}, icon(name), label), extra || null);
+    menu = h("div", { class: "menu web-menu", role: "menu", "aria-label": sites ? SITE_WORDS.menu : MENU_WORDS.menu },
+      row("attach", MENU_WORDS.attach, () => { b.focus(); deps.attach(); }),
+      row("link", MENU_WORDS.page, () => openField("page"), off, count()),
+      sites ? row("globe", SITE_WORDS.row, () => openField("site"), siteOff(true), count()) : null, // spec-add-website.md §1
+      row("search", MENU_WORDS.search, research.openField, searchOff?.why, count())); // spec-web-research.md §1
+    (b.closest("dialog[open]") || document.body).append(menu);
+    // Placed as select.js places its menus: measured where it is put, in the window’s pixels, then written in its own.
+    menu.style.animation = "none"; menu.style.left = menu.style.top = "0px";
+    const origin = viewRect(menu), m0 = menu.offsetWidth, scale = origin.width / (m0 || 1) || 1, css = (px) => `${px / scale}px`;
+    const r = viewRect(b), m = viewRect(menu);
+    const up = r.top - 4 - m.height >= 8 || r.top - 4 - m.height >= innerHeight - r.bottom - 4 - m.height;
+    menu.style.left = css(Math.max(8, Math.min(r.left, innerWidth - m.width - 8)) - origin.left);
+    menu.style.top = css(Math.max(8, Math.min(up ? r.top - 4 - m.height : r.bottom + 4, innerHeight - m.height - 8)) - origin.top);
+    menu.style.transformOrigin = up ? "bottom left" : "top left";
+    menu.style.animation = "";
+    b.setAttribute("aria-expanded", "true");
+    const items = [...menu.querySelectorAll("button")]; // h() leaves out the site row while sites are off
+    menu.addEventListener("keydown", (e) => {
+      const at = items.indexOf(document.activeElement), go = (i) => { e.preventDefault(); items[(i + items.length) % items.length]?.focus(); };
+      if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); return closeMenu(true); }
+      if (e.key === "ArrowDown") return go(at + 1);
+      if (e.key === "ArrowUp") return go(at - 1);
+      if (e.key === "Home") return go(0);
+      if (e.key === "End") return go(items.length - 1);
+      if (!e.metaKey && !e.ctrlKey && e.key !== "Enter" && e.key !== " ") e.stopPropagation(); // no canvas key (C5)
+    });
+    (items.find((x) => x.getAttribute("aria-disabled") !== "true") || items[0]).focus({ preventScroll: true });
+    addEventListener("pointerdown", outsideMenu, true);
+    addEventListener("blur", blurMenu);
+  }
+  /** The “+” button, each time it is drawn: a press opens or closes the menu; ↓ and ↑ open it. aria-disabled: nothing.
+   *  While SENDS is off it is Attach as before: a press opens the file chooser, and it has no menu to announce. */
+  function bindButton(b) {
+    if (!SENDS) { b.removeAttribute("aria-haspopup"); b.removeAttribute("aria-expanded"); b.addEventListener("click", () => { if (b.getAttribute("aria-disabled") !== "true") deps.attach(); }); return; }
+    if (menu && deps.button() !== b) closeMenu(); // drawn again under an open menu: it closes, as a redraw ends it
+    b.setAttribute("aria-haspopup", "menu");
+    b.setAttribute("aria-expanded", menu ? "true" : "false");
+    b.addEventListener("click", () => { if (b.getAttribute("aria-disabled") === "true") return; if (menu) closeMenu(); else openMenu(); });
+    b.addEventListener("keydown", (e) => { if ((e.key === "ArrowDown" || e.key === "ArrowUp") && b.getAttribute("aria-disabled") !== "true") { e.preventDefault(); openMenu(); } });
+  }
+
+  // ── What the composer draws, and what a send takes ────────────────────────────────────────────────────────────────
+  /** The page chips, the answer chips, then the address field and the question field while they are open: the nodes the chips
+   *  row appends after its file chips. A node that had the keyboard gets it back once it is in its place again. */
+  function chips() {
+    const had = document.activeElement, mine = had && (block.contains(had) || pages.some((p) => p.node.contains(had)) || research.fieldNodes().some((n) => n.contains(had)));
+    const out = [...pages.map((p) => p.node), ...research.chips(), ...(fieldOpen ? [block] : []), ...(research.field() ? [research.field()] : [])];
+    if (mine) queueMicrotask(() => { if (had.isConnected && document.activeElement !== had) had.focus({ preventScroll: true }); });
+    for (const p of pages) queueMicrotask(() => fitter.fit(p)); // once the chat has put it in its row, maybe a new one (spec-add-website.md, addenda 7 and 8)
+    return out;
+  }
+  /** The pages of a request, taken out of the composer (§6): `send`, the read ones as /api/web/read answered them (what the
+   *  server’s readPages takes); `shown`, every one for the chat (§8). flow: a whole-file talk, whose pages go with each of its
+   *  messages; goesOn: the talk goes on (else a new talk starts with only what is in the composer). `back` is the composer’s
+   *  own pages, for restore(). */
+  function take(flow = null, goesOn = false) {
+    armed = null; note(null); // a send ends what a paste could undo, and the line’s word about it
+    const fresh = pages.splice(0);
+    for (const p of fresh) { p.run++; clearTimeout(p.timer); p.ctrl?.abort(); }
+    if (cardFor && fresh.includes(cardFor)) closeCard();
+    let list = fresh;
+    if (flow != null) {
+      // A site goes with the one request it was added to and is never kept for the talk (M4: “for that one request”; Canvas’s
+      // review of 26b6091). Pages are kept, as phase 1 decided (§6), and what was just added still replaces them.
+      if (fresh.length) talk.set(flow, fresh.filter((p) => !isSite(p))); else if (!goesOn) talk.delete(flow);
+      list = fresh.length ? fresh : talk.get(flow) || [];
+    }
+    if (fresh.length) { changed(); deps.settled?.(); }
+    // A site (one at most): `site` what the request sends (site-api-contract.md §2), `siteShown` what the chat keeps (§3, D7).
+    // One still reading is stopped and not sent, as a reading page is.
+    const s = list.find((p) => isSite(p) && p.state !== "reading");
+    return { send: sendOf(list), shown: shownOf(list), back: fresh, research: research.take(flow, goesOn), ...(s?.state === "read" && { site: siteSend(s) }), ...(s && { siteShown: siteShown(s) }) };
+  }
+  /** A request that was not sent puts its pages back in the composer, as its files are (the design system’s chat): the read and
+   *  failed ones, in their order, before any added since, up to the limit; one already there again is not doubled. */
+  function restore(t) {
+    research.restore(t?.research);
+    const back = (t?.back || []).filter((p) => p.state !== "reading" && !pages.some((q) => q.address === p.address));
+    if (!back.length) return;
+    pages.unshift(...back.slice(0, Math.max(0, LIMITS.pages - total())));
+    changed(); deps.settled?.();
+  }
+  /** A request body’s part: { pages } when any page was read, { research } when any answer was added, else nothing (a request with
+   *  neither is byte for byte what it was). */
+  const body = (t) => { research.sent(t?.research); return { ...(t?.send?.length ? { pages: t.send } : {}), ...(t?.research?.send.length ? { research: t.research.send } : {}), ...(t?.site ? { site: t.site } : {}) }; };
+  /** The designer’s message’s part (spec-web-research.md §4.5): { research } with each answer’s question and source titles. */
+  const said = (t) => ({ ...(t?.research?.shown.length ? { research: t.research.shown } : {}), ...(t?.siteShown ? { site: t.siteShown } : {}) }); // and its site (spec-add-website.md §6)
+  /** The pages in the designer’s message (§8), after its files: a read one by its title, one not read as “{host} · not read”. */
+  const pills = (list) => (Array.isArray(list) ? list : []).filter((p) => p && typeof p.address === "string").map((p) => {
+    const host = hostOf(p.address) || p.address;
+    return p.read ? h("span", { class: "file web-pill", title: p.address }, icon("link", { size: 12 }), h("span", { class: "name" }, p.title || host))
+      : h("span", { class: "file web-pill", title: `${p.address}\n${reasonWords(p.reason, host).long}` }, icon("info", { size: 12 }), h("span", { class: "name" }, `${host} · not read`));
+  });
+
+  // ── A paste of nothing but links (review-links-in-chat.md (c)): page chips, read at once, before it is text ─────────────
+  // Bound to the prompt’s text box by its chat (bindText, before the chat’s own paste handler, which it stops when it takes the
+  // paste). A link typed, or inside other text, stays text and is never read (M3, M4). ⌘⇧V pastes the text; ⌘Z right after the
+  // paste turns the chips back into the text, where the caret was, and stops their reads. A paste is always a page, never a site.
+  let armed = null, plain = false, said_ = null; // what ⌘Z can turn back: { chips, start, end, raw, value }; ⌘⇧V pressed; the line’s word
+  /** The composer’s line after a paste, or after a site’s Try again read nothing new ({ line, title } or null): painted by the chat
+   *  after its model reasons (deps.settled); it goes with the next key typed, the next paste or a send. */
+  function note(n) { if (said_ === n || (!said_ && !n)) return; said_ = n; deps.settled?.(); }
+  /** Puts text in the box as typing would (one native undo step where the browser keeps one), the selection replaced. */
+  function typeIn(t, text, from, to) {
+    t.focus();
+    t.setSelectionRange?.(from, to);
+    if (document.execCommand?.("insertText", false, text)) return;
+    t.setRangeText?.(text, from, to, "end");
+    t.dispatchEvent?.(new Event("input", { bubbles: true }));
+  }
+  function pasted(e, t) {
+    if (!SENDS || e.clipboardData?.files?.length) return; // a picture on the clipboard is the chat’s own
+    if (plain) { plain = false; return; } // ⌘⇧V: the text, as typed
+    const raw = e.clipboardData?.getData("text/plain") || "", links = linksOf(raw);
+    if (!links) return;
+    armed = null;
+    const s = modelState(), causes = new Map(), count = (c) => causes.set(c, (causes.get(c) || 0) + 1);
+    const state = s?.webReads === "off" ? "off" : s?.network?.status === "offline" ? "offline" : deps.button()?.getAttribute("aria-disabled") === "true" ? "busy" : null;
+    const chips = [], asText = [], added = pageAddresses();
+    if (state) { for (const _ of links) count(state); asText.push(...links); } // all of it as text: nothing is fetched later (M2, F7)
+    else for (const link of links) {
+      const got = checkAddress(link, added);
+      if (!got || got.refused) { asText.push(link); count(got?.refused || "not-address"); continue; }
+      if (total() >= LIMITS.pages) { asText.push(link); count("limit"); continue; }
+      const p = { address: got.address, host: got.host, state: "reading", title: "", text: "", chars: 0, cut: false, reason: null, ctrl: null, run: 0, shownAt: 0, timer: 0 };
+      build(p); pages.push(p); added.push(got.address); chips.push(p);
+      read(p);
+    }
+    const words = causes.size ? pasteNote([...causes], links.length) : null;
+    if (!chips.length) return note(words ? { line: words, title: words } : null); // the paste goes in as text, as the browser puts it
+    e.preventDefault(); e.stopImmediatePropagation(); // the chat’s own paste handler (a long paste as a snippet) never sees it
+    const from = t.selectionStart ?? t.value.length, to = t.selectionEnd ?? from, rest = asText.join(/\n/.test(raw) ? "\n" : " ");
+    if (rest) typeIn(t, rest, from, to);
+    armed = { chips, start: from, end: rest ? from + rest.length : to, raw, value: t.value };
+    changed(); deps.settled?.();
+    note(words ? { line: words, title: words } : null); // after the text went in: its input event clears the line
+    const box = deps.focusText() || document.activeElement; // the design system’s chat draws its box anew with the row
+    if (box !== t && box?.setSelectionRange) box.setSelectionRange(armed.end, armed.end);
+  }
+  /** ⌘Z right after the paste: the chips go (their reads stopped, nothing said), the text goes in where the caret was. */
+  function unpaste(t) {
+    const a = armed; armed = null;
+    for (const p of a.chips) if (pages.includes(p)) { p.run++; clearTimeout(p.timer); p.ctrl?.abort(); if (cardFor === p) closeCard(); pages.splice(pages.indexOf(p), 1); }
+    note(null);
+    typeIn(t, a.raw, a.start, a.end);
+    changed(); deps.settled?.();
+    const box = deps.focusText() || document.activeElement, at = a.start + a.raw.length; // the caret after the text, as a paste leaves it
+    if (box !== t && box?.setSelectionRange) box.setSelectionRange(at, at);
+  }
+  /** The prompt’s text box, each time it is drawn (the file’s chat once; the design system’s chat on each paint). */
+  function bindText(t) {
+    t.addEventListener("paste", (e) => pasted(e, t));
+    t.addEventListener("input", () => { armed = null; note(null); });
+    t.addEventListener("keydown", (e) => {
+      const cmd = (e.metaKey || e.ctrlKey) && !e.altKey, k = String(e.key || "").toLowerCase();
+      if (["meta", "control", "shift", "alt"].includes(k)) return;
+      plain = cmd && e.shiftKey && (k === "v" || e.code === "KeyV");
+      if (cmd && !e.shiftKey && (k === "z" || e.code === "KeyZ") && armed && t.value === armed.value) { e.preventDefault(); e.stopPropagation(); return unpaste(t); }
+      armed = null; // any other key is a new act: ⌘Z is the browser’s again
+    });
+  }
+
+  return {
+    chips, bindButton, openMenu, closeMenu, take, restore, body, said, pills, button: BUTTON,
+    researchPills: research.pills, message: research.message, kept: research.kept,
+    sitePills: (s) => { const n = site.pill(s); return n ? [n] : []; }, // the designer’s message’s site (spec-add-website.md §6)
+    reading: () => pages.some((p) => p.state === "reading"),
+    /** Send’s words while something is read (§6 and spec-add-website.md §3.3): the site’s when a site reads, they say more. */
+    readingWords: () => (pages.some((p) => isSite(p) && p.state === "reading") ? SITE_READING_WORDS : pages.some((p) => p.state === "reading") ? READING_WORDS : null),
+    note: () => said_, bindText,
+    count: () => pages.length,
+    menuOpen: () => !!menu,
+  };
+}

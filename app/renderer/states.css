@@ -7,12 +7,12 @@
      selected  the control's own selected look (unchanged here), which hover never imitates
      focus     one ring, the accent colour, on every control that takes the keyboard
      disabled  dimmed text, no hover, no press
-   Colour changes take 100ms; none under "reduce motion". The pointer stays an arrow: the hover
+   State colours change at once (F8); only a press's transform and opacity move. The pointer stays an arrow: the hover
    state is the affordance, as in desktop design tools. */
 
 :root {
   /* A control that rests on a field-coloured fill. */
-  --field-hover: #ebebeb; --field-pressed: #e0e0e0;
+  --field-hover: #e5e5e3; --field-pressed: #d8d8d7;
   /* A control that rests on nothing (a tab, a row, a link): a tint that works on panel and canvas. */
   --tint-hover: #0000000d; --tint-pressed: #0000001a;
   /* A control that can be selected (a tab, a segment): its hover is quieter than its selected look,
@@ -23,17 +23,21 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --field-hover: #444444; --field-pressed: #505050;
+    --field-hover: #38383b; --field-pressed: #47474a;
     --tint-hover: #ffffff12; --tint-pressed: #ffffff24; --tint-quiet: #ffffff09;
   }
 }
 
-/* ── Motion ── */
-button, select, input, textarea, summary, #tabs .tab, #prompt .bar, .finding-row {
-  transition: background-color 100ms ease-out, border-color 100ms ease-out, color 100ms ease-out, box-shadow 100ms ease-out, opacity 100ms ease-out !important;
+/* ── Motion (F8): a state's colour, border and shadow change at once, as in Figma. Only a press's transform and
+   opacity move: 120 ms, --ease-in-out (a press is a move, F8). No !important, so a control's own fade (.file-card .more's --ease-fade) keeps its curve.
+   (Owner, 2026-12-16, "yes, change instantly": supersedes UX-1's 100 ms colour transitions.) ── */
+button, select, input, textarea, summary, #tabs .tab, .tab, .nav, .file-card, .file-row, .starter, .comp-card, .swatch-card, #prompt .bar, .finding-row {
+  transition-property: transform, opacity;
+  transition-duration: 120ms;
+  transition-timing-function: var(--ease-in-out);
 }
 @media (prefers-reduced-motion: reduce) {
-  button, select, input, textarea, summary, #tabs .tab, #prompt .bar, .finding-row { transition: none !important; }
+  button, select, input, textarea, summary, #tabs .tab, .tab, .nav, .file-card, .file-row, .starter, .comp-card, .swatch-card, #prompt .bar, .finding-row { transition: none !important; }
 }
 
 /* ── Focus: one ring. Many controls are reset with `all: unset`, which also removed their ring. ── */
@@ -49,12 +53,14 @@ button:focus-visible, select:focus-visible, summary:focus-visible, input[type="c
 /* A tab is its name and its close button: the ring goes round the tab. */
 #tabs .tab button.open:focus-visible { outline: none !important; }
 #tabs .tab:has(button.open:focus-visible) { outline: 2px solid var(--ring); outline-offset: -2px; }
+/* A site's read row in its card: the ring goes round the row (styles.css, .site-item:has(.site-row:focus-visible)), not the button. */
+.web-card button.site-row:focus-visible { outline: none !important; }
 
 /* ── Tinted controls: tabs, mode, segments, rows, navigation ── */
 #tabs .tab:not([aria-selected="true"]):hover { background: var(--tint-quiet); }
 #tabs .tab:not([aria-selected="true"]):active { background: var(--tint-pressed); }
-#tabs .add:hover, .tool:hover:not(:disabled) { background: var(--tint-hover); color: var(--text); }
-#tabs .add:active, .tool:active:not(:disabled) { background: var(--tint-pressed); }
+#tabs .add:hover, .tool:hover:not(:disabled, [aria-busy="true"]) { background: var(--tint-hover); color: var(--text); }
+#tabs .add:active, .tool:active:not(:disabled, [aria-busy="true"]) { background: var(--tint-pressed); }
 #tabs .tab button.close:active { background: var(--tint-pressed); }
 
 #mode button:not([aria-selected="true"]):hover { background: var(--tint-quiet); }
@@ -62,37 +68,38 @@ button:focus-visible, select:focus-visible, summary:focus-visible, input[type="c
 
 .segmented button:not([aria-checked="true"]):hover { background: var(--tint-hover); }
 .segmented button:not([aria-checked="true"]):active { background: var(--tint-pressed); }
+.dash-search .clear:hover { background: var(--tint-hover); } .dash-search .clear:active { background: var(--tint-pressed); }
 
-.item:hover, .menu button:hover:not(:disabled) { background: var(--tint-hover); }
+.item:hover, .menu button:hover:not(:disabled, [aria-busy="true"]) { background: var(--tint-hover); }
 .dash-side .nav:not([aria-current="page"]):hover { background: var(--tint-quiet); }
-.item:active, .menu button:active:not(:disabled), .dash-side .nav:not([aria-current="page"]):active { background: var(--tint-pressed); }
+.item:active, .menu button:active:not(:disabled, [aria-busy="true"]), .dash-side .nav:not([aria-current="page"]):active { background: var(--tint-pressed); }
 .item[aria-selected="true"]:hover, .item[aria-selected="true"]:active { background: var(--accent-bg); }
 /* A layer pointed at on the canvas: its row looks pointed at too. */
 .item.hovered:not(:active):not([aria-selected="true"]) { background: var(--tint-hover); }
 .menu button:disabled:hover { background: none; }
 
-.pair button:active, .classes code button:active { background: var(--tint-pressed); }
+.pair button:active:not([aria-busy="true"]), .classes code button:active:not([aria-busy="true"]) { background: var(--tint-pressed); }
 .dash-main h1 button:active { opacity: 0.7; }
-button.quiet:active:not(:disabled) { opacity: 0.7; }
+button.quiet:active:not(:disabled, [aria-busy="true"]) { opacity: 0.7; }
 dialog details summary:hover { color: var(--text); }
 
 /* ── Filled controls: buttons and selects that rest on the field colour ── */
-.dash-main header > button:not(.primary):hover:not(:disabled), dialog .buttons button:not(.primary):hover:not(:disabled), .actions button:hover:not(:disabled),
-.revision button:hover, .asset > button:hover, .asset-grid button:hover,
-#toolbar select:hover:not(:disabled), .row select:hover:not(:disabled), #design select:hover:not(:disabled), dialog select:hover:not(:disabled) { background-color: var(--field-hover); border-color: transparent; }
-.dash-main header > button:not(.primary):active:not(:disabled), dialog .buttons button:not(.primary):active:not(:disabled), .actions button:active:not(:disabled),
-.revision button:active, .asset > button:active, .asset-grid button:active { background-color: var(--field-pressed); border-color: transparent; }
-.dash-main header > button:not(.primary):hover:not(:disabled), .dash-main header > button:not(.primary):active:not(:disabled) { border-color: var(--line); }
+.dash-main header > button:not(.primary):hover:not(:disabled, [aria-busy="true"]), dialog .buttons button:not(.primary):hover:not(:disabled, [aria-busy="true"]), #checklist .buttons button:not(.primary):hover:not(:disabled, [aria-busy="true"]), .actions button:hover:not(:disabled, [aria-busy="true"]),
+.revision button:hover:not([aria-busy="true"]), .asset > button:hover:not([aria-busy="true"]), .asset-grid button:hover:not([aria-busy="true"]),
+#toolbar select:hover:not(:disabled, [aria-busy="true"]), .row select:hover:not(:disabled, [aria-busy="true"]), #design select:hover:not(:disabled, [aria-busy="true"]), dialog select:hover:not(:disabled, [aria-busy="true"]) { background-color: var(--field-hover); border-color: transparent; }
+.dash-main header > button:not(.primary):active:not(:disabled, [aria-busy="true"]), dialog .buttons button:not(.primary):active:not(:disabled, [aria-busy="true"]), #checklist .buttons button:not(.primary):active:not(:disabled, [aria-busy="true"]), .actions button:active:not(:disabled, [aria-busy="true"]),
+.revision button:active:not([aria-busy="true"]), .asset > button:active:not([aria-busy="true"]), .asset-grid button:active:not([aria-busy="true"]) { background-color: var(--field-pressed); border-color: transparent; }
+.dash-main header > button:not(.primary):hover:not(:disabled, [aria-busy="true"]), .dash-main header > button:not(.primary):active:not(:disabled, [aria-busy="true"]) { border-color: var(--line); }
 
 /* ── Primary actions ── */
-dialog .buttons button.primary:hover:not(:disabled) { background: var(--accent-fill-hover); } #prompt-send:hover:not(:disabled) { background: var(--accent-hover); }
-dialog .buttons button.primary:active:not(:disabled) { background: var(--accent-fill-pressed); } #prompt-send:active:not(:disabled) { background: var(--accent-pressed); }
-.dash-main header > button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 86%, var(--panel)); }
-.dash-main header > button.primary:active:not(:disabled) { background: color-mix(in srgb, var(--text) 72%, var(--panel)); }
+dialog .buttons button.primary:hover:not(:disabled, [aria-busy="true"]) { background: var(--accent-fill-hover); } #prompt-send:hover:not(:disabled, [aria-busy="true"]) { background: var(--accent-hover); }
+dialog .buttons button.primary:active:not(:disabled, [aria-busy="true"]) { background: var(--accent-fill-pressed); } #prompt-send:active:not(:disabled, [aria-busy="true"]) { background: var(--accent-pressed); }
+.dash-main header > button.primary:hover:not(:disabled, [aria-busy="true"]), .dash-main .dash-empty > button.primary:hover:not(:disabled, [aria-busy="true"]) { background: color-mix(in srgb, var(--text) 86%, var(--panel)); }
+.dash-main header > button.primary:active:not(:disabled, [aria-busy="true"]), .dash-main .dash-empty > button.primary:active:not(:disabled, [aria-busy="true"]) { background: color-mix(in srgb, var(--text) 72%, var(--panel)); }
 
 /* ── Disabled: the same everywhere ── */
 button:disabled:not([aria-busy="true"]), select:disabled:not([aria-busy="true"]) { color: var(--text-3) !important; }
-dialog .buttons button.primary:disabled, .dash-main header > button.primary:disabled { background: var(--field); }
+dialog .buttons button.primary:disabled, .dash-main header > button.primary:disabled, .dash-main .dash-empty > button.primary:disabled { background: var(--field); }
 
 /* ── Fields: a border on hover says "you can type here" before the focus border says "you are" ── */
 .row input[type="text"]:hover:not(:focus), #design input[type="text"]:hover:not(:focus), .pair input:hover:not(:focus),
@@ -105,40 +112,42 @@ dialog textarea:hover:not(:focus), dialog input[type="text"]:hover:not(:focus), 
 
 /* ── The sweep of 2026-12-06 (ux spec item 12; PRINCIPLES F1): every control that answered hover only, or nothing ── */
 /* Quiet controls (an icon or a word on nothing): hover a tint, press a stronger one. */
-#right .fig .ico:hover:not(:disabled), #check .ico:hover:not(:disabled), .color-picker .ico:hover:not(:disabled), #focus .focus-act:hover { background: var(--tint-hover); color: var(--text); }
-#right .fig .ico:active:not(:disabled), #check .ico:active:not(:disabled), .color-picker .ico:active:not(:disabled), #focus .focus-act:active, button.quiet:active:not(:disabled) { background: var(--tint-pressed); opacity: 1; }
+#right .fig .ico:hover:not(:disabled, [aria-busy="true"]), #check .ico:hover:not(:disabled, [aria-busy="true"]), .color-picker .ico:hover:not(:disabled, [aria-busy="true"]), #focus .focus-act:hover:not([aria-busy="true"]),
+.web-box .web-cancel:hover, .web-card .web-close:hover, .files .file.web-chip button.name:hover:not([aria-disabled="true"]) { background: var(--tint-hover); color: var(--text); }
+#right .fig .ico:active:not(:disabled, [aria-busy="true"]), #check .ico:active:not(:disabled, [aria-busy="true"]), .color-picker .ico:active:not(:disabled, [aria-busy="true"]), #focus .focus-act:active:not([aria-busy="true"]), button.quiet:active:not(:disabled, [aria-busy="true"]),
+.web-box .web-cancel:active, .web-card .web-close:active, .files .file.web-chip button.name:active:not([aria-disabled="true"]) { background: var(--tint-pressed); opacity: 1; }
 #right .fig .ico[aria-pressed="true"]:active { background: var(--field-pressed); }
-.file-card .more:active, .file-row .more:active { background: var(--field-pressed); }
+.file-card .more:active:not([aria-busy="true"]), .file-row .more:active:not([aria-busy="true"]) { background: var(--field-pressed); }
 #prompt-unscope:active { background: linear-gradient(var(--tint-pressed), var(--tint-pressed)) var(--accent-bg); }
 /* Selectable controls (segments, tabs): hover is quieter than chosen, the word stays dim; press as every tint. */
-#right .fig .seg button:not([aria-pressed="true"]):hover:not(:disabled), #inspector-tabs button:not([aria-selected="true"]):hover { background: var(--tint-quiet); color: var(--text-2); }
-#right .fig .seg button:not([aria-pressed="true"]):active:not(:disabled), #inspector-tabs button:not([aria-selected="true"]):active { background: var(--tint-pressed); }
+#right .fig .seg button:not([aria-pressed="true"]):hover:not(:disabled, [aria-busy="true"]), #inspector-tabs button:not([aria-selected="true"]):hover { background: var(--tint-quiet); color: var(--text-2); }
+#right .fig .seg button:not([aria-pressed="true"]):active:not(:disabled, [aria-busy="true"]), #inspector-tabs button:not([aria-selected="true"]):active { background: var(--tint-pressed); }
 /* Cells (the alignment grid, a colour's swatch, the constraint ticks): a tint round the cell while pressed. */
 #right .fig .grid9 button:active, #right .fig .fld.color .swatch:active, #right .fig .diagram .tick:active { background: var(--tint-pressed); border-radius: 4px; }
 /* Dropdowns that rest on nothing (the model and its effort, both chats; the screen size): pressed, a tint, until the menu is open. */
 #prompt #model:active, .sys-prompt #model:active, #prompt #model-more select:active, .sys-prompt #model-more select:active, #view-box #device:active { background-color: var(--tint-pressed); }
 /* The Properties of a component (hierarchy, type, size, state): `#right select` set their fill with an id, over the rule above. */
-#right .row select:hover:not(:disabled) { background-color: var(--field-hover); }
-#right .row select:active:not(:disabled) { background-color: var(--field-pressed); }
+#right .row select:hover:not(:disabled, [aria-busy="true"]) { background-color: var(--field-hover); }
+#right .row select:active:not(:disabled, [aria-busy="true"]) { background-color: var(--field-pressed); }
 /* The new-file page's two starts (4b.1): the secondary on the field colours, the filled on the accent's. */
-.start .start-row button:not(.primary):hover:not(:disabled) { background: var(--field-hover); }
-.start .start-row button:not(.primary):active:not(:disabled) { background: var(--field-pressed); }
-.start .start-row button.primary:hover:not(:disabled) { background: var(--accent-fill-hover); }
-.start .start-row button.primary:active:not(:disabled) { background: var(--accent-fill-pressed); }
+.start .start-row button:not(.primary):hover:not(:disabled, [aria-busy="true"]) { background: var(--field-hover); }
+.start .start-row button:not(.primary):active:not(:disabled, [aria-busy="true"]) { background: var(--field-pressed); }
+.start .start-row button.primary:hover:not(:disabled, [aria-busy="true"]) { background: var(--accent-fill-hover); }
+.start .start-row button.primary:active:not(:disabled, [aria-busy="true"]) { background: var(--accent-fill-pressed); }
 /* Filled controls on the system page. */
-.add-row:active:not(:disabled) { background: var(--field-pressed); }
-.sys .add-row.primary:hover:not(:disabled) { background: var(--accent-fill-hover); }
-.add-row.primary:active:not(:disabled), .sys .add-row.primary:active:not(:disabled) { background: var(--accent-fill-pressed); }
-.sys-top .sys-delete:active:not(:disabled):not(.sure) { background: var(--field-pressed); color: var(--danger-text-pressed); }
+.add-row:active:not(:disabled, [aria-busy="true"]) { background: var(--field-pressed); }
+.sys .add-row.primary:hover:not(:disabled, [aria-busy="true"]) { background: var(--accent-fill-hover); }
+.add-row.primary:active:not(:disabled, [aria-busy="true"]), .sys .add-row.primary:active:not(:disabled, [aria-busy="true"]) { background: var(--accent-fill-pressed); }
+.sys-top .sys-delete:active:not(:disabled, [aria-busy="true"]):not(.sure) { background: var(--field-pressed); color: var(--danger-text-pressed); }
 /* Hover only before (ux review of step 5, E): attach in both chats, Copy under a message, New page, Add section, a page's or a
    section's ⋯, and the system page's component and colour cards. */
-#prompt .tool:hover:not(:disabled), .sys-prompt .tool:hover:not(:disabled), .msg .foot .act:hover, .msg .copy-row .act:hover,
+#prompt .tool:hover:not(:disabled, [aria-busy="true"]), .sys-prompt .tool:hover:not(:disabled, [aria-busy="true"]), .msg .foot .act:hover, .msg .copy-row .act:hover, .rc-sources .rc-copy:hover,
 #edit-pane .new-page:hover, #edit-pane .new-section:hover, #edit-pane .page-row .more:hover, #edit-pane .section-row .more:hover { background: var(--tint-hover); }
-#prompt .tool:active:not(:disabled), .sys-prompt .tool:active:not(:disabled), .msg .foot .act:active, .msg .copy-row .act:active,
+#prompt .tool:active:not(:disabled, [aria-busy="true"]), .sys-prompt .tool:active:not(:disabled, [aria-busy="true"]), .msg .foot .act:active, .msg .copy-row .act:active, .rc-sources .rc-copy:active,
 #edit-pane .new-page:active, #edit-pane .new-section:active, #edit-pane .page-row .more:active, #edit-pane .section-row .more:active { background: var(--tint-pressed); }
 .comp-card:active, .swatch-card:active { background: color-mix(in srgb, var(--panel) 92%, var(--text)); box-shadow: none; }
 
-/* ── Busy (busy.js; PRINCIPLES F5): the button pressed, disabled, its width held, after 180 ms a 12 px spinner, which once
+/* ── Busy (busy.js; PRINCIPLES F5): the button pressed, aria-busy (never disabled: it keeps the focus), its width held, after 180 ms a 12 px spinner, which once
    shown stays at least 300 ms; the result shows when it ends. busy.js and the bar under the top bar (#busy) read both. ── */
 :root { --busy-after: 180ms; --busy-min: 300ms; }
 .spin { display: inline-block; flex: none; width: 12px; height: 12px; vertical-align: middle; animation: run-spin 0.9s linear infinite; }
@@ -150,26 +159,37 @@ dialog textarea:hover:not(:focus), dialog input[type="text"]:hover:not(:focus), 
 .busy-text { display: inline-flex !important; align-items: center; justify-content: center; gap: 6px; overflow: hidden; white-space: nowrap; }
 .busy-text .busy-label { overflow: hidden; text-overflow: clip; }
 /* Busy is not "not available": it keeps its look (no dimmed word, no grey primary), and takes no hover or press. */
-button[aria-busy="true"]:disabled, select[aria-busy="true"]:disabled { transform: none !important; }
-button.primary[aria-busy="true"]:disabled, dialog .buttons button.primary[aria-busy="true"]:disabled, .dash-main header > button.primary[aria-busy="true"]:disabled { color: #ffffff !important; background: var(--accent-fill); }
-.dash-main header > button.primary[aria-busy="true"]:disabled { color: var(--panel) !important; background: var(--text); }
-#start-send[aria-busy="true"]:disabled { background: linear-gradient(135deg, var(--brand-2), var(--brand)); box-shadow: 0 2px 10px #0f9ba047; color: #ffffff; }
-#comment-post[aria-busy="true"]:disabled { background: var(--accent); color: #ffffff; } /* as #start-send: Post keeps its fill while it posts */
+button[aria-busy="true"], select[aria-busy="true"] { transform: none !important; }
+button.primary[aria-busy="true"], dialog .buttons button.primary[aria-busy="true"], .dash-main header > button.primary[aria-busy="true"] { color: #ffffff !important; background: var(--accent-fill); }
+.dash-main header > button.primary[aria-busy="true"], .dash-main .dash-empty > button.primary[aria-busy="true"] { color: var(--panel) !important; background: var(--text); }
+#start-send[aria-busy="true"] { background: linear-gradient(135deg, var(--brand-2), var(--brand)); box-shadow: 0 2px 10px #0f9ba047; color: #ffffff; }
+#comment-post[aria-busy="true"] { background: var(--accent); color: #ffffff; } /* as #start-send: Post keeps its fill while it posts */
 .file-card .more[aria-busy="true"], .file-row .more[aria-busy="true"] { opacity: 1; }
-.dash-main header > button.primary .spin circle { stroke: color-mix(in srgb, var(--panel) 35%, transparent); }
-.dash-main header > button.primary .spin .head { stroke: var(--panel); }
+.dash-main header > button.primary .spin circle, .dash-main .dash-empty > button.primary .spin circle { stroke: color-mix(in srgb, var(--panel) 35%, transparent); }
+.dash-main header > button.primary .spin .head, .dash-main .dash-empty > button.primary .spin .head { stroke: var(--panel); }
 
 /* ── Design systems from their cards (Shell S4a): Details' file rows, and New design system's own controls ── */
 dialog .used-file:hover { background: var(--hover); } dialog .used-file:active { background: var(--tint-pressed); }
 dialog .used-file:focus-visible { outline-offset: -2px !important; } /* inside the row, so the list does not cut it */
-dialog form.system-new :is(.link-row, .from-files, .sheets) > button:not(.clear):hover:not(:disabled) { background: var(--field-hover); }
-dialog form.system-new :is(.link-row, .from-files, .sheets) > button:not(.clear):active:not(:disabled) { background: var(--field-pressed); }
+dialog form.system-new :is(.link-row, .from-files, .sheets) > button:not(.clear):hover:not(:disabled, [aria-busy="true"]) { background: var(--field-hover); }
+dialog form.system-new :is(.link-row, .from-files, .sheets) > button:not(.clear):active:not(:disabled, [aria-busy="true"]) { background: var(--field-pressed); }
 dialog form.system-new button.disclose:hover, dialog form.system-new .sheets > .clear:hover { background: var(--hover); color: var(--text); }
 dialog form.system-new button.disclose:active, dialog form.system-new .sheets > .clear:active { background: var(--tint-pressed); }
 dialog form.system-new button.disclose:focus-visible { outline-offset: 2px !important; }
 dialog[data-ring="off"] form.system-new :focus-visible { outline: none !important; } /* opened or pressed with the pointer: no ring until a key (F2) */
 dialog[data-ring="off"] form.ask button:focus-visible { outline: none !important; } /* the same for ask()'s dialogs (Empty Trash, Rename…) */
+#server-stopped[data-ring="off"] button:focus-visible { outline: none !important; } /* opened by the app, not a key: no ring until a key (F2) */
 /* A dialog's dangerous button (S4a P6; the delete dialog's since 4a.1): busy, it keeps its rest look (styles.css), the spinner in its text colour. */
-dialog .buttons button.danger:not(.quiet):hover:not(:disabled) { background: var(--danger-hover); } /* F1: it outranks the shared rule above */
-dialog .buttons button.danger:not(.quiet):active:not(:disabled) { background: var(--danger-pressed); }
+dialog .buttons button.danger:not(.quiet):hover:not(:disabled, [aria-busy="true"]) { background: var(--danger-hover); } /* F1: it outranks the shared rule above */
+dialog .buttons button.danger:not(.quiet):active:not(:disabled, [aria-busy="true"]) { background: var(--danger-pressed); }
 dialog .buttons button.danger:not(.quiet) .spin circle { stroke: color-mix(in srgb, currentColor 35%, transparent); } dialog .buttons button.danger:not(.quiet) .spin .head { stroke: currentColor; }
+/* The quiet red (F13): a dialog's choice that destroys and is not its lead, as Quit anyway and a design system's Don’t save.
+   One rule for every dialog (F1), from #quit-save's and #sys-save-dialog's own two (2026-12-17). Its hover ties the filled
+   controls' hover above (0,4,2) and wins by coming after it; its pressed outranks theirs. */
+dialog .buttons button.danger.quiet { background: none; border-color: transparent; color: var(--danger-text); } dialog .buttons button.danger.quiet:hover { background: var(--hover); color: var(--danger-text-hover); }
+dialog .buttons button.danger.quiet:active:not(:disabled, [aria-busy="true"]) { background: var(--field-pressed); color: var(--danger-text-pressed); }
+/* A quiet choice in a dialog that destroys nothing (the server-stopped dialog's Show Log): no ground at rest, button.quiet's
+   colours, and the quiet red's grounds on hover and pressed. */
+dialog .buttons button.quiet:not(.danger) { background: none; border-color: transparent; color: var(--text-2); } dialog .buttons button.quiet:not(.danger):hover:not(:disabled, [aria-busy="true"]) { background: var(--hover); color: var(--text); }
+dialog .buttons button.quiet:not(.danger):active:not(:disabled, [aria-busy="true"]) { background: var(--field-pressed); color: var(--text); }
+dialog .buttons button.quiet:not(.danger):disabled { color: var(--text-3); } /* disabled, as every dialog button: --text-3, no ground (F1, F7) */

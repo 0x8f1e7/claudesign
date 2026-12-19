@@ -4,8 +4,10 @@
 // sets) and keeps it done (POST /api/first-run/done, in the files folder's own .baker/setup.json). The page decides the
 // rest: the folder has no file yet, and no other dialog is open (else it waits for that one to close).
 //
-// Nothing here calls a model (M1, M2). Step 3 shows the Claude Code account row of Settings ▸ Accounts itself, passed in as
-// deps.claudeRow (Shell's mountClaudeRow); without it, a plain line says where to connect later, so the flow never breaks (F7).
+// Nothing here calls a model (M1, M2). Step 3, “Connect your AI” (shell-connect-agent-spec.md §0, §3; PLAN.md, “Connect your
+// agent” in the first run, owner 2026-12-15): Shell's agentRows card with one row, Claude Code, passed in as deps.agentRows. The
+// card finds Claude Code on this computer by itself as it mounts (the programs-only check) and acts in place; the step only
+// writes its line from the card's onChange. Without it, a plain line says where to connect later, so the flow never breaks (F7).
 // Every way out (Start designing, Skip setup, Esc, a press on the backdrop, a close by the browser) marks it done once.
 //
 // The dialog is a fixed size (L1): a step's content crossfades in place, opacity only (F8), and nothing moves.
@@ -13,14 +15,14 @@
 // wants a reload to show it again.
 
 import { whileBusy } from "./busy.js";
-import { modelState, onModelState, checkNow } from "./model-state.js";
+import { wordsFor } from "./model-words.mjs";
 
 // The words (spec "Build" §4). "Claudesign" directly: this flow exists only in the export.
 const SAY = {
   label: (n) => `Set up Claudesign, step ${n} of 3`,
   skip: "Skip setup",
   welcome: "Welcome to Claudesign",
-  welcomeText: "Design with real HTML from a design system’s own components, by hand on a canvas. Connect your Claude to have it build, review and sync for you.",
+  welcomeText: "Design with real HTML from a design system’s own components, by hand on a canvas. Connect your AI to have it build, review and sync for you.",
   getStarted: "Get started",
   startWith: "What do you want to start with?",
   example: ["The example", "A small design system with a few components, to try things out."],
@@ -29,23 +31,26 @@ const SAY = {
   notAdmin: "Only an administrator can add a design system", // Baker’s own words (dashboard.js, Add design system)
   back: "Back",
   next: "Continue",
-  connect: "Connect your Claude",
-  connectText: "Claudesign works through Claude Code on this Mac, signed in to your own Claude account. Everything else works without it.",
-  later: "You can connect later in Settings ▸ Accounts.",
-  laterPlain: "Connect Claude later in Settings ▸ Accounts.", // in the row's place while Settings does not lend its row, not ready
-  connected: "Claude is connected.", // the same place, ready (ux review 7: the line never says what is not true)
+  connect: "Connect your AI", // constant, so it never moves (connect spec §3, L1)
+  // The line under it, from the one row's state (connect spec §3, the one-row column); models off is Model's own sentence.
+  looking: "Looking for Claude Code on this computer…",
+  ready: "Claude Code is ready. Claudesign can design with it.",
+  found: (act) => `Found Claude Code. ${act} to design with it.`, // act: the row's own button (Sign in, Update), from its need
+  // What the row's button says for each need it can have in the "step" state (settings.js agentRows: "Sign in", "Update"; F11).
+  acts: { "sign-in": "Sign in", update: "Update" },
+  byHand: "You can design by hand now and set it up later in Settings.", // couldn’t find: the row says what; this, what’s next
+  unchecked: "Claudesign couldn’t check this computer just now. You can go on and check again later.",
+  laterPlain: "You can see and connect your AI in Settings ▸ Accounts.", // the line while Settings does not lend its card: true whether or not it is connected (ux review 7)
   start: "Start designing",
   notSaved: "Claudesign couldn’t note that setup is done, so it may show again next time.",
 };
 const EXAMPLE = "example"; // the seeded neutral system (app/fixtures/example)
 
 const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-/** Claude Code is ready, as the shared model state says (the row draws the rest). */
-const claudeReady = (s) => s?.programs?.["claude-code"]?.artifacts?.status === "ready" && s.network?.status !== "offline";
 
-/** deps: { h, place (GET /api/place's answer), post(url, body) → Response, notify(text), projects(), systems(), rootFolder() →
+/** deps: { h, place (GET /api/place's answer), post(url, body) → Response, refusal(res) → the server's words, notify(text), projects(), systems(), rootFolder() →
  *  id | null, startEmpty({ name, project, profile, unique }) → true when made and opened, addSystem(then) (then(data) once a
- *  system is added; data.created is its id), me()?, claudeRow?(container) → { stop() } }.
+ *  system is added; data.created is its id), me()?, agentRows?({ rows, onChange }) → { el, stop() } }.
  *  Gives the dialog when it opens, else null. */
 export function initFirstRun(deps) {
   const { h } = deps;
@@ -78,7 +83,7 @@ export function initFirstRun(deps) {
   // it as a cancel of its own (not trusted), and the first run cannot be opened again yet, so one stray press would lose it.
   dialog.addEventListener("cancel", (e) => { e.preventDefault(); if (!e.isTrusted) return; if (!busy) skip(); });
   // Closed some other way (a browser closes a dialog whose cancel was refused twice without a press): as Skip setup.
-  dialog.addEventListener("close", () => { if (!finished) { finished = true; stopStep(); markDone(); newFile(); } dialog.remove(); });
+  dialog.addEventListener("close", () => { if (!finished) { finished = true; stopStep(); markDone().then(sayIfNotKept); newFile(); } dialog.remove(); });
 
   /** Tab and ⇧Tab stay inside the dialog, in the step shown. */
   function wrap(e) {
@@ -90,9 +95,14 @@ export function initFirstRun(deps) {
     else if (e.shiftKey && at === first) { e.preventDefault(); last.focus(); }
   }
 
-  /** Done is kept once, whichever way out; resolves whether the server kept it. */
-  const markDone = () => (sent ||= deps.post("/api/first-run/done", {}).then((res) => !!res?.ok, () => false));
-  const sayIfNotKept = (kept) => { if (!kept) deps.notify(SAY.notSaved); };
+  /** Done is kept once, whichever way out; resolves true when the server kept it, else its words (a 409 says why the folder's
+   *  setup notes can't be read), or "" when it gave none or never answered. */
+  const markDone = () => (sent ||= deps.post("/api/first-run/done", {}).then(async (res) => {
+    if (res?.ok) return true;
+    try { return (res && deps.refusal ? await deps.refusal(res) : "") || ""; } catch { return ""; }
+  }, () => ""));
+  /** Not kept: the server's words, else Claudesign's own (F6). */
+  const sayIfNotKept = (kept) => { if (kept !== true) deps.notify(typeof kept === "string" && kept ? kept : SAY.notSaved); };
   /** The dashboard's New file has the keyboard after the dialog, when the dashboard is what shows. */
   const newFile = () => { if (document.body.dataset.view === "dashboard") document.getElementById("new-file")?.focus(); };
 
@@ -144,23 +154,25 @@ export function initFirstRun(deps) {
   }
 
   function connect() {
-    const slot = h("div", { class: "fr-row" }), status = h("p", { class: "fr-status", role: "status" });
-    let row = null, off = null;
-    if (typeof deps.claudeRow === "function") {
-      try { row = deps.claudeRow(slot); } catch { row = null; }
+    // The card checks as it mounts (never awaited) and calls onChange after every repaint, from the first, synchronous one on:
+    // the line is made first. onChange is never called after stop().
+    const line = h("p", { class: "fr-text fr-line", role: "status" });
+    let card = null, last = null;
+    const paint = (summary) => { last = summary; const text = lineFor(summary?.rows?.["claude-code"]); if (line.textContent !== text) line.textContent = text; };
+    // "step": the line names what the row asks of the person, read from the card's `needs` (never from its button's label: Shell's
+    // markup and words can change), in the words the row's button shows, so the two agree (F11). A need with no button of those
+    // words (install, or one not known here) falls back to the plain line, so the line never names a button that isn't there (F7).
+    const act = () => (Object.hasOwn(SAY.acts, last?.needs?.["claude-code"] ?? "") ? SAY.acts[last.needs["claude-code"]] : null);
+    const lineFor = (state) => state === "off" ? wordsFor("models-off").line : state === "checking" ? SAY.looking : state === "ready" ? SAY.ready
+      : state === "step" ? (act() ? SAY.found(act()) : SAY.byHand) : state === "unchecked" ? SAY.unchecked : SAY.byHand;
+    if (typeof deps.agentRows === "function") {
+      try { card = deps.agentRows({ rows: ["claude-code"], onChange: paint }); } catch { card = null; }
     }
-    // With the row, the status line only says it can wait (the row says what is missing); without it, one line in the row's
-    // place, following the state.
-    const line = row ? status : h("p", { class: "fr-text", role: "status" });
-    if (!row) slot.replaceChildren(line);
-    const words = row ? (ready) => (ready ? "" : SAY.later) : (ready) => (ready ? SAY.connected : SAY.laterPlain);
-    const paint = (s) => { const text = words(claudeReady(s)); if (line.textContent !== text) line.textContent = text; };
-    paint(modelState());
-    off = onModelState(paint);
-    checkNow({ network: true }).catch(() => {}); // one check as the step opens: the program and the connection, no model
-    stopStep = () => { off?.(); off = null; try { row?.stop?.(); } catch {} row = null; stopStep = () => {}; };
+    if (!card) line.textContent = SAY.laterPlain;
+    stopStep = () => { try { card?.stop?.(); } catch {} card = null; stopStep = () => {}; };
+    // Continue never waits on the check: it is enabled in every state, and a check still running is left to finish (§3).
     primary = button(SAY.start, (e) => begin(e.currentTarget), { class: "primary", id: "first-run-start" });
-    return [h("h2", {}, SAY.connect), h("p", { class: "fr-text" }, SAY.connectText), slot, status,
+    return [h("h2", {}, SAY.connect), line, h("div", { class: "fr-row" }, ...(card ? [card.el] : [])),
       h("div", { class: "buttons" }, button(SAY.back, () => go(2), { id: "first-run-back" }), primary)];
   }
 

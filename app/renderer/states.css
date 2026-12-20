@@ -118,7 +118,10 @@ dialog textarea:hover:not(:focus), dialog input[type="text"]:hover:not(:focus), 
 .web-box .web-cancel:active, .web-card .web-close:active, .files .file.web-chip button.name:active:not([aria-disabled="true"]) { background: var(--tint-pressed); opacity: 1; }
 #right .fig .ico[aria-pressed="true"]:active { background: var(--field-pressed); }
 .file-card .more:active:not([aria-busy="true"]), .file-row .more:active:not([aria-busy="true"]) { background: var(--field-pressed); }
-#prompt-unscope:active { background: linear-gradient(var(--tint-pressed), var(--tint-pressed)) var(--accent-bg); }
+/* The prompt's clear-scope ×: blue at rest; --text on hover and press, as a glyph on the chip's tint and one more (3:1 at least
+   in both themes; ux ruling, 2026-12-19). The colour changes at once (F8). */
+#prompt-unscope:hover { background: var(--accent-bg); color: var(--text); }
+#prompt-unscope:active { background: linear-gradient(var(--tint-pressed), var(--tint-pressed)) var(--accent-bg); color: var(--text); }
 /* Selectable controls (segments, tabs): hover is quieter than chosen, the word stays dim; press as every tint. */
 #right .fig .seg button:not([aria-pressed="true"]):hover:not(:disabled, [aria-busy="true"]), #inspector-tabs button:not([aria-selected="true"]):hover { background: var(--tint-quiet); color: var(--text-2); }
 #right .fig .seg button:not([aria-pressed="true"]):active:not(:disabled, [aria-busy="true"]), #inspector-tabs button:not([aria-selected="true"]):active { background: var(--tint-pressed); }

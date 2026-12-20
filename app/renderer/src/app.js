@@ -2,10 +2,10 @@
 // Edits live in memory (with undo); nothing is written to disk yet.
 
 import { Canvas, HEADING_H } from "./canvas.js";
-import { DEVICE, useProfile, parseScreen, serialize, createFrame, destroyFrame, play, linkBoxes, linkOf, linkMap, frameCurrent, renderFrame, snapshot, restoreElement, hitTest, rectOf, rectsOf, stylesOf, inspectOf, inheritedOf, shownOf, fontsOf, tokensOf, preview, measure, editText, caretText, stopText, finishText, typeText, giveKeyboard, onStrayKeys, watchLayout, layoutRunsWith, layoutSettled, drawnOf, onFrameDrawn, onFrameBlocked } from "./frames.js";
+import { DEVICE, useProfile, parseScreen, serialize, createFrame, destroyFrame, play, linkBoxes, linkOf, linkMap, frameCurrent, renderFrame, snapshot, restoreElement, hitTest, rectOf, rectsOf, stylesOf, inspectOf, inheritedOf, shownOf, absBoxOf, fontsOf, tokensOf, preview, measure, editText, caretText, stopText, finishText, typeText, giveKeyboard, onStrayKeys, onFinishing, watchLayout, layoutRunsWith, layoutSettled, drawnOf, onFrameDrawn, onFrameBlocked, onFrameUnloaded } from "./frames.js";
 import { screenNames, readable } from "./names.mjs";
 import { canvasShown, canvasKey } from "./canvas.js"; // where the canvas takes keys: Space's test, shared by ⌫ and the tools
-import { buildLayers, findLayer, textParts, likeSibling, ownedMedia, useLayerRule, textOf, partOfText, allWords } from "./layers.js";
+import { buildLayers, findLayer, textParts, ownedMedia, useLayerRule, textOf, partOfText, allWords } from "./layers.js";
 import { Engine } from "./props/engine.mjs";
 import { initNewFlow } from "./newflow.js";
 import { initDashboard } from "./dashboard.js";
@@ -14,7 +14,7 @@ import { webPages as makeWebPages, BUTTON as ADD, droppedOf as droppedWeb } from
 import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
 import { icon, ICONS } from "./icons.js";
 import { viewRect, zoomOf } from "./view-rect.js";
-import { INSTANCE, OF, OVERRIDES, COMPONENT_NAME, overridesOf, fillInstance, detach, instancesIn, keyedMarkup, onlyText, partByKey, ownerOf, isPlaceholder, formOf, isPlace, rootKeyOf, rootOf as oneTopOf } from "./instances.js";
+import { INSTANCE, OF, OVERRIDES, VARIANT as VARIANT_ATTR, COMPONENT_NAME, keptAcross, overridesOf, fillInstance, detach, instancesIn, keyedMarkup, onlyText, partByKey, ownerOf, isPlaceholder, formOf, isPlace, rootKeyOf, rootOf as oneTopOf } from "./instances.js";
 import { classesOf, partsOf, fitOf } from "./fit.js";
 import { checkLine } from "./check-words.mjs";
 import { markdown } from "./reading.js";
@@ -29,7 +29,10 @@ import { onModelState, OFF, NOT_SET_UP, chosen, modelState, forgetToken, checkNo
 import { wordsFor, sayFor, REFUSED_SAID } from "./model-words.mjs";
 import { valueRuns, quietCode } from "./strip-code.mjs"; // the D12 rule for the hand-edit log, shared with the server (Model's, from its commit)
 import { gateScreen, gateText, holdsCode, textRuns, reasonLine, WHY_ONE, WHY_MANY, KEEP_ONE, KEEP_MANY, WAY_OUT, HELD_TITLE, HELD_LEAD, HELD_BUTTON, HELD_TIP, HELD_CANT, HELD_FOCUS, HELD_SHARED, HELD_FIRST, HELD_DELETE, heldReasons, tookOut, notPutBack, notRenamed } from "./save-gate.mjs"; // #39, the save gate
-import { PARENT_PROPS, WORDS as MOVE_WORDS, layoutOf, arrowDir, towardsStart, slotAt, ownSlot, sameRun, freePlan, freeMove, whyNot, sideH, sideV } from "./move.js";
+import { PARENT_PROPS, WORDS as MOVE_WORDS, layoutOf, arrowDir, towardsStart, slotAt, ownSlot, sameRun, freePlan, freeMove, whyNot, sideH, sideV, holdsBox } from "./move.js";
+import { chooserProps, structural, variantValues, variantBase, droppedBy, REPLACED, REPLACED_MANY, NO_MATCH } from "./variants.js"; // §3B, a system's variants on an instance
+import { setOf, placeIn, shownOption, nextValue, frameName, valueWhy, PROPERTY, DEFAULT as DEFAULT_VARIANT, SET_WORDS } from "./variant-set.js"; // §4, a component's variants made by hand
+import { imeCatch } from "./ime-catch.js"; // an input method's word before the frame has the keyboard (ux ruling (a), 2026-12-20)
 import { roundCheck, takeCodeOut } from "./round-check.mjs"; // #39, the open side: a screen that fails it is held (shell-39-spec.md §1)
 
 const $ = (id) => document.getElementById(id);
@@ -346,6 +349,7 @@ function applyDrawn(screen, parts) {
   screen.drawn = { sig, parts };
   screen.layers = null;
   layersOf(screen); // the new parts' addresses known now, so the next hover's chain finds them
+  for (const it of canvas.items) if (it.frame.screen === screen && !it.held) queueBoxes(it.frame); // a new tree with no load: its kept boxes measured again (§3.2, suite54)
   if (!mine) return;
   if (isDrawn(state.sel.el) && !findLayer(layersOf(screen), state.sel.el)) return void select(state.sel.item, layerEl(screen, state.sel.el)); // its part is gone: its holder
   renderLeft();
@@ -539,7 +543,7 @@ async function start() {
   const wanted = new URLSearchParams(location.search);
   if (["light", "dark", "both"].includes(wanted.get("theme"))) state.mode = wanted.get("theme");
   newFlow = initNewFlow($("newflow"), {
-    h, post, refusal, vet, starterOf, failedWhy, loadProfile, notify, log: logToBaker,
+    h, post, refusal, vet, starterOf, failedWhy, loadProfile, notify, withReason, log: logToBaker,
     away: (ref) => state.flow !== ref, // another file opened while a build of this one works (§4.5, 6b)
     device: () => (state.view === "editor" ? state.device?.id : null),
     backToNew: (text, error) => { showDashboard(); dashboard.startAt(undefined, { text, error }); },
@@ -591,7 +595,7 @@ async function start() {
     newFile: (project) => dashboard.startAt(project), newFolder: () => newFlow.openProject(), modelPicker,
     systems: () => state.profiles, loadProfile,
     // The place for files kept at the root (Files), made the first time one is: its id, or null with the reason said.
-    rootFolder: async () => { const known = state.projects.find((p) => p.root && !p.readOnly); if (known) return known.id; const res = await post("/api/project/root", {}); if (!res.ok) { notify(`The file could not be made: ${await refusal(res)}`); return null; } const { project } = await res.json(); await refreshProjects(); return project; },
+    rootFolder: async () => { const known = state.projects.find((p) => p.root && !p.readOnly); if (known) return known.id; const res = await post("/api/project/root", {}); if (!res.ok) { notify(withReason("The file wasn’t made.", await refusal(res))); return null; } const { project } = await res.json(); await refreshProjects(); return project; },
     systemName: (id) => state.profiles.find((p) => p.id === id)?.name || "", systemRelease: (id) => state.profiles.find((p) => p.id === id)?.release || "", startFlow: (o) => newFlow.start(o), startEmpty: (o) => newFlow.startEmpty(o), startQuick: (o) => startQuick(o), moreOptions: (text, project) => newFlow.open(project, text), takeFiles,
     // A design system was added or set aside: what was read of each is forgotten, and the lists are read again.
     systemsChanged: async () => { forgetProfiles(); await refreshProjects(); },
@@ -602,7 +606,7 @@ async function start() {
     systemGone: (id) => { tabs = tabs.filter((r) => r !== DS + id); systemEditors.delete(id); if (state.view === "system" && state.system === id) { state.system = null; showDashboard(); dashboard.show({ systems: true }); } },
     modelsChanged: refreshModels,
     drafts: systemDrafts, saveFiles: saveOpenFiles, unsavedFiles: () => unsavedFiles(), restarted: () => serverRestarted(), home: () => showDashboard(), log: logToBaker, // Shell 3.4: Settings saves what is unsaved before the files folder changes; 3.3: openAction logs an unknown action
-    dialog: $("manage"), post, getJson, refusal, notify, refresh: refreshProjects, busy: busyFlows, moved: flowMoved, gone: flowsGone,
+    dialog: $("manage"), post, getJson, refusal, notify, withReason, asSentence, refresh: refreshProjects, busy: busyFlows, moved: flowMoved, gone: flowsGone,
   });
   for (const b of $("theme").children) b.addEventListener("click", () => { state.mode = b.dataset.mode; build(); });
   // Changing the screen size redraws every frame at the new size. It is kept with the file at
@@ -843,7 +847,7 @@ async function openSystemNow(id) {
   let editor = systemEditors.get(id);
   if (!editor) {
     // C3 §1: its chat reads the one reason (reason)
-    editor = initSystemEditor({ h, post, getJson, refusal, notify, state: renderTabs, modelPicker, takeFiles, webPages: makeWebPages, reason: offReason, openAction: (a) => dashboard.openAction(a, { model: state.model }), fitPicker: () => fitPicker(true),
+    editor = initSystemEditor({ h, post, getJson, refusal, notify, withReason, state: renderTabs, modelPicker, takeFiles, webPages: makeWebPages, reason: offReason, openAction: (a) => dashboard.openAction(a, { model: state.model }), fitPicker: () => fitPicker(true),
       details: (which) => dashboard.systemDetails(which), openSystem: (which) => openSystem(which),
       gone: (which) => { tabs = tabs.filter((r) => r !== DS + which); systemEditors.delete(which); if (state.view === "system" && state.system === which) { state.system = null; showDashboard(); dashboard.show({ systems: true }); } },
       changed: async () => { forgetProfiles(); await refreshProjects(); } });
@@ -978,6 +982,7 @@ function follow(screen, anchorId, was, group) {
     if (other === screen || slugOf(other.file) !== slugOf(screen.file)) continue;
     const twin = other.doc.querySelector(`[${LAYER}="${anchorId}"]`);
     if (!twin || twin.outerHTML !== was) continue; // the state has made this layer its own: it keeps it
+    if (state.multi?.some((m) => m.el === twin)) continue; // selected too (twins across states, ⌥⌘A): its own edit writes it, once, and no states note
     const id = idOf(other, twin) || (snapshot(other, twin), idOf(other, twin)), before = snapshot(other, twin);
     if (now) { const copy = other.doc.importNode(now, true); other.ids.set(copy, id); twin.replaceWith(copy); state.history.push({ screen: other, id, before, after: snapshot(other, copy), label: "Followed its default", group, followed: true }); }
     else continue; // removed in the default: a removal is not followed (the parent's change carries it)
@@ -1129,6 +1134,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   state.flow = name; // "project/flow"
   applyAccess();
   if (!same) { comments.list = []; comments.lit = null; comments.draft = null; } // the same file read again keeps its list, the open thread and a comment being written
+  if (!same) screenDragTold = false; // a drag on a whole screen is told once per open of its file (startMove)
   if (!same) blockSeen.flow = null; // a screen that tries to leave is told once per open of its file; the same file read again keeps what was told (frame-block, QA 2026-12-16)
   state.shareToken = null; renderComments(); loadComments(name); // what was said about it, here or on its link
   state.pending = loaded.pending; // planned by the brief, not built yet
@@ -1152,12 +1158,29 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   // file on disk never has instances keyed by names its component has not (texts became layers, 2026-12-05).
   for (const s of state.screens) if (!s.stamped) {
     const clean = serialize(s) === s.saved; s.layers = null; stampLayers(s); s.layers = null; s.stamped = true;
-    const keys = frameOf(s.file)?.component, named = keys && serialize(s) !== s.saved && state.screens.some((o) => o !== s && instancesIn(o.doc, keys).length);
+    const keys = frameShows(s.file)?.key, named = keys && serialize(s) !== s.saved && state.screens.some((o) => o !== s && instancesIn(o.doc, keys).length);
     if (named) s.touched = true; else if (clean) s.saved = serialize(s);
   }
   // An instance a model left empty is filled once every component has its names (a change, to save).
   const refilled = new Set(); // a kept screen whose instances followed a changed component: its undo snapshots no longer fit it
-  for (const s of state.screens) if (fillPlaceholders(s) + followComponents(s)) { s.layers = null; stampLayers(s); s.layers = null; s.touched = true; refilled.add(s); }
+  // A screen kept with the designer's unsaved edits is theirs (C7, “A”): its instances are not written out again here. Its
+  // overrides aren't in its markup until the save writes them, and after an undo of a component's edit its instances show the
+  // component as they were written from, not as saved: a follow here wiped an override and dropped its undo steps.
+  // A component read anew (a pull) while such a screen holds its instances: they still show the component as it was, so the save
+  // writes them from the new one with their overrides read against the old (shownFrom, writeOutComponents). Without it the save read
+  // the old component's words as overrides of the instance's own (H5). Earliest kept: what the instances show. The old screens are
+  // this file's own: the ones read again (same), or kept when it was left (stale); never another file's, which the page held
+  // meanwhile. Coming back (stale) with the old component not among them (held when the file was left): the version is unknown
+  // (null), and the save keeps the designer's version and says so (writeOutComponents).
+  const prior = same ? before : stale ? kept.screens : [];
+  for (const m of same || stale ? state.screens : []) {
+    const shows = frameShows(m.file), key = shows?.key, was = key && prior.find((b) => b.file === m.file); // a variant frame read anew holds the instances that show it (§4.5)
+    if (!key || was === m || (!was && !stale)) continue;
+    const then = was ? was.writtenFrom ?? was.saved ?? null : null;
+    if (then != null && then === (m.saved ?? "")) continue;
+    for (const s of state.screens) if (s !== m && stillUnsaved(s) && instancesIn(s.doc, key).some((w) => !isPlaceholder(w) && shows.shows(w)) && !s.shownFrom?.has(m.file)) (s.shownFrom ||= new Map()).set(m.file, then);
+  }
+  for (const s of state.screens) if (fillPlaceholders(s) + (stillUnsaved(s) ? 0 : followComponents(s))) { s.layers = null; stampLayers(s); s.layers = null; s.touched = true; refilled.add(s); }
   state.saved = loaded.manifest || {};
   if (same) keepHistory(new Set([...before.filter((s) => !state.screens.includes(s)), ...refilled]));
   else if (stale) { state.history = kept.history; state.done = kept.done; keepHistory(new Set([...kept.screens.filter((s) => !state.screens.includes(s)), ...refilled])); } // its own history, as a re-read keeps it
@@ -1279,13 +1302,18 @@ function frameMenu(item, x, y, back = null) { // back: what has the keyboard aga
     return row; };
   const layerRows = layered ? [hiddenOff(createRow()),
     (() => { const why = replaceOff(); return why ? off("Replace with component…", null, why) : go("Replace with component…", () => componentPicker(x, y, back)); })(),
+    (() => { const why = matchingLayers().why; return why ? off("Select matching layers", keys("⌥", "⌘", "A"), why) : go("Select matching layers", selectMatching, keys("⌥", "⌘", "A")); })(), // §2: off with the words ⌥⌘A says
     master && go("Edit component", () => openComponent(master)),
     wrap && (outer ? off("Detach", null, PART_OF(outer.getAttribute(INSTANCE))) : go("Detach", () => edit(state.sel.item.frame.screen, wrap, `Detach ${wrap.getAttribute(INSTANCE)}`, () => detach(wrap, bodyOfComponent)))),
+    (() => { const list = resetTargets(state.multi?.length > 1 ? state.multi : [state.sel]), why = list && resetAllOff(list); // §1: after Detach
+      return list && (why ? off("Reset all changes", null, why) : go("Reset all changes", () => resetAll(list))); })(),
     h("hr")] : [];
   // A frame selected (§3.2): Create component above Rename.
   const frameRow = edits && !layered && state.sel?.item === item && !state.sel.el && frameOf(item.frame.screen.file) ? createRow() : null;
+  // Add variant (§4.2): below Create component's place, on a component's frame or one of its variant frames; flat, no key.
+  const variantRow = edits && !layered && state.sel?.item === item && !state.sel.el && addsVariant(item) ? go("Add variant", () => addVariant(item)) : null;
   const menu = h("div", { class: "menu page-menu frame-menu", role: "menu" },
-    ...layerRows, frameRow,
+    ...layerRows, frameRow, variantRow,
     item && canRename() && (item.held && !frameOf(item.frame.screen.file) ? off("Rename", keys("⌘", "R")) : go("Rename", () => startRename(), keys("⌘", "R"))), // a held app screen: off, why in its tooltip (held-gaps §3)
     item && go("Copy link to frame", () => copyLinkTo({ page, frame: file }, `“${frameTitle(file)}”`), keys("⌘", "L")),
     // The Start section's action, the same step and name (proto-spec.md step 5, J; F10, F11). Not for someone only looking.
@@ -1338,8 +1366,9 @@ function startRename() {
   const item = sel.item, screen = item.frame.screen, f = frameOf(screen.file), was = f ? f.name || "" : nameOf(screen.file).screen;
   if (item.held && !f) return void notify(HELD_FIRST); // a held app screen's name is its markup's <title>: not until its code is out (held-gaps §3); a held frame's is design.bake's (D6)
   endRename(false);
-  const field = h("input", { type: "text", class: "rename-field", "aria-label": f ? "Frame name" : "Screen name", maxlength: "80", spellcheck: "false", value: was });
-  renaming = { item, field, was };
+  const value = f?.variant && variantPlace(f)?.set ? f.variant.value : null; // a variant frame: ⌘R edits its Value, its name follows (§4.4)
+  const field = h("input", { type: "text", class: "rename-field", "aria-label": value != null ? "Variant value" : f ? "Frame name" : "Screen name", maxlength: value != null ? null : "80", spellcheck: "false", value: value ?? was }); // a value too long is refused and said, never cut (F6)
+  renaming = { item, field, was: value ?? was, variant: value != null };
   field.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); endRename(true); }
     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); endRename(false); }
@@ -1374,8 +1403,9 @@ function placeRename() {
 }
 function endRename(write) {
   if (!renaming) return;
-  const { item, field, was } = renaming, name = field.value.replace(/\s+/g, " ").trim();
+  const { item, field, was, variant } = renaming, name = field.value.replace(/\s+/g, " ").trim();
   renaming = null; field.remove();
+  if (variant) return void (write && renameVariant(frameOf(item.frame.screen.file), field.value)); // its refusals are said (§4.4)
   if (!write || !name || name === was) return; // empty or unchanged: nothing is written (V11)
   const screen = item.frame.screen, f = frameOf(screen.file);
   if (f) return void frameEdit(f, { name }, `Rename frame “${f.name}” to “${name}”`);
@@ -1448,6 +1478,7 @@ function pageMenu(page, at, point = null) { // point: where a right-click was; e
  *  keeps the page in the file's own history meanwhile; nothing goes to the Trash. The open file is not read again, so the steps
  *  before it stay. */
 let pageBusy = false;
+const PAGE_BUSY = "Still changing the page. Try again in a moment."; // ⌥⌘K, ⌘Z, ⇧⌘Z or ⌫ on a frame while a page step runs (canvas-next-specs.md §3, B4–B6)
 // design.bake writes in flight (a page's or a section's name, a frame's, pages, sections and frames made, deleted or brought
 // back, their undo and redo, a page's start and preview device, the file's device): saveOpenFiles waits for them, so a quit
 // answered on its save never leaves before the write is on disk (H5, F6; check-quit-page 2, WebKit, 2026-12-16; Canvas's review).
@@ -1507,7 +1538,7 @@ async function deletePage(page) {
 async function pageStep(step, forward) {
   if (pageBusy) return;
   pageBusy = true;
-  try { if (!(await written(step.heldStep ? heldSet(step, forward) : step.componentStep ? componentSet(step, forward) : step.frameEdit ? frameSet(step, forward) : step.startStep ? startSet(step, forward) : step.frameStep ? (forward ? frameGone(step) : frameBack(step)) : forward ? pageGone(step) : pageBack(step)))) state.done += forward ? -1 : 1; else renderEdits(); }
+  try { if (!(await written(step.heldStep ? heldSet(step, forward) : step.variantAdd ? variantAddSet(step, forward) : step.variantStep ? variantSet(step, forward) : step.componentStep ? componentSet(step, forward) : step.frameEdit ? frameSet(step, forward) : step.startStep ? startSet(step, forward) : step.frameStep ? (forward ? frameGone(step) : frameBack(step)) : forward ? pageGone(step) : pageBack(step)))) state.done += forward ? -1 : 1; else renderEdits(); }
   catch { // a post that threw (the server gone) wrote nothing: history steps back with the disk, and says so (D6, F6; Canvas's review, 2026-12-17)
     state.done += forward ? -1 : 1;
     notify(`Claudesign couldn’t ${forward ? "redo" : "undo"} that, so nothing changed. Try again once Claudesign is running.`);
@@ -1542,7 +1573,7 @@ function savedBody(master) {
  *  only, so nothing goes on the wrap that the change would drop (ux's instance root ruling 7, D4). */
 const OLDER_FORM = (name) => `This instance is in the older form. It takes changes when ${name} is next written out.`;
 function turnsIntoLayer(wrap) {
-  const body = bodyOfComponent(wrap.getAttribute(INSTANCE));
+  const body = bodyOfComponent(wrap.getAttribute(INSTANCE), wrap);
   return !!body && !!oneTopOf(body) && formOf(wrap, body) === "wrap" && !wrap.parentElement?.closest(`[${INSTANCE}]`) && !wrap.hasAttribute("style") && !wrap.hasAttribute("class");
 }
 // ── Reset an instance's changes (ux's instance root ruling, 2026-12-17, 5; Figma's Reset): a button after Detach opens Baker's
@@ -1580,7 +1611,7 @@ function withoutParts(o, takes) {
   return Object.keys(out).length ? out : null;
 }
 function resetButton(screen, wrap, name, master, outer) {
-  const all = overridesOf(wrap, fromBody(master)), changed = Object.keys(all).length > 0;
+  const all = overridesOf(wrap, resetBaseOf(screen, wrap, master)), changed = Object.keys(all).length > 0;
   const why = outer ? PART_OF(outer.getAttribute(INSTANCE)) : changed ? null : NOTHING_CHANGED;
   return h("button", { type: "button", class: "quiet", id: "reset-instance", "aria-haspopup": "menu", disabled: !!why, title: why, onclick: (e) => resetMenu(e.currentTarget, screen, wrap, name, master) }, "Reset");
 }
@@ -1588,8 +1619,8 @@ let resetMenuEl = null;
 const closeResetMenu = (back = null) => { resetMenuEl?.remove(); resetMenuEl = null; back?.focus({ preventScroll: true }); };
 function resetMenu(button, screen, wrap, name, master) {
   if (resetMenuEl) return closeResetMenu(button);
-  const all = overridesOf(wrap, fromBody(master)), key = formOf(wrap, fromBody(master)) === "layer" ? wrap.getAttribute(OF) : null;
-  const run = (label, next) => { closeResetMenu(button); edit(screen, wrap, label, () => { fillInstance(wrap, fromBody(master), next); }); };
+  const from = resetBaseOf(screen, wrap, master), all = overridesOf(wrap, from), key = formOf(wrap, from) === "layer" ? wrap.getAttribute(OF) : null;
+  const run = (label, next) => { closeResetMenu(button); edit(screen, wrap, label, () => { resetFill(screen, wrap, master, from, next); }); };
   const row = (label, next) => h("button", { type: "button", role: "menuitem", onclick: () => run(label, next) }, h("span", {}, label.replace(` on ${name}`, "")));
   const rows = key ? resetRows(all[key]).map(([what, takes]) => row(`Reset ${what} on ${name}`, (() => { const o = { ...all }, left = withoutParts(all[key], takes); if (left) o[key] = left; else delete o[key]; return o; })())) : [];
   resetMenuEl = h("div", { class: "menu", id: "reset-menu", role: "menu", "aria-label": `Reset ${name}` }, row(`Reset all changes on ${name}`, {}), rows.length ? h("hr") : null, ...rows);
@@ -1610,8 +1641,249 @@ function resetMenu(button, screen, wrap, name, master) {
   addEventListener("pointerdown", away, true);
   items[0]?.focus();
 }
-/** A component's body as saved, by its name, or null: what detach reads a nested instance's own key from. */
-const bodyOfComponent = (name) => { const m = componentNamed(name); return m ? savedBody(m) : null; };
+// Reset all changes from the right-click (canvas-next-specs.md §1, ux 2026-12-19): the canvas's and Layers' menu (frameMenu) has
+// the row after Detach, the same label as Design's (F11), and no key, as Figma. It does what Design's Reset all changes does, on
+// every selected instance at once.
+const NOTHING_CHANGED_MANY = "Nothing is changed on these instances.";
+/** What the row acts on: every selected layer, when each is an instance of a component of this file; with several, none inside
+ *  another (Figma shows instance actions only for instances). Null: no row. */
+function resetTargets(list) {
+  const out = [];
+  for (const m of list) {
+    const name = m?.el?.getAttribute?.(INSTANCE), master = name && componentNamed(name);
+    if (!master) return null;
+    const outer = partOfInstance(m.el);
+    if (outer && list.length > 1) return null;
+    out.push({ screen: m.item.frame.screen, wrap: m.el, name, master, outer, changed: Object.keys(overridesOf(m.el, resetBaseOf(m.item.frame.screen, m.el, master))).length > 0 });
+  }
+  return out.length ? out : null;
+}
+/** Why the row is off (F7), or "": an instance inside another is that one's structure (C17, as Detach's row); nothing changed. */
+function resetAllOff(targets) {
+  if (targets.length === 1 && targets[0].outer) return PART_OF(targets[0].outer.getAttribute(INSTANCE));
+  return targets.some((t) => t.changed) ? "" : targets.length > 1 ? NOTHING_CHANGED_MANY : NOTHING_CHANGED;
+}
+/** Each changed instance written again from its component, its place kept (C24); those with nothing changed are skipped. One undo
+ *  step across screens, the selection kept (the multi-edit group, together; C7). No toast: the screen changing is the feedback. */
+function resetAll(targets) {
+  const todo = targets.filter((t) => t.changed && !t.outer), start = state.done;
+  const run = (t) => edit(t.screen, t.wrap, `Reset all changes on ${t.name}`, () => { resetFill(t.screen, t.wrap, t.master, resetBaseOf(t.screen, t.wrap, t.master), {}); });
+  if (targets.length === 1) return void (todo[0] && run(todo[0]));
+  together(() => { for (const t of todo) run(t); }, false);
+  if (todo.length > 1) for (const s of state.history.slice(start, state.done)) if (!s.followed) s.label = `Reset all changes on ${todo.length} instances`;
+}
+// ── Variants made by hand (canvas-free-variants-spec.md §4.5; owner, 2026-12-19, Q-V2, Q-A) ── A component's set lives on its frames
+// in design.bake (variant-set.js reads it, D6); an instance names the value it shows with data-bk-variant, none for the default, and
+// is written from that value's frame. Its overrides are kept against that frame (a variant frame keeps its main's layer ids, so
+// the keys are the same), as the Claude canvas reads them (design-canvas.mjs, 50885f0).
+const fileFrames = () => (state.pages || []).flatMap((p) => p.sections.flatMap((x) => x.frames)).filter((f) => f.kind === "frame");
+/** The set of the component of this file named `name`, as Design's chooser reads it (§3.2), or null. */
+const bakerVariants = (name) => (name ? setOf(fileFrames(), name) : null);
+/** The value an instance shows (its data-bk-variant, the default when it has none or names a value gone), or null: no set. */
+function variantOf(wrap) {
+  const set = bakerVariants(wrap.getAttribute(INSTANCE));
+  return set ? shownOption(set, wrap.getAttribute(VARIANT_ATTR)).option.value : null;
+}
+/** The screen an instance is written from: the frame of the value it shows, else its component's own. */
+function sourceOf(wrap) {
+  const name = wrap.getAttribute(INSTANCE), set = bakerVariants(name), file = set && shownOption(set, wrap.getAttribute(VARIANT_ATTR)).option.frame;
+  return (file && state.screens.find((s) => s.file === file)) || componentNamed(name);
+}
+const screenOfEl = (el) => state.screens.find((s) => s.doc === el.ownerDocument) || null;
+/** What a Baker-made instance showing a variant is read against (Reset, its overrides): that frame as its instances were written
+ *  from. Null for the default, or no set: the component itself is. */
+function variantBodyOf(wrap) {
+  const set = bakerVariants(wrap.getAttribute(INSTANCE));
+  if (!set) return null;
+  const { option } = shownOption(set, wrap.getAttribute(VARIANT_ATTR)), source = option.frame !== set.main && state.screens.find((s) => s.file === option.frame);
+  return source ? fromBodyIn(screenOfEl(wrap), source) : null;
+}
+/** A value chosen in the instance's Variant row (§3.4, §4.5): the instance written from that value's frame, as one undo step with
+ *  the selection on it (C7). Its own changes are kept by Figma's rule (keptAcross: where that part started equal in the two
+ *  variants); those left out are counted and said once (REPLACED). The value it shows writes nothing (V11). The default takes
+ *  data-bk-variant away. */
+function chooseVariant(screen, wrap, value) {
+  const name = wrap.getAttribute(INSTANCE), set = bakerVariants(name), prop = set?.props[0], to = prop?.options.find((o) => o.value === value);
+  if (!to || variantOf(wrap) === value) return;
+  const target = state.screens.find((s) => s.file === to.frame), from = variantBodyOf(wrap) || fromBodyIn(screen, componentNamed(name));
+  if (!target || !from) return;
+  const toBody = fromBodyIn(screen, target), own = overridesOf(wrap, from), kept = keptAcross(own, from, toBody);
+  // Written on a copy, its tie set first so it keeps its place in the tie (instances.js carry); then put in place as one step.
+  const copy = wrap.cloneNode(true);
+  if (to === prop.options[0]) copy.removeAttribute(VARIANT_ATTR); else copy.setAttribute(VARIANT_ATTR, value);
+  const next = fillInstance(copy, toBody, kept).el;
+  if (!replace(screen, wrap, next, `${name} ${prop.name}`, next)) return;
+  const n = droppedBy(own, kept);
+  if (n) sayReplaced(n, value);
+}
+/** What instances are written out from at a save (§4.5): each component's main, for its instances that show the default (or a
+ *  value gone), and each variant frame, for those that show its value. */
+function writeSources() {
+  const out = [];
+  for (const f of componentFrames()) {
+    const set = bakerVariants(f.component);
+    for (const o of set ? set.props[0].options : [{ frame: f.file }]) {
+      const master = state.screens.find((s) => s.file === o.frame);
+      if (master) out.push({ master, name: f.component, shows: set ? (w) => shownOption(set, w.getAttribute(VARIANT_ATTR)).option === o : () => true });
+    }
+  }
+  return out;
+}
+/** The component a frame's instances are of, and which of them it writes (§4.5): a main's, all of them, or with a set those that
+ *  show its default (or a value gone); a variant frame's, those that show its value. Null: no component's frame. */
+function frameShows(file) {
+  const at = placeIn(fileFrames(), file);
+  if (!at) return null;
+  const own = at.set?.props[0].options.find((o) => o.frame === file);
+  return { key: at.component, shows: own ? (w) => shownOption(at.set, w.getAttribute(VARIANT_ATTR)).option === own : () => true };
+}
+// ── Add variant and the set's fields (§4.2–§4.4), by hand, no model call (M1). The set is design.bake's (D6): nothing here writes
+// a screen but the new variant frame's own markup, saved as ⌥⌘K's main is.
+/** What a frame is in a variant set (variant-set.js placeIn), or null: not a component's frame, nor one of its variant frames. */
+const variantPlace = (f) => (f ? placeIn(fileFrames(), f.file) : null);
+/** Whether Add variant is offered for a frame selected whole: a component's frame or a variant frame of it, drawn (not held), only
+ *  where the file is edited (not Comment mode, focus or a look). Elsewhere it isn't drawn (§4.2). */
+const addsVariant = (item) => !!item && !item.held && !looking() && !focus && state.view === "editor" && state.ui !== "comments" && !!variantPlace(frameOf(item.frame.screen.file));
+/** The frame selected whole on the canvas, by its file (the view stays). */
+function selectFrameFile(file) { const it = canvas.items.find((i) => i.frame.screen.file === file); if (it) select(it); }
+/** Add variant: a copy of the selected frame (the main or a variant), right after it in its section, named “{Component} · Variant N”,
+ *  and the set (made with the first one: the main is “Default”). Its ids are dropped, as ⌘D drops them; its layer ids are kept, so an
+ *  instance's overrides read the same in every variant. One undo step (variantAddSet); the new frame is selected, the view stays. */
+async function addVariant(item) {
+  if (!addsVariant(item)) return;
+  if (pageBusy) return void notify(PAGE_BUSY);
+  const f = frameOf(item.frame.screen.file), at = variantPlace(f), source = item.frame.screen, flow = state.flow;
+  const value = nextValue(at.set), name = frameName(at.component, value), page = state.pages.find((p) => p.sections.some((x) => x.frames.includes(f))), section = page?.sections.find((x) => x.frames.includes(f));
+  if (!section) return;
+  pageBusy = true;
+  try {
+    if (unsaved().length) await save({ auto: true }); // the file is read again below: what is unsaved is saved first, as ⌥⌘K does
+    if (refusedIn(state.screens).length) return void notify(`“${screenLabel(refusedIn(state.screens)[0])}” isn’t saved, so nothing was changed. ${WHY_ONE}`);
+    const said = async (res) => notify(res ? `${name} wasn’t made: ${await refusal(res)}` : CREATE_WORDS.gone);
+    let res = await post("/api/frame/create", { flow, page: page.id, section: section.id, name, width: f.width, height: f.height, after: f.file }).catch(() => null);
+    if (!res?.ok) return void (await said(res));
+    const made = await res.json(), setMade = !at.set;
+    const back = async () => { await post("/api/frame/delete", { flow, file: made.file }).catch(() => null); if (setMade) await post("/api/frame/update", { flow, file: at.main, variants: null }).catch(() => null); };
+    if (setMade && !(res = await post("/api/frame/update", { flow, file: at.main, variants: { property: PROPERTY, value: DEFAULT_VARIANT } }).catch(() => null))?.ok) { const r = res; await back(); return void (await said(r)); }
+    if (!(res = await post("/api/frame/update", { flow, file: made.file, variant: { of: at.main, value } }).catch(() => null))?.ok) { const r = res; await back(); return void (await said(r)); }
+    // Its markup, put into its screen by the read below before its frame is first drawn (fillMain): the source's head (what it
+    // doesn't hold already) and body, ids dropped.
+    const filled = new WeakSet(), from = source.doc;
+    makingMain = { flow, file: made.file, done: filled, fill: (s) => {
+      const has = new Set([...s.doc.head.children].map((n) => n.outerHTML));
+      for (const n of from.head.children) if (n.localName !== "title" && !has.has(n.outerHTML)) s.doc.head.append(s.doc.importNode(n, true));
+      for (const a of [...s.doc.body.attributes]) s.doc.body.removeAttribute(a.name);
+      for (const a of from.body.attributes) s.doc.body.setAttribute(a.name, a.value);
+      s.doc.body.replaceChildren(...[...from.body.childNodes].map((n) => s.doc.importNode(n, true)));
+      for (const n of [s.doc.body, ...s.doc.body.querySelectorAll("[id]")]) n.removeAttribute("id");
+      s.layers = null; s.touched = true;
+    } };
+    let copy;
+    try {
+      await openFlow(flow, true, true); // the new frame, as the server has it; the view stays (L5)
+      copy = state.screens.find((s) => s.file === made.file);
+      if (!copy || !filled.has(copy)) return void notify(CREATE_WORDS.gone);
+      await save({ auto: true });
+      copy = state.screens.find((s) => s.file === made.file) || copy;
+    } finally { makingMain = null; }
+    if (serialize(copy) !== copy.saved) return void notify(CREATE_WORDS.gone);
+    copy.writtenFrom = null; // written: its first save makes no write-out
+    const now = state.pages.find((p) => p.id === page.id) || page, frame = frameOf(made.file), sec = now.sections.find((x) => x.id === section.id);
+    state.history.length = state.done;
+    state.history.push({ pageStep: true, variantAdd: true, label: `Add variant ${name}`, frame, page: page.id, section: section.id, index: sec ? Math.max(0, sec.frames.indexOf(frame)) : 0, screen: copy, from: f.file, main: at.main, setMade });
+    state.done++;
+    renderEdits();
+    selectFrameFile(made.file);
+  } finally { pageBusy = false; }
+}
+/** Add variant undone (forward false: the frame goes to the file's history, then the set if it came with it; the frame it came from
+ *  is selected again, C7) or done again (the set first, so the frame comes back into it). */
+async function variantAddSet(step, forward) {
+  const set = (variants) => updateFrame(step.main, { variants });
+  if (!forward) {
+    if (!(await frameGone(step))) return false;
+    if (step.setMade && !(await set(null))) return false;
+    selectFrameFile(step.from);
+  } else {
+    if (step.setMade && !(await set({ property: PROPERTY, value: DEFAULT_VARIANT }))) return false;
+    if (!(await frameBack(step))) return false;
+    selectFrameFile(step.frame.file);
+  }
+  return true;
+}
+/** Changes to the set, by its fields (§4.4): each a design.bake write (no screen is written or marked unsaved, D6), one undo step
+ *  together. A value renamed takes the instances that show it along (their data-bk-variant), as a component renamed does. */
+async function variantEdit(updates, label, rename = null) {
+  if (pageBusy) return renderRight();
+  const step = { pageStep: true, variantStep: true, updates, label, rename, instances: null };
+  pageBusy = true;
+  try {
+    if (!(await written(variantSet(step, true)))) return;
+    state.history.length = state.done; state.history.push(step); state.done++;
+    renderEdits();
+  } finally { pageBusy = false; }
+}
+async function variantSet(step, forward) {
+  for (const u of forward ? step.updates : [...step.updates].reverse()) if (!(await updateFrame(u.file, forward ? u.after : u.before))) return false;
+  if (!step.rename) return true;
+  const { component, from, to } = step.rename;
+  if (!step.instances) {
+    step.instances = [];
+    for (const s of state.screens) for (const w of instancesIn(s.doc, component)) {
+      if (w.getAttribute(VARIANT_ATTR) !== from) continue;
+      const before = snapshot(s, w);
+      w.setAttribute(VARIANT_ATTR, to);
+      step.instances.push({ screen: s, id: idOf(s, w), before, after: snapshot(s, w) });
+    }
+  } else for (const x of step.instances) putBack(x.screen, x.id, forward ? x.after : x.before);
+  for (const s of new Set(step.instances.map((x) => x.screen))) { s.touched = true; refresh(s, null, false, true); }
+  return true;
+}
+/** The Value field, and ⌘R on a variant frame: this frame's value; a variant frame's name follows (“{Component} · {value}”). Empty or
+ *  taken is refused and said; unchanged writes nothing (V11, F6). */
+function renameVariant(f, raw) {
+  const at = variantPlace(f), own = at?.set?.props[0].options.find((o) => o.frame === f.file);
+  if (!own) return renderRight();
+  const why = valueWhy(at.set, raw, f.file);
+  if (why) notify(why);
+  if (why !== "") return renderRight();
+  const value = String(raw).trim(), label = `Rename variant “${own.value}” to “${value}”`, rename = { component: at.component, from: own.value, to: value };
+  if (f.file === at.main) return variantEdit([{ file: f.file, before: { variants: { ...f.variants } }, after: { variants: { property: f.variants.property, value } } }], label, rename);
+  return variantEdit([{ file: f.file, before: { variant: { ...f.variant } }, after: { variant: { of: at.main, value } } },
+    { file: f.file, before: { name: f.name }, after: { name: frameName(at.component, value) } }], label, rename);
+}
+/** The Property field: the set's one name, kept on its main. Empty is refused and said; unchanged writes nothing. */
+function renameProperty(f, raw) {
+  const at = variantPlace(f), main = at?.set && frameOf(at.main), value = String(raw ?? "").trim();
+  if (!main) return renderRight();
+  if (!value) { notify(SET_WORDS.property); return renderRight(); }
+  if ([...value].length > 40) { notify(SET_WORDS.propertyLong); return renderRight(); } // characters, as the server counts them
+  if (value === main.variants.property) return renderRight();
+  return variantEdit([{ file: main.file, before: { variants: { ...main.variants } }, after: { variants: { property: value, value: main.variants.value } } }], `Rename property “${main.variants.property}” to “${value}”`);
+}
+/** What an instance is read against for Reset (canvas-free-variants-spec.md §3B; C24's sub-line, owner, 2026-12-19, Q-B): its
+ *  component as the instance shows it, with the variants chosen on it, so a chosen variant is never a Reset row and Reset all
+ *  changes keeps it, as Figma does; only its own chooser takes it back. A system's variants are its props file's (variantBase);
+ *  a Baker-made component's, its variant frame (§4: variantBodyOf, when that component has a set). Else the component itself. */
+function resetBaseOf(screen, wrap, master) {
+  const from = fromBodyIn(screen, master);
+  if (typeof bakerVariants === "function" && typeof variantBodyOf === "function" && bakerVariants(wrap.getAttribute(INSTANCE))) return variantBodyOf(wrap) || from;
+  const found = state.engine?.nodeFor(wrap);
+  return found && found.root === wrap ? variantBase(state.engine, from, variantValues(state.engine, wrap, found.node)) : from;
+}
+/** A reset: the instance written from its base with what is kept over it; read from a system variant's base, its overrides
+ *  attribute is then read against the component itself, so it holds the variant too and stays what a save records (C23). A
+ *  Baker-made instance keeps its overrides against its variant frame (whose layer ids are the main's), as fillInstance wrote them. */
+function resetFill(screen, wrap, master, base, next) {
+  fillInstance(wrap, base, next);
+  const from = fromBodyIn(screen, master);
+  if (base === from || (typeof bakerVariants === "function" && bakerVariants(wrap.getAttribute(INSTANCE)))) return;
+  const o = overridesOf(wrap, from);
+  if (Object.keys(o).length) wrap.setAttribute(OVERRIDES, JSON.stringify(o)); else wrap.removeAttribute(OVERRIDES);
+}
+/** A component's body as saved, by its name, or null: what detach reads a nested instance's own key from. Given the instance, the
+ *  body of what it shows: its variant's frame when it shows one (§4.5), so its form and key are read against what it is. */
+const bodyOfComponent = (name, el = null) => { const m = el ? sourceOf(el) : componentNamed(name); return m ? savedBody(m) : null; };
 /** A component as its instances were last written from (component links spec, 2026-12-17, §5): as saved, unless an undo or a
  *  redo of a "Followed" step put them back to another version of it (writtenFrom, its serialized text, page memory only). What
  *  an instance's overrides are read against, by the save and by the Prototype tab, so the two never disagree. */
@@ -1625,6 +1897,16 @@ function fromBody(master) {
   fromBodies.set(master, { text, body });
   return body;
 }
+/** What an instance in this screen shows its component as: fromBody, unless the screen was kept through a pull with the
+ *  designer's unsaved edits and its instances still show the version before it (shownFrom, until its save follows). Reset, Reset
+ *  all changes and the Prototype tab read it, so they list no change the designer didn't make, and a reset writes none (H5). */
+const shownBodies = new Map(); // a version's text → its body
+function fromBodyIn(screen, master) {
+  const text = screen?.shownFrom?.get(master.file);
+  if (text == null) return fromBody(master);
+  if (!shownBodies.has(text)) { shownBodies.clear(); shownBodies.set(text, new DOMParser().parseFromString(text, "text/html").body); }
+  return shownBodies.get(text);
+}
 /** An instance written out again may be a new element (fillInstance: its tag changed with its form): it takes the old one's
  *  session id, as "Followed its default" does, so the undo step and the selection still find it. Returns the element. */
 function sameId(screen, from, to) { if (to !== from) { const id = screen.ids.get(from); if (id) screen.ids.set(to, id); } return to; }
@@ -1635,7 +1917,7 @@ function sameId(screen, from, to) { if (to !== from) { const id = screen.ids.get
 function fillPlaceholders(screen) {
   let n = 0;
   for (const wrap of instancesIn(screen.doc)) {
-    const master = componentNamed(wrap.getAttribute(INSTANCE));
+    const master = sourceOf(wrap); // the frame of the variant it names (§4.5), else its component
     if (!master || master === screen || !isPlaceholder(wrap)) continue; // placed and filled already (a layer-form text has no element in it, and has its key)
     sameId(screen, wrap, fillInstance(wrap, savedBody(master), overridesOf(wrap, null), { form: "layer" }).el); n++;
   }
@@ -1646,7 +1928,7 @@ function fillPlaceholders(screen) {
 function followComponents(screen) {
   let n = 0;
   for (const wrap of instancesIn(screen.doc)) {
-    const master = componentNamed(wrap.getAttribute(INSTANCE));
+    const master = sourceOf(wrap); // the frame of the variant it shows (§4.5), else its component
     if (!master || master === screen || isPlaceholder(wrap) || wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
     const was = wrap.outerHTML, edges = edgeless(wrap), kids = [...wrap.childNodes];
     const put = sameId(screen, wrap, fillInstance(wrap, savedBody(master), overridesOf(wrap, null)).el); // in the form it is in: opening converts nothing (C8, Q-c)
@@ -1680,9 +1962,38 @@ function writeOutComponents() {
   // The newest step's group, and the screens it changed by hand or by a model (not a follow): taken before any write-out is added.
   const top = state.done ? state.history[state.done - 1] : null, newest = new Set();
   if (top && top.group != null && !top.pageStep && !top.gap) for (let i = state.done - 1; i >= 0 && state.history[i].group === top.group; i--) if (!state.history[i].followed) newest.add(state.history[i].screen);
-  for (const f of componentFrames()) {
-    const master = state.screens.find((s) => s.file === f.file);
-    if (!master) continue;
+  // A screen kept through a pull with the designer's unsaved edits (shownFrom, the re-read): its instances follow the component
+  // now, their overrides read against the version they show, so none of the old component's words becomes an override, and the
+  // designer's own stay (C7, “A”; H5). A “Followed” step of the save's: its undo shows the old version again until the next save.
+  for (const other of state.screens) for (const [file, text] of other.shownFrom || []) {
+    other.shownFrom.delete(file);
+    const master = state.screens.find((s) => s.file === file), shows = master && frameShows(file), key = shows?.key; // a main, or a variant frame (§4.5)
+    if (!key || master === other) continue;
+    // The version not found (null, a stale re-read): the designer's version is kept (C7, “A”). Its instances are saved as they
+    // are, no follow and nothing lost; the overrides pass below records what differs from the new component, so the file opens as
+    // saved, and Reset all changes brings the new one in. Said once (F6; ux's words, canvas-next-specs.md §5).
+    if (text == null) {
+      const n = instancesIn(other.doc, key).filter((w) => shows.shows(w) && !w.parentElement?.closest(`[${INSTANCE}]`)).length;
+      if (n) said.push(`Saved “${labelOf(other, null, false).name}” as you left it, with the earlier ${key}; use Reset all changes on ${n > 1 ? "each" : "it"} to bring in the new one.`);
+      continue;
+    }
+    const then = new DOMParser().parseFromString(text, "text/html").body, shown = { screen: other, file, text };
+    let changed = false;
+    for (const wrap of instancesIn(other.doc, key).filter(shows.shows)) {
+      if (wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
+      const was = wrap.outerHTML, edges = edgeless(wrap), id = idOf(other, wrap) || (snapshot(other, wrap), idOf(other, wrap)), snap = snapshot(other, wrap), kids = [...wrap.childNodes];
+      const { el: put, lost: gone } = fillInstance(wrap, fromBody(master), overridesOf(wrap, then));
+      if (put.outerHTML === was || (put === wrap && edgeless(put) === edges)) { if (put === wrap) wrap.replaceChildren(...kids); continue; }
+      sameId(other, wrap, put);
+      if (gone.length) lost.push(`${nameOf(other.file).label}: ${gone.length} ${gone.length === 1 ? "change" : "changes"} to ${key} could not be kept: that layer is no longer in the component.`);
+      state.history.length = state.done;
+      state.history.push({ screen: other, id, before: snap, after: snapshot(other, put), label: `Followed ${key}`, group: own, followed: true, shown });
+      state.done++; changed = true;
+    }
+    if (changed) { other.layers = null; stampLayers(other, true); other.layers = null; other.touched = true; refresh(other, null, false, true); }
+  }
+  for (const { master, name, shows } of writeSources()) { // a component's main and each of its variant frames (§4.5)
+    const f = { component: name };
     const now = serialize(master), then = master.writtenFrom ?? master.saved ?? "";
     if (!(master.touched && now !== master.saved) && then === now) continue;
     const before = new DOMParser().parseFromString(then, "text/html").body, group = newest.has(master) ? top.group : own, from = { master, before: then, after: now };
@@ -1690,7 +2001,7 @@ function writeOutComponents() {
     for (const other of state.screens) {
       if (other === master) continue;
       let changed = false;
-      for (const wrap of instancesIn(other.doc, f.component)) {
+      for (const wrap of instancesIn(other.doc, f.component).filter(shows)) {
         const was = wrap.outerHTML, edges = edgeless(wrap), id = idOf(other, wrap) || (snapshot(other, wrap), idOf(other, wrap)), snap = snapshot(other, wrap), kids = [...wrap.childNodes];
         // An instance in the older, wrapped form becomes the layer form at this write-out when it can (Q-c, C19): its component has
         // one top element, it is not inside another instance, and its wrap has no style or class of its own. Its wrap's other
@@ -1719,14 +2030,40 @@ function writeOutComponents() {
     const last = state.history.slice(0, state.done).findLast((x) => x.screen === master && !x.followed);
     if (n && !BY_MODEL.test(last?.label || "")) said.push(`Also changed in ${n} ${n === 1 ? "instance" : "instances"} of ${f.component}.`);
   }
-  // Every instance saved now says what it changes on its component (its overrides), against the component as its instances
-  // were written from: what the Claude canvas draws an instance from, and what a file opened again writes it out from.
+  // An instance that shows a variant whose frame was deleted goes back to the default (§4.5): written from its component, its own
+  // changes kept (their keys are the component's too), data-bk-variant taken away; a “Followed” step of the save's, said once per
+  // component.
   for (const f of componentFrames()) {
-    const master = state.screens.find((s) => s.file === f.file);
+    const master = state.screens.find((s) => s.file === f.file), set = bakerVariants(f.component);
+    if (!master) continue;
+    let n = 0;
+    for (const other of state.screens) {
+      if (other === master) continue;
+      let changed = false;
+      for (const wrap of instancesIn(other.doc, f.component)) {
+        const value = wrap.getAttribute(VARIANT_ATTR);
+        if (value == null || (set && !shownOption(set, value).gone) || wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
+        const id = idOf(other, wrap) || (snapshot(other, wrap), idOf(other, wrap)), snap = snapshot(other, wrap), copy = wrap.cloneNode(true);
+        copy.removeAttribute(VARIANT_ATTR);
+        const put = fillInstance(copy, master.doc.body, overridesOf(wrap, null)).el;
+        wrap.replaceWith(put); sameId(other, wrap, put);
+        state.history.length = state.done;
+        state.history.push({ screen: other, id, before: snap, after: snapshot(other, put), label: `Followed ${f.component}`, group: own, followed: true });
+        state.done++; changed = true; n++;
+      }
+      if (changed) { other.layers = null; stampLayers(other, true); other.layers = null; other.touched = true; refresh(other, null, false, true); }
+    }
+    if (n) said.push(SET_WORDS.backToDefault(n, f.component, set ? set.props[0].options[0].value : DEFAULT_VARIANT));
+  }
+  // Every instance saved now says what it changes on its component (its overrides), against the component as its instances
+  // were written from: what the Claude canvas draws an instance from, and what a file opened again writes it out from. One
+  // showing a variant, against that variant's frame (§4.5).
+  for (const { master, name, shows } of writeSources()) {
+    const f = { component: name };
     if (!master || written.has(master)) continue; // written out above, overrides and all
     for (const other of state.screens) {
       if (other === master || !other.touched || serialize(other) === other.saved) continue;
-      for (const wrap of instancesIn(other.doc, f.component)) {
+      for (const wrap of instancesIn(other.doc, f.component).filter(shows)) {
         if (wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
         const o = overridesOf(wrap, fromBody(master));
         if (Object.keys(o).length) wrap.setAttribute(OVERRIDES, JSON.stringify(o)); else wrap.removeAttribute(OVERRIDES);
@@ -1746,7 +2083,7 @@ function writeOutComponents() {
 const KEPT_OLDER = (n, name) => (n === 1 ? `One instance of ${name} stays in the older form, so what was set on it isn’t lost.` : `${n} instances of ${name} stay in the older form, so what was set on them isn’t lost.`); // ux, 2026-12-17
 const olderSaid = new Set();
 /** An older wrapped instance that would become the layer form but for a style or class on its wrap (Q2). */
-const keepsOlderForm = (wrap) => (wrap.hasAttribute("style") || wrap.hasAttribute("class")) && !wrap.parentElement?.closest(`[${INSTANCE}]`) && (() => { const body = bodyOfComponent(wrap.getAttribute(INSTANCE)); return !!body && !!oneTopOf(body) && formOf(wrap, body) === "wrap"; })();
+const keepsOlderForm = (wrap) => (wrap.hasAttribute("style") || wrap.hasAttribute("class")) && !wrap.parentElement?.closest(`[${INSTANCE}]`) && (() => { const body = bodyOfComponent(wrap.getAttribute(INSTANCE), wrap); return !!body && !!oneTopOf(body) && formOf(wrap, body) === "wrap"; })();
 async function sectionChange(url, body, done) { return written(sectionChangeNow(url, body, done)); } // in flight, a quit waits for it (written)
 async function sectionChangeNow(url, body, done) { // read the file again after: what is unsaved is saved first
   if (unsaved().length) await save({ auto: true });
@@ -1827,6 +2164,7 @@ async function setComponent(f, name) {
   if (name === (f.component || "")) return renderRight();
   if (name && !COMPONENT_NAME.test(name)) { notify("A component's name starts with a capital letter, then letters and digits: ProgramBlock."); return renderRight(); }
   if (name && componentFrames().some((x) => x !== f && x.component === name)) { notify(`This file already has a component named ${name}.`); return renderRight(); }
+  if (!name && (bakerVariants(f.component)?.props[0].options.length || 0) > 1) { notify(SET_WORDS.hasVariants); return renderRight(); } // as Delete frame (§4.5, F6): no request
   await frameEdit(f, { component: name }, name ? (f.component ? `Rename component ${f.component} to ${name}` : `Make “${f.name}” the component ${name}`) : `“${f.name}” no longer the component ${f.component}`);
 }
 /** A frame's name, size or component name, changed from its panel: a step of the file's history, as Delete frame is
@@ -1846,7 +2184,13 @@ async function frameEdit(f, fields, label) {
  *  each is kept the first time, as an edit is, and put back or done again with it. */
 async function frameSet(step, forward) {
   const was = step.before.component, now = step.after.component;
+  // A component renamed: its variant frames' names follow (“{New} · {Value}”) in the same step (§4). A name the designer gave a
+  // variant frame by hand (not “{Old} · {Value}”) is theirs and stays. Taken once, before the main is renamed.
+  if (!step.names && "component" in step.after && was && now) step.names = (setOf(fileFrames(), was)?.props[0].options || [])
+    .map((o) => ({ f: frameOf(o.frame), value: o.value })).filter(({ f, value }) => f && f.file !== step.file && f.name === frameName(was, value))
+    .map(({ f, value }) => ({ file: f.file, before: f.name, after: frameName(now, value) }));
   if (!(await updateFrame(step.file, forward ? step.after : step.before))) return false;
+  for (const n of step.names || []) if (!(await updateFrame(n.file, { name: forward ? n.after : n.before }))) return false;
   if (!("component" in step.after) || !was) return true;
   if (!step.instances) {
     step.instances = [];
@@ -1938,7 +2282,9 @@ function sheetsFor(doc, el) {
   return [...head, ...[...doc.body.querySelectorAll("style")].filter((n) => !el.contains(n) && !own(n))];
 }
 async function createComponent() {
-  if (looking() || focus || state.ui === "comments" || state.view !== "editor" || pageBusy) return;
+  if (looking() || focus || state.view !== "editor") return; // a mode for looking takes no editing key and says nothing of it (C9)
+  if (state.ui === "comments") return void notify("Switch to Select (V) to make a component."); // canvas-next-specs.md §3, B4
+  if (pageBusy) return void notify(PAGE_BUSY);
   const why = createOff();
   if (why) return void notify(why);
   const sel = state.sel, screen = sel.item.frame.screen;
@@ -2009,9 +2355,12 @@ async function createFromLayer(item, screen, el) {
     for (const s of b.screens) refresh(s, s === at ? next : null, s === at, s !== at);
     if (!done) return;
     // The place's change and the states that followed are one step with the frame: taken out of the history into a page step.
-    const edits = state.history.splice(from), f = frameOf(made.file), sec = page.sections.find((x) => x.id === made.section);
-    const step = { pageStep: true, componentStep: true, label, frame: f, page: page.id, section: made.section, index: sec ? sec.frames.indexOf(f) : 0, screen: master, edits,
-      madeSection: before.has(made.section) ? null : { id: made.section, title: sec?.title ?? COMPONENTS_TITLE, index: page.sections.indexOf(sec) } };
+    // The page as the read above has it (openFlow puts the server's pages in place of the ones taken before it), so the frame's
+    // and the section's places are where the server put them: a redo brings them back there (an index of -1 put them second last).
+    const now = state.pages.find((p) => p.id === page.id) || page;
+    const edits = state.history.splice(from), f = frameOf(made.file), sec = now.sections.find((x) => x.id === made.section);
+    const step = { pageStep: true, componentStep: true, label, frame: f, page: page.id, section: made.section, index: sec ? Math.max(0, sec.frames.indexOf(f)) : 0, screen: master, edits,
+      madeSection: before.has(made.section) ? null : { id: made.section, title: sec?.title ?? COMPONENTS_TITLE, index: sec ? now.sections.indexOf(sec) : now.sections.length } };
     state.history.push(step); state.done = from + 1;
     renderEdits();
     notify(b.states ? `${CREATE_WORDS.made(name)} ${alsoIn(b.states)}` : CREATE_WORDS.made(name), ["⌘Z", "Undo"]);
@@ -2171,7 +2520,7 @@ async function updateFrame(file, fields) {
   const res = await post("/api/frame/update", { flow: state.flow, file, ...fields });
   if (!res.ok) { notify(`It could not be changed: ${await refusal(res)}`); renderRight(); return false; }
   const out = await res.json(), f = frameOf(file);
-  Object.assign(f, { name: out.name, width: out.width, height: out.height, component: out.component || undefined });
+  Object.assign(f, { name: out.name, width: out.width, height: out.height, component: out.component || undefined, variants: out.variants || undefined, variant: out.variant || undefined }); // its variant set too (§4, D6)
   build(); renderRight();
   return true;
 }
@@ -2368,9 +2717,10 @@ async function frameBack(step) {
   return true;
 }
 async function deleteFrame(item) {
-  if (pageBusy) return;
+  if (pageBusy) return void notify(PAGE_BUSY);
   const file = item.frame.screen.file, f = frameOf(file);
   if (!f) return;
+  if (f.component && (bakerVariants(f.component)?.props[0].options.length || 0) > 1) return void notify(SET_WORDS.hasVariants); // §4.5, F6: nothing deleted, no step
   pageBusy = true;
   try {
     const page = state.pages.find((p) => p.sections.some((x) => x.frames.includes(f))), section = page.sections.find((x) => x.frames.includes(f));
@@ -2500,7 +2850,12 @@ function build(opts = {}) {
       frame = createFrame(screen, theme);
       watchLayout(frame, (found) => layoutAnswered(frame, found)); // its layout is checked as each of its documents is drawn (C2 step 5)
       pending++;
-      frame.iframe.addEventListener("load", () => { if (--pending === 0) { window.__ready = true; followLayers(); tellRemotePictures(shown); } }, { once: true }); // drawn: the pins on its layers can be placed; a picture its frame refused is said (C3 §4.2)
+      // Counted once, when it is drawn or given up as not loaded at its 8 s (onFrameUnloaded): then the pins on its layers can be
+      // placed and a picture its frame refused is said (C3 §4.2). One screen that never loads holds back none of the others (suite62;
+      // F6, D4).
+      const drawn = () => { if (frame.counted) return; frame.counted = true; if (--pending === 0) { window.__ready = true; followLayers(); tellRemotePictures(shown); } };
+      frame.settle = drawn;
+      frame.iframe.addEventListener("load", drawn, { once: true });
     }
     frame.iframe.title = readerName(screen, theme);
     rows[0].push({ frame, x, y, w, h, ...labelOf(screen, theme, themes.length > 1), bitmapUrl: screen.edited ? null : screen.bitmaps[theme] || null });
@@ -2535,6 +2890,7 @@ function build(opts = {}) {
   renderEdits();
   syncPins(); // the pins of the screens now on the canvas, a page switched to included (design-exp-bugs.md 4b); placed on their layers once drawn
   syncLinks(); for (const it of canvas.items) if (!it.held) measureLinks(it.frame); // the arrows between frames (proto-spec.md step 3)
+  for (const it of canvas.items) if (!it.held) watchBoxes(it.frame); // every screen's layer boxes, in idle time (§3.2)
 }
 
 // ── Editing ─────────────────────────────────────────────────────────────────
@@ -2651,7 +3007,7 @@ function edit(screen, el, label, change, then = null, quiet = false) { // return
   // A layer the change added is named before "after" is taken, so a redo puts it back with that id, not another (C4 part 5).
   screen.layers = null; stampLayers(screen, true); screen.layers = null;
   state.history.length = state.done;
-  state.history.push({ screen, id, before, after: snapshot(screen, el), label, group });
+  state.history.push({ screen, id, before, after: snapshot(screen, el), label, group, ...(quiet === true ? { quiet: true } : {}) }); // drawn quietly, it is undone and redone quietly (quietOf)
   state.done++;
   const n = follow(screen, anchorId, anchorWas, group);
   if (n) batch ? (batch.states += n) : notify(alsoIn(n));
@@ -2666,13 +3022,16 @@ let batch = null; // { screens, states } while the writes of one change run
 const manyLayers = () => state.multi?.length > 1 && state.multi.every((m) => m.el);
 /** Which layers are selected, by screen and id: the same after a redraw that put new elements back. */
 const manyKey = () => (manyLayers() ? state.multi.map((m) => `${m.item.frame.screen.file}|${idOf(m.item.frame.screen, m.el)}`).join() : null);
-function together(run, naming = true) { // naming: false for an undo or a redo, whose steps are named already; words, the change's name
-  if (batch || !manyLayers()) return run(); // one layer: as ever
-  const from = state.multi, keep = from.map((m) => ({ item: m.item, id: idOf(m.item.frame.screen, m.el) }));
-  const names = from.map((m) => findLayer(layersOf(m.item.frame.screen), m.el)?.name || "").sort((a, b) => b.length - a.length);
+function together(run, naming = true, after = null) { // naming: false for an undo or a redo, whose steps are named already; words, the change's name
+  // after: what is selected once it ran, in place of the layers selected now ([{ item, id }], filled by run at the latest): the
+  // several-layer arrange keys and their undo and redo (§4 of canvas-next-specs.md), also from one layer selected.
+  if (batch || (!after && !manyLayers())) return run(); // one layer: as ever
+  const from = state.multi, keep = after || from.map((m) => ({ item: m.item, id: idOf(m.item.frame.screen, m.el) }));
+  const names = (after ? [] : from).map((m) => findLayer(layersOf(m.item.frame.screen), m.el)?.name || "").sort((a, b) => b.length - a.length);
   const group = editGroup, start = state.done, b = (batch = { screens: new Set(), states: 0 });
   editGroup ||= Date.now() + Math.random();
   try { run(); } finally { batch = null; editGroup = group; }
+  if (b.replaced) { const r = b.replaced; notify(r.length === 1 ? REPLACED(r[0].n, r[0].value, r[0].turned) : REPLACED_MANY(r.reduce((a, x) => a + x.n, 0), r.length, r[0].value, r[0].turned)); }
   if (b.drawn) notify(b.drawn === 1 ? "1 part drawn by the design system was left as it is." : `${b.drawn} parts drawn by the design system were left as they are.`); // C15 §5, as ruling 4 on media
   // Named for all of them: "3 layers fill", from "Card fill", "Title fill", "Row fill".
   const steps = state.done > start ? state.history.slice(start, state.done) : [], own = steps.filter((s) => !s.followed), count = new Set(own.map((s) => `${s.screen.file}|${s.id}`)).size;
@@ -3128,7 +3487,7 @@ function chatMessage(m, top) {
       (m.meta || m.worked >= 1000) && kit.runNote(OLD_FOOT.test(m.meta || "") ? FINDINGS_FOOT : m.meta, { worked: m.worked, steps: m.steps?.length > 0 }), h("span", { class: "spacer" }),
       answered && h("span", { class: "review-age", title: "The screen has changed since this review. Review it again to check it as it is now.", hidden: true }, "Out of date"),
       // An applied change can be taken back from here while it is still the latest step.
-      m.step && m.step === top && h("button", { type: "button", class: "quiet", onclick: () => undo() }, "Undo"),
+      m.step && m.step === top && h("button", { type: "button", class: "quiet", onclick: () => { cancelAbs(); undo(); } }, "Undo"), // a pending Absolute press is cancelled, the step still undone
       repair && repairUndo(m),
       // A review copies whole, so its button is at its end, still next to what it copies (R3; owner, 2026-12-12, "follow your pick").
       answered && h("button", { type: "button", class: "quiet act", title: "Copy this answer", "aria-label": "Copy this answer", onclick: async () => {
@@ -3422,7 +3781,12 @@ async function fixAll(m, button) {
   const again = barOf.get(m)?.querySelector(".fix-all");
   if (held && again?.isConnected && (!document.activeElement || document.activeElement === document.body || document.activeElement === again)) again.focus({ preventScroll: true, focusVisible: ring });
 }
-const asSentence = (v) => capital(stopped(String(v).replace(/\s+/g, " ").trim()));
+/** A reason as a sentence: runs of spaces made one, trimmed, a capital first, and a full stop only when it doesn't already end in
+ *  . ! ? or “…”. A reason that is empty or isn't a string gives "" (W3). */
+const asSentence = (v) => { const t = typeof v === "string" ? v.replace(/\s+/g, " ").trim() : ""; return t && capital(/…$/.test(t) ? t : stopped(t)); };
+/** A failure as a lead and its reason, one space between; with no reason, the lead alone (PLAN.md “How a refusal is worded”;
+ *  shell-failure-sentences-location-spec.md §1.1). The one join rule: the dashboard, newflow and delete-system are handed it. */
+const withReason = (lead, why) => { const r = asSentence(why); return r ? `${lead} ${r}` : lead; };
 /** A screen the model answered and left as it was (spec §13.2, §13.3): the server's own two notes in the page's words, recognised
  *  by their text (’ and ' alike) until the screen carries its `why` ("too-large" | "none-kept"; Model's later commit), which then
  *  picks the same two lines; any other note is the model's; none, the page says so (W3). */
@@ -3538,6 +3902,7 @@ function repairState(s) {
 function repairUndo(m) {
   const b = h("button", { type: "button", class: "quiet repair-undo", onclick: () => {
     const mine = new Set(m.repair.steps);
+    cancelAbs(); // a pending Absolute press, once: the loop below is undo() as before
     for (let guard = mine.size + 1; guard-- && mine.has(state.history[state.done - 1]);) { const at = state.done; undo(); if (state.done === at) break; }
   } }, "Undo");
   b.hidden = !m.repair.steps.includes(state.history[state.done - 1]);
@@ -5287,7 +5652,7 @@ function togglePicker(key, swatch, tab = null) {
       sw?.setAttribute("aria-expanded", "false");
       if (focusBack) ((fromToken && $("right").querySelector(`[data-pick="${CSS.escape(pick)}"] :is(.chip, .choose)`)) || sw)?.focus();
     },
-    onUndo: (again) => (again ? redo() : undo()) });
+    onUndo: (again) => (again ? redo() : cancelAbs() || undo()) }); // as the ⌘Z key line
   picked = go;
   if (!fromToken) swatch.setAttribute("aria-expanded", "true");
 }
@@ -5334,6 +5699,14 @@ const beforeAuto = new WeakMap();
 // opts, when several layers are selected (spec-step4): limits, the min and max rows to show whether set or not (one of
 // them has it); details, the type details shown; selection, the selection colours of them all (the shown panel only);
 // twin, a panel drawn to be written through, never shown (no selection colours of its own).
+// The Absolute toggle's measure (designParts): the layers whose measure is pending, and each toggle button's two parts, by button,
+// so several layers selected are measured first and written as one step (mergePart).
+const absPending = new WeakSet(), absActs = new WeakMap();
+// The presses waiting on their measure. ⌘Z while one waits cancels it, writes nothing and undoes nothing else: the designer means the
+// Absolute just pressed, as in Figma, where the toggle is immediate (coordinator, 2026-12-20). True when there was one to cancel.
+const absWaiting = new Set();
+const cancelAbs = () => { if (!absWaiting.size) return false; for (const p of absWaiting) p.cancelled = true; absWaiting.clear(); return true; };
+const ABS_GONE = "This layer is no longer there, so it wasn’t set to Absolute.";
 function designParts(screen, el, layer, computed, look, faces = [], named = null, opts = {}) {
   const c = computed || {}, tokens = tokenLists(computed), usage = state.ds.tokenUsage || {};
   const names = new Set(state.ds.tokens || []);
@@ -5525,14 +5898,41 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
       seg("Align horizontally", [["Align left", "al-left", false, () => write("Align left", placeH(0, cH === "end" ? "start" : cH))], ["Align horizontal centres", "al-hcenter", false, () => write("Align centre", placeH((pw - w) / 2, cH === "both" ? "both" : "center"))], ["Align right", "al-right", false, () => write("Align right", placeH(pw - w, cH === "start" ? "end" : cH))]], !abs),
       seg("Align vertically", [["Align top", "al-top", false, () => write("Align top", placeV(0, cV === "end" ? "start" : cV))], ["Align vertical centres", "al-vcenter", false, () => write("Align middle", placeV((ph - hh) / 2, cV === "both" ? "both" : "center"))], ["Align bottom", "al-bottom", false, () => write("Align bottom", placeV(ph - hh, cV === "start" ? "end" : cV))]], !abs), null);
     if (!abs) alignment.title = why;
-    const free = () => {
+    // The Absolute toggle in two parts (C13, L1). measureAbs: the frame measures the box as Absolute once, when it is pressed (never on
+    // inspect, C8). writeAbs: the write, one edit. Apart so that several layers are measured first and written together, one step
+    // (V8, mergePart). While a layer's measure is pending, another press on it is the same press: it writes once (absPending).
+    const measureAbs = async () => {
+      if (abs) return null;
+      const item = canvas.items.find((i) => i.frame.screen === screen && !i.bitmap);
+      if (!item) return null;
+      absPending.add(el);
+      try { return await absBoxOf(item.frame, el); } finally { absPending.delete(el); }
+    };
+    const writeAbs = (m) => {
       if (abs) return write("Auto layout placement", { position: inline("position") ? "" : "static", left: "", top: "", right: "", bottom: "" });
-      const host = el.parentElement;
-      if (!host) return;
-      edit(screen, look?.parentPosition === "static" ? host : el, `${layer.name} absolute position`, () => {
+      // Written on the layer pressed, never on what is selected now. An undo, a redo or a re-read while it was measured may have put a
+      // copy in its place: found by its layer id in its screen as it is now, and written with 6035947's rule, the measure being of
+      // the node pressed (F7: the toggle still does what it says). Gone (deleted meanwhile): nothing is written, and it says why (F6).
+      // A step made meanwhile stays before this one: the press is written as the newest step.
+      const scr = state.screens.includes(screen) ? screen : state.screens.find((s) => s.file === screen.file), lid = el.getAttribute(LAYER);
+      const target = scr?.doc.contains(el) ? el : scr && lid ? scr.doc.querySelector(`[${LAYER}="${lid}"]`) : null, host = target?.parentElement;
+      if (!target || !host) return void notify(ABS_GONE);
+      const fresh = target === el && scr === screen ? m : null;
+      // The box is kept: a width or height only where it would move without it (move.js holdsBox); on an instance each is a size
+      // override (C24, spec §2). No measure: 6035947's rule.
+      const keep = holdsBox({ instance: target.hasAttribute(INSTANCE), sizeW: look?.sizeW, w: fresh ? fresh.w : w, h: fresh ? fresh.h : hh, bx: look?.bx, by: look?.by, absW: fresh?.absW, absH: fresh?.absH });
+      edit(scr, look?.parentPosition === "static" ? host : target, `${layer.name} absolute position`, () => {
         if (look?.parentPosition === "static") restyle(host, { position: "relative" });
-        restyle(el, { position: "absolute", left: `${x}px`, top: `${y}px`, width: `${dec(Math.max(0, w - (look?.bx || 0)))}px` });
+        restyle(target, { position: "absolute", left: `${x}px`, top: `${y}px`, ...(keep.width != null ? { width: `${dec(keep.width)}px` } : {}), ...(keep.height != null ? { height: `${dec(keep.height)}px` } : {}) });
       });
+    };
+    const absButton = (b) => (absActs.set(b, { pending: () => absPending.has(el), measure: measureAbs, write: writeAbs }), b); // for several layers (mergePart)
+    const free = async () => {
+      if (abs) return writeAbs(null);
+      if (absPending.has(el)) return; // the same press again while it is measured: written once
+      const press = { cancelled: false };
+      absWaiting.add(press);
+      try { const m = await measureAbs(); if (!press.cancelled) writeAbs(m); } finally { absWaiting.delete(press); }
     };
     // X and Y in pixels keep the constraint; with another unit ("50%") the side is written as typed, kept to the left or top.
     // Empty, or what is not a number, leaves it where it is.
@@ -5545,7 +5945,7 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
     const body = [lbl("Alignment"), alignment, lbl("Position"),
       g(fld({ name: "X", lead: "X", key: "x", value: fmt(x), off: !abs, title: abs ? "From the left of its parent" : why, step: "left", commit: (v) => place("X", v, "left", "right", cH, placeH) }),
         fld({ name: "Y", lead: "Y", key: "y", value: fmt(y), off: !abs, title: abs ? "From the top of its parent" : why, step: "top", commit: (v) => place("Y", v, "top", "bottom", cV, placeV) }),
-        el.parentElement && el.parentElement !== screen.doc.body && ico(abs ? "Put it back in its parent's layout" : "Absolute position: take it out of its parent's layout", "absolute", free, abs, { "data-abs": "" }))];
+        el.parentElement && el.parentElement !== screen.doc.body && absButton(ico(abs ? "Put it back in its parent's layout" : "Absolute position: take it out of its parent's layout", "absolute", free, abs, { "data-abs": "" })))];
     if (abs) {
       const H = [["start", "Left"], ["end", "Right"], ["both", "Left and right"], ["center", "Center"]], V = [["start", "Top"], ["end", "Bottom"], ["both", "Top and bottom"], ["center", "Center"]];
       const pick = (name, options, now, run) => { const s = h("select", { "aria-label": name, onchange: (e) => run(e.target.value) }, ...options.map(([v, t]) => h("option", { value: v }, t))); s.value = now; return h("label", { class: "fld pick", "data-field": name }, h("span", { class: "lead" }, icon(name.endsWith("horizontal") ? "width" : "height", { size: 12 })), s); };
@@ -6072,7 +6472,7 @@ function linkTie(screen, el, cache = null) {
   if (!wrap || !key) return null;
   const name = wrap.getAttribute(INSTANCE), master = componentNamed(name);
   if (!master || master === screen) return null;
-  const from = fromBody(master), part = partByKey(from, key);
+  const from = fromBodyIn(screen, master), part = partByKey(from, key);
   let all = cache?.get(wrap);
   if (!all) { all = overridesOf(wrap, from); cache?.set(wrap, all); }
   const attrs = all[key]?.attrs || {}, href = "href" in attrs && (hrefLink(el.getAttribute("href")) || hrefLink(part?.getAttribute("href")));
@@ -6387,10 +6787,27 @@ async function restore(screen, id, label) {
 
 // ── Arrange: reorder, duplicate, insert ─────────────────────────────────────
 // These change the parent's children, so the parent is the recorded element.
+// ⌘[ and ⌘] move a layer one place in Layers' order: past the nearest sibling Layers shows (a layer, or what holds one), passing
+// over what it doesn't (a script, a style, a template), so “already first” or “already last” is said only when it is true
+// (canvas-next-specs.md §3, B2). The same words as the arrows (move.js).
+/** Every element Layers shows for a screen. */
+function listedEls(screen) {
+  const out = new Set(), walk = (list) => { for (const l of list) { out.add(l.el); walk(l.children); } };
+  walk(layersOf(screen));
+  return out;
+}
+/** The sibling a layer passes in Layers' order, or null when it is already first (dir −1) or last (dir 1). */
+function shownSibling(el, dir, listed) {
+  for (let n = dir < 0 ? el.previousElementSibling : el.nextElementSibling; n; n = dir < 0 ? n.previousElementSibling : n.nextElementSibling)
+    if (listed.has(n) || [...listed].some((l) => n.contains(l))) return n;
+  return null;
+}
 function move(screen, el, dir, name) {
-  const other = likeSibling(el, dir);
+  const other = shownSibling(el, dir, listedEls(screen));
+  if (!other) return void notify((dir < 0 ? MOVE_WORDS.first : MOVE_WORDS.last)(name)); // nothing moved (V11), and said (F6)
   const at = state.done;
-  if (other) { edit(screen, el.parentElement, `Move ${name}`, () => (dir < 0 ? other.before(el) : other.after(el)), el); codeOfStep(at, el); }
+  edit(screen, el.parentElement, `Move ${name}`, () => (dir < 0 ? other.before(el) : other.after(el)), el);
+  codeOfStep(at, el);
 }
 
 function duplicate(screen, el, name) {
@@ -6400,12 +6817,20 @@ function duplicate(screen, el, name) {
   const at = state.done;
   edit(screen, el.parentElement, `Duplicate ${name}`, () => el.after(copy), copy);
   codeOfStep(at, el);
+  return copy;
 }
 
+// A whole screen or frame selected takes none of them, and says so (canvas-next-specs.md §3, B1). ⌫ on a frame deletes it and on a
+// held screen says HELD_DELETE before this (the keys); SCREEN_DELETE is HELD_DELETE's first sentence. ⌘[ and ⌘] say the arrows' words.
+const SCREEN_ARRANGE = { duplicate: "Select a layer in the screen to duplicate it.", delete: "Screens can’t be deleted on the canvas.", up: MOVE_WORDS.screen, down: MOVE_WORDS.screen };
+const ROOT_ARRANGE = "The screen’s root can’t be duplicated or deleted.";
 /** Move, duplicate or delete the selected layer: what the arrange shortcuts do. */
 function arrange(action) {
+  if (looking() || focus) return; // a mode for looking takes no editing key and says nothing of it (C9; canvas-next-specs.md §3, B4)
   const sel = state.sel;
-  if (!sel?.el) return;
+  if (!sel) return;
+  if (state.multi?.length > 1) return arrangeMany(action);
+  if (!sel.el) return void notify(SCREEN_ARRANGE[action]);
   const drawn = drawnSelected();
   if (drawn) return void refuseDrawn(drawn, true); // nothing moved, copied or deleted, not even the others selected (C15 §6)
   const screen = sel.item.frame.screen, el = sel.el, layer = findLayer(layersOf(screen), el);
@@ -6414,7 +6839,7 @@ function arrange(action) {
   const wrap = el.parentElement?.closest(`[${INSTANCE}]`);
   if (wrap) return void notify(`This is part of ${wrap.getAttribute(INSTANCE)}. Change it on ${wrap.getAttribute(INSTANCE)}.`);
   if (action === "up" || action === "down") return move(screen, el, action === "up" ? -1 : 1, layer.name);
-  if (el.parentElement === screen.doc.body) { notify("The screen's root can't be duplicated or deleted."); return; }
+  if (el.parentElement === screen.doc.body) { notify(ROOT_ARRANGE); return; }
   if (action === "duplicate") return duplicate(screen, el, layer.name);
   // Removing a layer is an edit like any other: one undoable step, nothing on disk until Save.
   const parent = el.parentElement;
@@ -6422,6 +6847,85 @@ function arrange(action) {
   edit(screen, parent, `Delete ${layer.name}`, () => el.remove(), parent);
   codeOfStep(at, el);
   notify(`Deleted ${layer.name}.`, ["⌘Z", "to undo"]);
+}
+
+// ── Several layers selected: ⌫, ⌘D, ⌘[ and ⌘] act on all of them (canvas-next-specs.md §4, B3; H1, F6) ──
+// As Figma: every selected layer is acted on, and a layer whose ancestor is selected goes with it. If any of them can't take the
+// act, none is, and the first reason is said (C15 §6's rule; Figma doesn't say). One undo step across screens (together); its
+// steps carry the selection, so ⌘Z puts back the layers and the selection on all of them (C7).
+/** A selected layer as a key that outlives its element: its screen, its theme and its id. */
+const selKey = (m) => ({ file: m.item.frame.screen.file, theme: m.item.frame.theme, id: idOf(m.item.frame.screen, m.el) });
+/** Keys back to { item, id }: the canvas item of that screen in that theme, else in any theme. */
+const keyedItems = (keys) => keys.map((k) => ({ id: k.id, item: canvas.items.find((it) => it.frame.screen.file === k.file && it.frame.theme === k.theme) || canvas.items.find((it) => it.frame.screen.file === k.file) }))
+  .filter((k) => k.item && k.id);
+/** The layers an act takes, in the order selected: each element once (a screen in two themes is one document), none inside another. */
+function actedOn(list) {
+  const out = [];
+  for (const m of list) if (!out.some((o) => o.el === m.el) && findLayer(layersOf(m.item.frame.screen), m.el)) out.push(m);
+  return out.filter((m) => !out.some((o) => o !== m && o.el.contains(m.el)));
+}
+/** Why one of them can't take the act, in the words that exist (§4.1), or "". */
+function cantArrange(m, action) {
+  const wrap = m.el.parentElement?.closest(`[${INSTANCE}]`);
+  if (wrap) return PART_OF(wrap.getAttribute(INSTANCE));
+  if ((action === "duplicate" || action === "delete") && m.el.parentElement === m.item.frame.screen.doc.body) return ROOT_ARRANGE;
+  return "";
+}
+const layerName = (m) => findLayer(layersOf(m.item.frame.screen), m.el)?.name || "";
+function arrangeMany(action) {
+  const from = state.multi;
+  if (from.some((m) => !m.el)) return void notify(SCREEN_ARRANGE[action]); // a screen or frame among them keeps B1's words (§4.4)
+  const drawn = drawnSelected();
+  if (drawn) return void refuseDrawn(drawn, true); // nothing moved, copied or deleted (C15 §6)
+  const list = actedOn(from);
+  if (!list.length) return;
+  for (const m of list) { const why = cantArrange(m, action); if (why) return void notify(why); }
+  const before = from.map(selKey), start = state.done, n = list.length, one = n === 1 ? layerName(list[0]) : "";
+  let label, after = null;
+  if (action === "up" || action === "down") {
+    const dir = action === "up" ? -1 : 1, { moved, stuck } = moveMany(list, dir);
+    const first = dir < 0, all = first ? "first" : "last";
+    if (!moved.length) return void notify(n === 1 ? (first ? MOVE_WORDS.first : MOVE_WORDS.last)(one) : `These layers are already ${all}.`); // nothing written (V11)
+    if (stuck.length) notify(stuck.length === 1 ? `${layerName(stuck[0])} is already ${all}; the others moved.` : `${stuck.length} are already ${all}; the others moved.`);
+    label = moved.length === 1 ? `Move ${layerName(moved[0])}` : `Move ${moved.length} layers ${first ? "earlier" : "later"}`;
+  } else if (action === "duplicate") {
+    after = [];
+    together(() => { for (const m of list) { const copy = duplicate(m.item.frame.screen, m.el, layerName(m)); after.push({ item: m.item, id: idOf(m.item.frame.screen, copy) }); } }, false, after);
+    label = n === 1 ? `Duplicate ${one}` : `Duplicate ${n} layers`;
+  } else {
+    // As one delete does: the key layer's parent is selected after (a departure from Figma, which selects nothing).
+    const key = list.find((m) => m.el === state.sel.el || m.el.contains(state.sel.el)) || list.at(-1), parent = key.el.parentElement;
+    after = [];
+    together(() => {
+      for (const m of list) { const at = state.done; edit(m.item.frame.screen, m.el.parentElement, `Delete ${layerName(m)}`, () => m.el.remove(), m.el.parentElement); codeOfStep(at, m.el); }
+      after.push({ item: key.item, id: idOf(key.item.frame.screen, parent) });
+    }, false, after);
+    label = n === 1 ? `Delete ${one}` : `Delete ${n} layers`;
+    if (state.done > start) notify(n === 1 ? `Deleted ${one}.` : `Deleted ${n} layers.`, ["⌘Z", "to undo"]);
+  }
+  const sel = { before, after: after ? after.map((a) => ({ file: a.item.frame.screen.file, theme: a.item.frame.theme, id: a.id })) : before };
+  for (const s of state.history.slice(start, state.done)) { if (!s.followed) s.label = label; s.sel = sel; }
+}
+/** ⌘[ or ⌘] on several: each one place within its own parent, in Layers' order (B2's rule). Selected siblings move as a block: in
+ *  the order of the move, a layer whose place is held by a selected sibling that couldn't move stays beside it. One undo step. */
+function moveMany(list, dir) {
+  const moved = [], stuck = [], held = new Set(), byParent = new Map(), listed = new Map();
+  for (const m of list) byParent.set(m.el.parentElement, [...(byParent.get(m.el.parentElement) || []), m]);
+  together(() => {
+    for (const [parent, ms] of byParent) {
+      const at = (m) => [...parent.children].indexOf(m.el), screen = ms[0].item.frame.screen;
+      ms.sort((a, b) => (at(a) - at(b)) * -dir); // towards the start: the first one first; towards the end: the last one first
+      if (!listed.has(screen)) listed.set(screen, listedEls(screen));
+      for (const m of ms) {
+        const other = shownSibling(m.el, dir, listed.get(screen));
+        if (!other || held.has(other)) { held.add(m.el); stuck.push(m); continue; }
+        const was = state.done;
+        edit(screen, parent, `Move ${layerName(m)}`, () => (dir < 0 ? other.before(m.el) : other.after(m.el)), m.el);
+        if (state.done > was) moved.push(m); else { held.add(m.el); stuck.push(m); }
+      }
+    }
+  }, false);
+  return { moved, stuck };
 }
 
 // ── Move a layer on the canvas (CF1; canvas-cf1-ux.md; PRINCIPLES C13, owner 2026-12-16) ──────────────────────────────
@@ -6465,11 +6969,21 @@ function moveReason(key) {
     instance: wrap ? wrap.getAttribute(INSTANCE) : "", root: !!el && !drawn && el.parentElement === screen.doc.body, key });
   return why === "" && sel.item.frame.stuck ? STUCK_LAYER : why;
 }
+/** A drag on a whole screen moves nothing, and says why once per open of the file: a drag is meant, but on a screen it is often a
+ *  missed pan or a missed layer, so not on every drag (canvas-next-specs.md §3, B8; F6). A departure from Figma, where a frame
+ *  moves freely: Baker lays screens out itself. A held screen says its own words (moveReason). */
+let screenDragTold = false; // false again on each open of a file (openFlowNow)
+function tellScreenDrag() {
+  if (screenDragTold || looking() || state.view !== "editor" || state.ui === "comments" || focus || !state.sel || state.sel.el || state.sel.item.held) return;
+  screenDragTold = true;
+  notify(MOVE_WORDS.screenDrag);
+}
 /** A drag past its threshold (canvas.js): what the press selected moves, once the press's own pick is done (C1, C2). */
 async function startMove() {
   await pressesDone;
   const why = moveReason(false);
   if (why) { notify(why); return { refused: true }; }
+  if (why === null && !typing) tellScreenDrag();
   if (why === null || typing) return null;
   const { item, el } = state.sel, frame = item.frame, screen = frame.screen;
   const own = await stylesOf(frame, el, ["display", "position"]);
@@ -6495,7 +7009,7 @@ async function reorderDrag(item, el, name, own) {
   if (!ps || !box) { notify(SILENT_ONE); return { refused: true }; }
   const layout = layoutOf(ps, own);
   const self = flow.findIndex((g) => g.el === el), r0 = flow[self].r || state.sel.rect;
-  if (!r0) return null;
+  if (!r0) { notify(SILENT_ONE); return { refused: true }; } // its box wasn’t given: the frame didn’t answer, as for its parent above (F6)
   const n = (p) => parseFloat(ps[p]) || 0, l = n("border-left-width") + n("padding-left"), t = n("border-top-width") + n("padding-top");
   const inner = { x: box.x + l, y: box.y + t, width: Math.max(0, box.width - l - n("border-right-width") - n("padding-right")), height: Math.max(0, box.height - t - n("border-bottom-width") - n("padding-bottom")) };
   let slot = null;
@@ -6643,15 +7157,24 @@ function putBack(screen, id, html) {
   const was = state.sel?.item.frame.screen === screen ? state.sel.el : null, put = restoreElement(screen, id, html);
   if (!was || was.isConnected) return put;
   const wid = screen.ids.get(was);
-  return (wid && [...put.querySelectorAll("*")].find((n) => screen.ids.get(n) === wid)) || put;
+  // A layer inside an instance written out again has new nodes with new ids: it is the same key in the same instance (sameIn's rule).
+  const key = was.getAttribute(OF), owner = key && ownerOf(was), oid = owner && screen.ids.get(owner);
+  const twin = (wid && [put, ...put.querySelectorAll("*")].find((n) => screen.ids.get(n) === wid)) // the element itself, or one inside it
+    || (oid && [...put.querySelectorAll(`[${OF}="${CSS.escape(key)}"]`)].find((n) => screen.ids.get(ownerOf(n)) === oid)) || null;
+  // Kept on it even when the step is drawn quietly (a "Followed" write-out redone after the step that selects): C7.
+  if (twin) state.sel.el = twin;
+  return twin || put;
 }
 
 // With several layers selected, a step is undone and redone as it was made: each screen drawn once, the layers kept.
-function undo() { if (manyLayers()) together(undoNow, false); else undoNow(); }
-function redo() { if (manyLayers()) together(redoNow, false); else redoNow(); }
+// A step of the several-layer arrange keys carries the selection before and after it (sel): its undo selects every layer it put back,
+// its redo what it selected (§4 of canvas-next-specs.md, C7). Not read while a text is edited or a page step runs (nothing is undone then).
+function undo() { const keys = !typing && !pageBusy && state.history[state.done - 1]?.sel?.before; if (manyLayers() || keys) together(undoNow, false, keys ? keyedItems(keys) : null); else undoNow(); }
+function redo() { const keys = !typing && !pageBusy && state.history[state.done]?.sel?.after; if (manyLayers() || keys) together(redoNow, false, keys ? keyedItems(keys) : null); else redoNow(); }
 function undoNow() {
   commitEdit(); // what was typed is a step: the one undone
-  if (!state.done || pageBusy) return;
+  if (!state.done) return; // nothing to undo: nothing said, as Figma (canvas-next-specs.md §3, C4)
+  if (pageBusy) return void notify(PAGE_BUSY);
   if (state.history[state.done - 1].gap) return gapReached();
   if (state.history[state.done - 1].pageStep) return void ((state.history.moved ||= new Set()).add(state.history[state.done - 1]), pageStep(state.history[--state.done], false));
   const moved = (state.history.moved ||= new Set()); // for the chat's note of what was undone (tellEdits)
@@ -6662,15 +7185,19 @@ function undoNow() {
 
 function redoNow() {
   commitEdit();
-  if (state.done >= state.history.length || pageBusy) return;
+  if (state.done >= state.history.length) return;
+  if (pageBusy) return void notify(PAGE_BUSY);
   const moved = (state.history.moved ||= new Set());
   if (state.history[state.done].pageStep) return void (moved.add(state.history[state.done]), pageStep(state.history[state.done++], true));
   let step = state.history[state.done++]; moved.add(step);
-  refresh(step.screen, putBack(step.screen, step.id, step.after), false, BY_MODEL.test(step.label || "") ? "model" : false); startEffect(step, true); wroteFrom(step, true);
+  refresh(step.screen, putBack(step.screen, step.id, step.after), false, step.quiet || (BY_MODEL.test(step.label || "") ? "model" : false)); startEffect(step, true); wroteFrom(step, true);
   while (step.group && state.done < state.history.length && state.history[state.done].group === step.group) { step = state.history[state.done++]; moved.add(step); refresh(step.screen, putBack(step.screen, step.id, step.after), false, quietOf(step)); startEffect(step, true); wroteFrom(step, true); }
 }
 /** A "Followed" step undone or redone: its instances show its component as they were written from then, or to (fromBody). */
-function wroteFrom(step, forward) { if (step.from) step.from.master.writtenFrom = forward ? step.from.after : step.from.before; }
+function wroteFrom(step, forward) { if (step.from) step.from.master.writtenFrom = forward ? step.from.after : step.from.before; if (step.shown) shownAgain(step.shown, forward); }
+/** A save's follow of a screen kept through a pull (writeOutComponents): undone, its instances show the old version, which the
+ *  next save follows from again; redone, they show the new one. */
+function shownAgain({ screen, file, text }, forward) { if (forward) screen.shownFrom?.delete(file); else (screen.shownFrom ||= new Map()).set(file, text); }
 /** ⌘Z at a gap marker undoes nothing: it says once whose steps were cleared, and the marker goes, so the next ⌘Z goes on to the
  *  earlier steps (canvas-undo-gap-ux.md). The selection stays (C7). */
 function gapReached() {
@@ -6679,9 +7206,10 @@ function gapReached() {
     : `Undo steps on ${files.length} screens were cleared when they were rewritten. Their older versions are in Inspect › History.`, state.done ? ["⌘Z", "Undo earlier steps"] : null);
   renderEdits();
 }
-/** How an undone or redone step is drawn: a followed one quietly; a model's (a prompt's, a Fix's, a Fix all's) as the model's, so
- *  it leaves the designer's selection where it is, as the run did (C6, C7); a hand step's as before, its layer selected. */
-const quietOf = (step) => step.followed || (BY_MODEL.test(step.label || "") ? "model" : false);
+/** How an undone or redone step is drawn: a followed one quietly, and one made quietly (Apply's write on the component: the
+ *  selection stays on the instance's layer, C7); a model's (a prompt's, a Fix's, a Fix all's) as the model's, so it leaves the
+ *  designer's selection where it is, as the run did (C6, C7); a hand step's as before, its layer selected. */
+const quietOf = (step) => step.followed || step.quiet || (BY_MODEL.test(step.label || "") ? "model" : false);
 
 const unsaved = () => state.screens.filter((s) => s.touched && serialize(s) !== s.saved);
 
@@ -6790,6 +7318,23 @@ const reloadKOf = (k) => `${k} of the selected layers are on a screen that keeps
 const MIXED_ALL = "The selected layers are on screens Claudesign stopped showing, so Claudesign can’t read their values.";
 const mixedKOf = (k) => `${k} of the selected layers are on screens Claudesign stopped showing. Their values aren’t shown or changed here.`;
 const reloading = (frame) => frame.stuck === "reload";
+// A screen whose frame didn't load within 8 s (frames.js, frame.unloaded; canvas-free-variants-spec.md §1, ux's words): its
+// layers can't be read, so a hover outlines it whole and a press selects it whole (C1). The first press on it says why, once per
+// screen per open (F6); Design, with it selected, says it and offers Show again; a hover says nothing. Not covered: nothing
+// says it keeps trying to leave. Nothing is written (C8).
+const UNLOADED_TOAST = (name) => `“${name}” didn’t finish loading, so its layers can’t be selected. Show again tries once more.`;
+const UNLOADED_LINE = "This screen didn’t finish loading, so Claudesign can’t read its layers.";
+const UNLOADED_TIP = "Shows the screen once more.";
+/** The press's telling: once per screen (its file) per open, kept with the leaving screens' (blockSeen). */
+function tellUnloaded(item) {
+  if (blockSeen.flow !== state.flow) Object.assign(blockSeen, { flow: state.flow, told: new Set(), unnamed: false });
+  const file = item.frame.screen.file, key = `unloaded|${file}`;
+  if (blockSeen.told.has(key)) return;
+  blockSeen.told.add(key);
+  notify(UNLOADED_TOAST(nameOf(file).label));
+}
+/** A screen not loaded, where a press or a key would look for a layer in it (the editor, Select). */
+const unloadedHere = (item) => !!item?.frame?.unloaded && !item.held && !item.frame.stuck && !looking() && state.view === "editor" && state.ui !== "comments" && !focus;
 // Show again, wherever it is pressed (the canvas card, focus, the panel's card or line): every button that shows one of these
 // frames is busy together, and a frame is shown again once at a time, each under its own 10 s (A12, rule 3). Pressed from the
 // panel, the keyboard is kept: on the panel's tabs while the screen shows, back on the button if the card returns
@@ -6797,7 +7342,7 @@ const reloading = (frame) => frame.stuck === "reload";
 const showing = new Set();
 let showFocus = null; // { frames, until, placed }: the panel's Show again had the keyboard when it was pressed
 function showAgain(frames, button) {
-  frames = frames.filter((f) => f.stuck && !showing.has(f));
+  frames = frames.filter((f) => (f.stuck || f.unloaded) && !showing.has(f)); // a screen not loaded is shown again the same way (§1)
   if (!frames.length) return;
   if (button && document.activeElement === button && $("right")?.contains(button)) showFocus = { frames, until: Date.now() + 12000, placed: null };
   const all = [...document.querySelectorAll("button.held-take")].filter((b) => b.showsAgain?.some((f) => frames.includes(f)));
@@ -7999,7 +8544,7 @@ const unsavedFiles = () => [...(state.flow && unsaved().length ? [flowTitle(stat
 const SHORTCUTS = { editor: [
   ["⌘Z", "Undo"], ["⇧⌘Z", "Redo"], ["⌘S", "Save now, as a step in the history (changes are saved as you go)"], ["⌘E", "Export the flow as one file"], ["⇧⌘S", "Share: a link to view and comment"], ["⌘L", "Copy link to the selected frame, else to the page"], ["⌘R", "Rename the selected screen or frame"],
   ["⌘K", "Write a prompt"], ["V", "Select"], ["E", "Edit: layers and properties"], ["⇧E", "Prototype: links and the start screen"], ["⌥⌘↵", "Play from the selected screen, else from the start"], ["C", "Comment"], ["⌘\\", "Show or hide the side bars"], ["⇧C", "Show or hide comments"], ["⌥ Hover", "Measure the distance to the selection"],
-  ["⌘[", "Move the layer earlier"], ["⌘]", "Move the layer later"], ["⌘D", "Duplicate the layer"], ["⌥⌘K", "Make the selected layer a component"], ["⌫", "Delete the layer"],
+  ["⌘[", "Move the layer earlier"], ["⌘]", "Move the layer later"], ["⌘D", "Duplicate the layer"], ["⌥⌘K", "Make the selected layer a component"], ["⌥⌘A", "Select the matching layers in the other screens"], ["⌫", "Delete the layer"],
   ["↑ ↓ ← →", "Move the layer one place, or 1 px if it’s placed absolutely"], ["⇧ ↑ ↓ ← →", "Move a layer placed absolutely 10 px"], ["Drag", "Move the layer: among its siblings, or freely if it’s placed absolutely"],
   ["Esc", "Step out of the selection"], ["Double-click", "Go one level in; on a selected text, edit it"], ["Enter", "Select the layers inside; on a text, edit it with all its words selected"], ["⇧Enter", "Select the parent"], ["Tab", "Select the next layer at the same level"], ["⇧Tab", "Select the previous layer at the same level"], ["⌘ Hover", "Point at the innermost layer; ⌘-click selects it"], ["Esc", "Stop editing the text"], ...("EyeDropper" in window ? [["I", "Pick a colour from the screen, colour picker open (Chrome)"]] : []), ["⇧1", "Fit everything"], ["⇧2", "Zoom to the selected screen"], ["⌘0", "Zoom to 100%"],
   ["Scroll", "Pan"], ["⌘ Scroll", "Zoom"], ["Space drag", "Pan"], ["?", "Show this list"],
@@ -8061,7 +8606,7 @@ addEventListener("keydown", (e) => {
   // so a prompt's result can be undone without clicking away first.
   // A select has no undo of its own: ⌘Z and ⇧⌘Z still undo there (a Design select keeps the focus after its menu closes).
   if (field && !(field.id === "prompt-text" && !field.value) && !(field.localName === "select" && mod && e.code === "KeyZ")) return;
-  if (mod && e.code === "KeyZ") { e.preventDefault(); return void (e.shiftKey ? redo() : undo()); }
+  if (mod && e.code === "KeyZ") { e.preventDefault(); if (!e.shiftKey && cancelAbs()) return; return void (e.shiftKey ? redo() : undo()); }
   if (mod && e.code === "KeyE") { e.preventDefault(); return void exportFlow(); }
   if (mod && e.code === "KeyL") { e.preventDefault(); return void copyLinkHere(); }
   if (mod && e.code === "BracketLeft") { e.preventDefault(); return void arrange("up"); }
@@ -8071,6 +8616,9 @@ addEventListener("keydown", (e) => {
   // keyboard, the empty prompt included (the guard above lets the empty prompt through for ⌘Z), nor a text being edited, nor
   // with a menu open (suite39, 2026-12-18).
   if (mod && e.altKey && e.code === "KeyK") { e.preventDefault(); if (!field && !typing && !e.target.closest?.(".menu, [contenteditable]:not([contenteditable='false'])") && !document.querySelector(".menu")) createComponent(); return; }
+  // ⌥⌘A (Figma's): Select matching layers, where ⌥⌘K acts (C5); not in Comment mode, focus or a shared link, where it says nothing
+  // (C9). Read by its code: ⌥ makes its key “å”. ⌘A keeps its meaning.
+  if (mod && e.altKey && e.code === "KeyA") { e.preventDefault(); if (!field && !typing && !focus && !looking() && state.ui !== "comments" && !e.target.closest?.(".menu, [contenteditable]:not([contenteditable='false'])") && !document.querySelector(".menu")) selectMatching(); return; }
   if (field || mod) return;
   // Enter, ⇧Enter, Tab and ⇧Tab move the selection (C4; ux spec item 10): with the keyboard on the page, the canvas or a
   // layer's row; never in a field, on a button, in a menu or the prompt (C5), where they keep their own meaning. Taken only
@@ -8206,11 +8754,17 @@ function chooseLayers(list) {
 function selectInside() {
   const sel = state.sel, many = state.multi?.length > 1 ? state.multi : null;
   if (many) return many.every((m) => m.el) && chooseLayers(many.flatMap((m) => childrenOf(m.item.frame.screen, m.el).map((el) => ({ item: m.item, el }))));
+  if (!sel.el && unloadedHere(sel.item)) { tellUnloaded(sel.item); return false; } // not loaded: no layer to go into (§1)
+  if (sel.item.bitmap && state.ui !== "comments") { enterLive(sel.item); return true; } // a screen shown as its picture: drawn live, then Enter (§3.1)
   if (sel.el) {
     if (editable(sel.item, sel.el) === sel.el) return startEdit(sel.item, sel.el, null);
     return chooseLayers(childrenOf(sel.item.frame.screen, sel.el).map((el) => ({ item: sel.item, el })));
   }
-  if (state.ui === "comments" || sel.item.bitmap || sel.item.held || sel.item.frame.stuck) return false; // Comments selects no layer; Enter on a held place does nothing: it has no layers (#39 §5); nor on a stuck one, its frame can't answer (frame-block A5)
+  if (state.ui === "comments") return false; // Comments selects no layer
+  // A held place has no layers (#39 §5), a stuck one's frame can't answer (frame-block A5): Enter says why, as a double-click does,
+  // and is not taken (canvas-next-specs.md §3, C1 and C2, replacing “Enter on a held place does nothing”).
+  const why = insideWhy(sel.item);
+  if (why) { notify(why); return false; }
   const item = sel.item;
   levelOne(item).then((els) => { if (state.sel?.item === item && !state.sel.el) chooseLayers(els.map((el) => ({ item, el }))); });
   return true;
@@ -8266,6 +8820,70 @@ function onMarquee(items, add) {
   if (state.ui === "chat") { cameFrom = "chat"; setMode("edit", "pick"); }
   const cur = !add ? [] : state.multi?.length ? state.multi.filter((m) => !m.el) : state.sel && !state.sel.el ? [{ item: state.sel.item, el: null }] : [];
   setMany([...cur, ...items.map((item) => ({ item, el: null }))]);
+}
+// ── Select matching layers, ⌥⌘A (canvas-next-specs.md §2; ux, 2026-12-19; Figma's rule) ──
+// A layer's match in another screen or frame of the page shown has the same name as Layers shows it, the same names on the way
+// up (the screen itself need not match), and the same place: at each step, the n-th layer of that name. So a screen holds at most
+// one. Names are Layers' own, never classes (D1). A screen in a titled section matches only within it; one outside, only outside
+// (Figma's rule). Held screens and stuck frames have no live layers: skipped, and said (D8, L3). The view doesn't move.
+const MATCH_WORDS = {
+  none: "Select a layer to find its matches.",
+  screen: "Select a layer inside a screen to find its matches.",
+  one: (name) => `No other layer matches “${name}” on this page.`,
+  many: "No other layer matches these on this page.",
+  held: (n) => (n === 1 ? "1 held screen wasn’t searched." : `${n} held screens weren’t searched.`),
+};
+/** Where a layer sits in Layers, from the screen down: each step its name and its place among its siblings of that name. Null:
+ *  not listed. */
+function layerPath(list, el, out = []) {
+  const seen = new Map();
+  for (const l of list) {
+    const n = seen.get(l.name) || 0, step = [...out, [l.name, n]];
+    seen.set(l.name, n + 1);
+    if (l.el === el) return step;
+    const deeper = layerPath(l.children, el, step);
+    if (deeper) return deeper;
+  }
+  return null;
+}
+/** The layer at that place in another screen's Layers, or null. */
+function layerAt(list, path) {
+  let here = list, found = null;
+  for (const [name, n] of path) { found = here.filter((l) => l.name === name)[n]; if (!found) return null; here = found.children; }
+  return found;
+}
+/** The section a file matches in: a titled section's id, or "" outside sections (an untitled one; a file in none is in the first,
+ *  as build places it). */
+const matchScope = (file) => { const secs = shownPage()?.sections || [], sec = secs.find((s) => s.frames?.some((f) => f.file === file)) || secs[0]; return sec?.title ? sec.id : ""; };
+/** What ⌥⌘A selects: { picks, skipped } (the matches, then what was selected, the key layer last), or { why } with nothing to do. */
+function matchingLayers(list = state.multi?.length > 1 ? state.multi : state.sel ? [state.sel] : []) {
+  if (!list.length) return { why: MATCH_WORDS.none };
+  const layers = list.filter((m) => m.el);
+  if (!layers.length) return { why: MATCH_WORDS.screen };
+  const items = new Map(); // each screen of the page shown, once: the frame drawn first
+  for (const it of canvas.items) if (!it.bitmap && onPage(it.frame.screen.file) && !items.has(it.frame.screen)) items.set(it.frame.screen, it);
+  const found = [], skipped = new Set(), taken = (el) => found.some((m) => m.el === el) || list.some((m) => m.el === el);
+  let name = "";
+  for (const m of layers) {
+    const from = m.item.frame.screen, path = from.doc && layerPath(layersOf(from), m.el), scope = matchScope(from.file);
+    if (!path) continue;
+    name ||= path.at(-1)[0];
+    for (const [screen, it] of items) {
+      if (screen === from || matchScope(screen.file) !== scope) continue; // its own screen: the layer itself (rule 3)
+      if (it.held || it.frame.stuck || !screen.doc) { skipped.add(screen); continue; }
+      const l = layerAt(layersOf(screen), path);
+      if (l && !taken(l.el)) found.push({ item: it, el: l.el });
+    }
+  }
+  const held = skipped.size ? ` ${MATCH_WORDS.held(skipped.size)}` : "";
+  if (!found.length) return { why: (layers.length > 1 ? MATCH_WORDS.many : MATCH_WORDS.one(name)) + held };
+  return { picks: [...found, ...list], skipped: skipped.size };
+}
+function selectMatching() {
+  const r = matchingLayers();
+  if (r.why) return void notify(r.why); // nothing selected or written (V11)
+  setMany(r.picks);
+  if (r.skipped) notify(MATCH_WORDS.held(r.skipped));
 }
 // What the canvas outlines in the component colour: a component's frame and its layers, an instance and its layers.
 canvas.isStart = (item) => state.view === "editor" && !looking() && startOf(pageOfFile(item.frame.screen.file)) === item.frame.screen.file; // the marker: not on a shared link (step 5, K)
@@ -8333,11 +8951,19 @@ async function onHover(item, x, y, deep, byName = false, inner = false, shift = 
   if (!item) { if (hoverFrom === "canvas") { ++hoverSeq; setHover(null); } return; }
   hoverFrom = "canvas";
   const mine = ++hoverSeq;
-  // A frame shown as a bitmap can't say what is at a point; it is pointed at as a whole.
-  if (byName || (!deep && state.sel?.item !== item) || item.bitmap || item.held || item.frame.stuck) return setHover({ item, el: null }); // over its name: the screen as a whole; a held place has no layers (#39 §5)
-  window.__hits = (window.__hits || 0) + 1; // counted, so the checks can see it stays one per animation frame
-  const chain = await hitTest(item.frame, x, y);
-  if (mine !== hoverSeq) return;
+  if (byName || (!deep && state.sel?.item !== item) || item.frame?.unloaded || item.held || item.frame.stuck) return setHover({ item, el: null }); // over its name: the screen as a whole; a held place has no layers (#39 §5); nor one not loaded (§1)
+  // A screen shown as its picture is pointed at by the boxes kept from its live frame, with nothing asked of the frame (§3.2).
+  // Not measured yet: no outline, never the whole screen, until its boxes are in; it is measured first, and the hover is
+  // taken again then if the pointer hasn't moved.
+  let chain;
+  if (item.bitmap) {
+    chain = keptChain(item, x, y);
+    if (!chain) { waitBoxes(item.frame, [item, x, y, deep, byName, inner, shift], mine); return setHover(null); }
+  } else {
+    window.__hits = (window.__hits || 0) + 1; // counted, so the checks can see it stays one per animation frame
+    chain = await hitTest(item.frame, x, y);
+    if (mine !== hoverSeq) return;
+  }
   const layers = layersOf(item.frame.screen), el = await targetAt(item, chain, inner);
   if (mine !== hoverSeq) return;
   // Over a screen's blank, nothing (Figma: a frame is selected by its name; ux review of step 4, A). A screen with no layers
@@ -8347,7 +8973,7 @@ async function onHover(item, x, y, deep, byName = false, inner = false, shift = 
   // takes it out (C1, N6).
   if (el === state.sel?.el && !(shift && state.multi?.length > 1)) return setHover(null);
   if (state.hover?.el === el) return; // still the same layer: nothing to ask or draw
-  const rect = await rectOf(item.frame, el);
+  const rect = item.bitmap ? keptBox(item, el) : await rectOf(item.frame, el);
   if (mine === hoverSeq) setHover(rect ? { item, el, rect, name: findLayer(layers, el).name } : { item, el: null });
 }
 
@@ -8365,7 +8991,7 @@ function onPick(...args) {
   // Keys typed from this press on are its own, held from now while a text is edited or about to be (see held): it is done in
   // turn, after what came before it, and they must not go to that (qa under load, 2026-12-08: keys typed after a press went
   // into the text a double-click before it was opening).
-  const hold = typing || held ? holdKeys() : null;
+  const hold = typing || held ? holdKeys(lastPress) : null;
   return inTurn(() => {
     pressedFrom = [pressedFrom.at(-1), state.sel && !(state.multi?.length > 1) ? { item: state.sel.item, el: state.sel.el } : null];
     return pickNow(hold, ...args);
@@ -8376,11 +9002,12 @@ async function pickNow(hold, item, x, y, deep, byName = false, shift = false, in
   // given (finishEdit); its frame is drawn again after. On another text, that one is edited, the caret where it was pressed
   // (Figma); on anything else, it is selected. Keys typed until the next text's editing opens are held and typed into it.
   if (!hold && typing) hold = holdKeys();
+  let live = false; // this press holds its screen live (§3.1)
   try {
     let chain = null, ended = null;
     if (typing) {
-      if (item && !byName && !item.bitmap && !item.held && !item.frame.stuck) chain = await hitTest(item.frame, x, y);
-      ended = (await finishEdit())?.redraw || Promise.resolve();
+      if (item && !byName && !item.bitmap && !item.frame?.unloaded && !item.held && !item.frame.stuck) chain = await hitTest(item.frame, x, y);
+      ended = (await finishEdit(hold?.at))?.redraw || Promise.resolve(); // keys typed before this press are the text's (its time)
     }
     // A click on a comment's pin opens that comment, whatever the sidebar shows.
     const pin = item && pinAt(item, x, y);
@@ -8398,7 +9025,8 @@ async function pickNow(hold, item, x, y, deep, byName = false, shift = false, in
       // A selection of layers grows by layers; one of screens (or nothing yet) by screens.
       let el = null;
       // The hover target, also with nothing or screens selected (ux review of step 4, C); a screen with no layers is added whole.
-      if (!byName && !item.bitmap && !item.held && !item.frame.stuck) { el = await targetAt(item, chain || await hitTest(item.frame, x, y), inner); if (!el && layersOf(item.frame.screen).length) return; }
+      if (!byName && !item.bitmap && !item.frame?.unloaded && !item.held && !item.frame.stuck) { el = await targetAt(item, chain || await hitTest(item.frame, x, y), inner); if (!el && layersOf(item.frame.screen).length) return; }
+      if (!byName && unloadedHere(item)) tellUnloaded(item); // added whole, as a hover outlines it (§1)
       const same = (m) => m.item === item && m.el === el;
       // ⇧ on the one layer selected acts as a plain press: C2 keeps it, and ⇧ never empties the selection (owner, 2026-12-16,
       // "yes as the plain click"); ⇧⌘ on it too, when the innermost layer is the one selected (N6). With only one layer selected,
@@ -8409,7 +9037,18 @@ async function pickNow(hold, item, x, y, deep, byName = false, shift = false, in
     if (!item) { select(null); if (cameFrom) setMode(cameFrom, "back"); return; } // the selection let go: back to where the press came from
     if (state.ui === "chat") { cameFrom = "chat"; setMode("edit", "pick"); }
     if (byName || item.held || item.frame.stuck) return select(item); // a press on a screen's name selects the screen, also from a layer inside it; a held place is selected whole (#39 §5)
+    if (item.frame.unloaded) { select(item); if (unloadedHere(item)) tellUnloaded(item); return; } // not loaded: selected whole, as a hover outlines it (C1), and said once (§1)
     if (!deep && state.sel?.item !== item) return select(item);
+    // A screen shown as its picture (zoomed out, or off screen) is drawn live at once and then asked, so a press takes the layer
+    // under it at any zoom, as in Figma (canvas-next-specs.md §3.1 and its follow-up; H1). The point is the press's own, taken
+    // before the swap. A frame that doesn't answer: SILENT_ONE, the screen selected whole, as before.
+    if (item.bitmap) {
+      const guess = keptChain(item, x, y); // what the hover showed from the kept boxes (§3.2): the live answer wins, and a difference is counted
+      live = holdLive(item);
+      chain = await hitTest(item.frame, x, y, true);
+      if (!chain) { notify(SILENT_ONE); return select(item); }
+      if (guess) { boxStats.presses++; if ((guess[0] || null) !== (chain.find((e) => findLayer(layersOf(item.frame.screen), e)) || null)) boxStats.miss++; }
+    }
     chain ||= await hitTest(item.frame, x, y);
     const layers = layersOf(item.frame.screen), el = await targetAt(item, chain, inner);
     if (!el && layers.length && !item.bitmap) { select(null); if (cameFrom) setMode(cameFrom, "back"); return; } // a screen's blank: as the empty canvas (A)
@@ -8422,7 +9061,144 @@ async function pickNow(hold, item, x, y, deep, byName = false, shift = false, in
     let at = { x, y };
     if (next && media) { const r = await rectOf(item.frame, media); if (r) at = { x: x < r.x + r.width / 2 ? r.x - 1 : r.x + r.width + 1, y: r.y + r.height / 2 }; }
     if (next) { await ended; if (state.sel?.item === item && state.sel.el === el) startEdit(item, next, at, hold); } // still what this press selected
-  } finally { if (hold) letGo(hold); }
+  } finally { if (live) liveHolds--; if (hold) letGo(hold); }
+}
+
+// ── A screen shown as its picture, gone into (canvas-next-specs.md §3.1, B7 corrected; ux, 2026-12-19) ──
+// Below LIVE_Z or off screen a screen shows its picture (canvas.settle). A press, a double-click or Enter on it draws it live at
+// once, whatever the zoom, and it stays live while it or a layer in it is selected: canvas.keepLive keeps it out of the picture
+// swap. It goes back to its picture at the next settle after the selection leaves it. No motion: a redraw, not a move (F8). The
+// view doesn't move or zoom.
+let liveItem = null, liveHolds = 0; // the screen gone into; acts on it still running (each holds it live until it ends)
+canvas.keepLive = (it) => it === liveItem && (liveHolds > 0 || state.sel?.item === it || !!state.multi?.some((m) => m.item === it));
+/** Hold a screen live from now (until liveHolds is given back), drawn live at once. */
+function holdLive(item) {
+  liveItem = item; liveHolds++;
+  canvas.settle();
+  return true;
+}
+/** Enter on a screen shown as its picture, or on a layer of one: drawn live, and once its frame answers Enter acts as on a live
+ *  screen (C4). A frame that doesn't answer: SILENT_ONE, nothing selected inside. */
+async function enterLive(item) {
+  holdLive(item);
+  try {
+    const answer = await hitTest(item.frame, 0, 0, true);
+    if (state.sel?.item !== item) return; // the designer chose something else meanwhile
+    if (!answer) return void notify(SILENT_ONE);
+    if (!item.bitmap) selectInside();
+  } finally { liveHolds--; }
+}
+
+// ── The layer boxes kept for a screen shown as its picture (canvas-next-specs.md §3.2, C1 after §3.1; ux, 2026-12-19) ──
+// A press on a picture selects the layer under it (§3.1), so a hover there must outline that same layer (C1) without drawing
+// the screen live, which is the cost the picture swap exists to avoid. Every screen's layer boxes are measured from its own
+// frame, which is laid out even while it shows its picture (its document is only hidden; see measureLinks), once per drawing
+// of its document (a load: an open, an edit, a re-read, a size or a theme), in idle time, one screen at a time, so the canvas
+// stays responsive (coordinator, 2026-12-19: no screen is ever left unmeasured). Reading only (C8); page memory only (D3).
+// They are good while the screen's layer tree and size are the ones measured: an edit, a re-read, a size or a theme change
+// makes new ones. A hover over a picture takes C2's level and C3's pass-through from them (targetAt, with wrappersOf's own
+// kept answer); before a screen's boxes are in, it draws no outline, never the whole screen, and that screen is measured
+// first. A press still draws the screen live and asks it (§3.1); the live answer wins, and a difference is counted.
+const keptBoxes = new WeakMap(); // frame → { layers, size, boxes: Map(layer element → { x, y, width, height } in frame px, or null: not drawn) }
+const boxStats = (window.__boxStats = { measured: 0, ms: [], waits: [], miss: 0, presses: 0, count: {}, names: {} }); // for the checks and the H4 measure: per screen, its time and its boxes; hovers that waited; presses that disagreed
+// Each frame is counted by an id of its own (frame.boxId), its title beside it (names): titles repeat (a file's screens under one
+// name; suite55's 40 screens had 7), and an unmeasured screen must not hide behind a measured one of the same name.
+let boxIds = 0;
+const boxQueue = new Set(); // frames to measure, the first first
+let boxRunning = false, boxWait = null; // a hover waiting for a screen's boxes: { frame, args, seq, t0 }
+const boxTries = new WeakMap(); // frame → tries since its last drawing whose layer tree changed while it was measured
+// WebKit (the Mac app) has no requestIdleCallback: a short wait stands in for it.
+const whenIdle = (f) => (window.requestIdleCallback ? requestIdleCallback(f, { timeout: 1000 }) : setTimeout(f, 50));
+const sizeOf = (item) => `${item.w}x${item.h}`;
+/** A screen's kept boxes, while they are of its layer tree, size and C3 answer; else null. */
+function boxesOf(item) {
+  const k = keptBoxes.get(item.frame), layers = layersOf(item.frame.screen);
+  return k && k.layers === layers && k.size === sizeOf(item) && (!k.boxes.size || wrapCache.get(layers)?.key === k.size) ? k : null; // no layers: nothing for C3 to keep
+}
+/** What a point of a picture is over, from its kept boxes, as hitTest's chain (innermost first): the deepest layer whose box
+ *  holds the point, the later in the markup on a tie; [] over its blank; null when its boxes aren't known. */
+function keptChain(item, x, y) {
+  const k = boxesOf(item), screen = item.frame.screen;
+  if (!k) return null;
+  let best = null, depth = -1;
+  for (const [el, r] of k.boxes) {
+    if (!r || !(r.width > 0 && r.height > 0) || x < r.x || x > r.x + r.width || y < r.y || y > r.y + r.height) continue;
+    let d = 0;
+    for (let p = parentOf(screen, el); p; p = parentOf(screen, p)) d++;
+    if (d >= depth) { depth = d; best = el; }
+  }
+  return best ? [best] : [];
+}
+const keptBox = (item, el) => boxesOf(item)?.boxes.get(el) || null;
+/** Measure a frame's boxes on every drawing of its document, and now. */
+function watchBoxes(frame) {
+  if (!frame.iframe) return;
+  if (!frame.boxesWatched) { frame.boxesWatched = true; frame.iframe.addEventListener("load", () => { boxTries.delete(frame); queueBoxes(frame); }); }
+  queueBoxes(frame);
+}
+function queueBoxes(frame, first = false) {
+  if (first) { const rest = [...boxQueue].filter((f) => f !== frame); boxQueue.clear(); boxQueue.add(frame); for (const f of rest) boxQueue.add(f); } else boxQueue.add(frame);
+  if (!boxRunning) { boxRunning = true; whenIdle(nextBoxes); }
+}
+// Several screens a turn, measured together (each one's question is answered in its own frame; here each turn only posts and
+// files the answers: 2–3 ms a screen in suite56), the screen pointed at first, then those on the stage, then the rest in order.
+// suite56: one screen a turn left the last screens of a 40-screen file unmeasured for 655 ms after open in Chromium and 2,226 ms
+// in WebKit (its 50 ms timer), while a hover over their pictures showed nothing and a press selected (C1).
+const BOX_BATCH = 6;
+/** Whether a frame's screen is on the stage now (canvas.settle's own test). */
+function onStage(frame) {
+  try {
+    const it = canvas.items.find((i) => i.frame === frame), { w, h } = canvas.size, { x, y, z } = canvas.view;
+    if (!it) return false;
+    const l = x + it.x * z, t = y + it.y * z;
+    return !(l > w || t > h || l + it.w * z < 0 || t + it.h * z < 0);
+  } catch { return false; } // the stage can't be read: the queue's own order
+}
+async function nextBoxes() {
+  if (!boxQueue.size) { boxRunning = false; return; }
+  // Whatever one screen's turn does, even a throw, the others go on, and so does the queue (suite54: a stopped queue left every
+  // screen after it unmeasured for good, and a hover over their pictures never outlined: C1).
+  try {
+    const all = [...boxQueue], head = boxWait && all[0] === boxWait.frame ? [all[0]] : [];
+    const rest = all.filter((f) => !head.includes(f)), shown = rest.filter(onStage);
+    const batch = [...head, ...shown, ...rest.filter((f) => !shown.includes(f))].slice(0, BOX_BATCH);
+    for (const f of batch) boxQueue.delete(f);
+    await Promise.all(batch.map(boxTurn));
+  } finally { whenIdle(nextBoxes); }
+}
+async function boxTurn(frame) {
+  try {
+    const item = canvas.items.find((it) => it.frame === frame && !it.held);
+    // A frame not in the page yet, or covered (stuck), can't answer: its load queues it again.
+    let got = !!item && (boxesOf(item) ? true : frame.iframe?.isConnected && !frame.stuck ? await measureBoxes(item) : false);
+    // Its layer tree changed while it was measured (a design system's parts read after a drawing; an edit): measured again
+    // at once, up to 3 more times, then left for its next drawing, so nothing loops (suite54).
+    if (got === "changed") { const n = (boxTries.get(frame) || 0) + 1; boxTries.set(frame, n); if (n <= 3) queueBoxes(frame); got = false; } else if (got) boxTries.delete(frame);
+    const w = boxWait;
+    if (w?.frame === frame && got) { boxWait = null; boxStats.waits.push(Math.round(performance.now() - w.t0)); if (w.seq === hoverSeq) onHover(...w.args); }
+  } catch { /* this screen waits for its next drawing, or its next turn */ }
+}
+/** Every layer's box, read from the frame in one question, with C3's pass-through kept beside it (wrappersOf). */
+async function measureBoxes(item) {
+  const t0 = performance.now(), screen = item.frame.screen, layers = layersOf(screen), size = sizeOf(item), els = [];
+  const walk = (list) => { for (const l of list) { els.push(l.el); walk(l.children); } };
+  walk(layers);
+  const rects = await rectsOf(item.frame, els);
+  if (layersOf(screen) !== layers) return "changed"; // its tree was rebuilt meanwhile: nextBoxes measures it again
+  if (els.length && rects.every((r) => !r)) return false; // not drawn yet: its load queues it again
+  // A screen with no layers has nothing to pass through, and wrappersOf keeps no answer for it: it is measured all the same
+  // (0 boxes), so a hover over its picture finds its blank and outlines it whole, as a press selects it whole (suite54).
+  if (els.length) await wrappersOf(item);
+  if (layersOf(screen) !== layers) return "changed";
+  if (els.length && wrapCache.get(layers)?.key !== size) return false;
+  keptBoxes.set(item.frame, { layers, size, boxes: new Map(els.map((el, i) => [el, rects[i]])) });
+  boxStats.measured++; boxStats.ms.push(Math.round(performance.now() - t0)); item.frame.boxId ||= ++boxIds; boxStats.count[item.frame.boxId] = els.length; boxStats.names[item.frame.boxId] = item.frame.iframe.title;
+  return true;
+}
+/** A hover over a picture whose boxes aren't in: that screen is measured first, and the hover taken again once they are. */
+function waitBoxes(frame, args, seq) {
+  if (boxWait?.frame !== frame) boxWait = { frame, args, seq, t0: performance.now() }; else Object.assign(boxWait, { args, seq });
+  queueBoxes(frame, true);
 }
 
 // ── A text edited on the canvas (owner, 2026-12-05; item-text-edit.md, spec-text-edit.md) ──────────────────────────────────
@@ -8447,7 +9223,11 @@ let typing = null; // { item, screen, el, nodes, nbsp }
 // editing were typed before any the page holds since (Chrome runs each frame in a process of its own and sends it keys until it
 // learns that a press took the keyboard back): they go first (strayKeys; qa, 2026-12-08, "BC" as "CB").
 let held = null; // the latest hold, { keys: [{ k, c, s, a, n, t }], frame, edit, stray } from what starts an editing; with frame, until that editing ends
-const holdKeys = () => (held = { keys: [], frame: null, edit: null, stray: 0 });
+const holdKeys = (at = null) => (held = { keys: [], frame: null, edit: null, stray: 0, at }); // at: the time of the press that opened it
+// The time of the latest press, on the clock every document shares (the probe stamps its keys on it): a key that reaches the page
+// from a frame after a press, but was typed before it, is the text's being edited then (onStrayKeys; suite74, panel :124).
+let lastPress = null;
+addEventListener("pointerdown", (e) => { lastPress = e.timeStamp + performance.timeOrigin; }, true);
 const CMD_KEYS = ["KeyS", "KeyE", "KeyK", "KeyA", "KeyZ", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Backspace", "Delete", "KeyD", "BracketLeft", "BracketRight", "KeyB", "KeyI", "KeyU"];
 /** A held key pressed in the page, as it would have been (a paste's text: nothing, the canvas takes none). */
 function pressHere({ k, c, s, a, n }) {
@@ -8461,8 +9241,19 @@ function letGo(hold) {
   for (const key of hold.keys) pressHere(key);
 }
 const HELD_KEYS = new Set(["Enter", "Backspace", "Delete", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Escape"]);
-const holding = (e) => !!held && e.isTrusted && !e.target.closest?.("input, textarea, select, [contenteditable]");
-const holdKey = (key) => { if (held.frame) typeText(held.frame, [key]); else held.keys.push(key); };
+const holding = (e) => !!held && e.isTrusted && (e.target === catchEl || !e.target.closest?.("input, textarea, select, [contenteditable]"));
+const holdKey = (key) => { if (held.frame) { typeText(held.frame, [key]); held.edit?.given?.push(key); } else held.keys.push(key); };
+// The catch field (ime-catch.js): focused while a text's editing waits for its frame, so an input method composes there; its
+// word joins the hold. Baker's own, never in a screen.
+const catchEl = h("textarea", { id: "ime-catch", tabindex: "-1", "aria-label": "Text", autocomplete: "off", autocorrect: "off", autocapitalize: "off", spellcheck: "false" });
+document.body.append(catchEl);
+const ime = imeCatch(catchEl, { hold: (k) => { if (held) holdKey(k); }, give: (f) => { if (held?.frame === f) giveKeyboard(f); }, esc: () => { if (held) holdKey({ k: "Escape", c: "Escape", s: false, a: false }); } });
+/** The catch field at the text's caret point on the canvas (the press, or the text's start for Enter), named as Layers names it. */
+function catchFor(item, t, at) {
+  const r = canvas.stage.getBoundingClientRect(), v = canvas.view, rect = state.sel?.el === t ? state.sel.rect : null;
+  const px = at?.x ?? rect?.x ?? 0, py = at?.y ?? rect?.y ?? 0;
+  ime.open(Math.min(innerWidth - 2, Math.max(0, r.left + (item.x + px) * v.z + v.x)), Math.min(innerHeight - 2, Math.max(0, r.top + (item.y + py) * v.z + v.y)), findLayer(layersOf(item.frame.screen), t)?.name || "Text");
+}
 addEventListener("keydown", (e) => {
   if (!holding(e) || e.isComposing || e.keyCode === 229) return;
   const cmd = (e.metaKey || e.ctrlKey) && !e.altKey && CMD_KEYS.includes(e.code);
@@ -8477,13 +9268,37 @@ addEventListener("paste", (e) => {
   e.preventDefault(); e.stopImmediatePropagation();
   if (t) holdKey({ k: "text", t });
 }, true);
-onStrayKeys((frame, keys) => {
+/** Keys for the press's hold: kept until it has a frame (before what it holds, as strays), or given to the frame it has.
+ *  Nothing opening: they were typed for a text no longer edited (its frame kept the keyboard after a change ended the
+ *  editing). Never Baker's keys: a Backspace meant for the text would delete the layer. As before, nothing is done. */
+function strayInto(keys) {
   if (held && !held.frame) { held.keys.splice(held.stray, 0, ...keys); held.stray += keys.length; }
   else if (held) typeText(held.frame, keys);
-  // Nothing opening: they were typed for a text no longer edited (its frame kept the keyboard after a change ended the
-  // editing). Never Baker's keys: a Backspace meant for the text would delete the layer. As before, nothing is done.
+}
+onStrayKeys((frame, keys) => {
+  // Typed before the press that opened the newest hold, in the frame of the text still edited: that text's, given to it before
+  // the press ends it (its "type" goes ahead of the press's "finish"). Not the next text's (“Cz1234” for “Sâxyz”, suite74). Once
+  // its "finish" is sent, a "type" would come after it: such keys are kept for that text (late), and the frame, ending, asks
+  // for them first (onFinishing). What it never confirms is dealt with when the text is written (commitEdit, keysLeft).
+  const at = held?.at, mine = Number.isFinite(at) && typing && typing.item.frame === frame && held.edit !== typing ? keys.filter((k) => k.at <= at) : [];
+  if (mine.length) { if (typing.finishing) (typing.late ||= []).push(...mine); else typeText(frame, mine); keys = keys.filter((k) => !mine.includes(k)); if (!keys.length) return; }
+  strayInto(keys);
 });
-const canType = (item) => !looking() && state.view === "editor" && state.ui !== "comments" && !focus && !!item && !item.bitmap && !item.held && !item.frame.stuck;
+// The frame of the text being ended asks for the keys kept for it ("finishing"): given once, in the order they came. They stay
+// the page's (handed) until the frame's last word says how many it took (heard); the frame answered, so the wait starts again.
+onFinishing((frame) => {
+  const t = typing;
+  if (!t || t.item.frame !== frame) return [];
+  clearTimeout(t.timer); waitAwake(t, () => { if (typing === t) commitEdit(); }, 1000);
+  const keys = (t.late || []).splice(0);
+  (t.handed ||= []).push(...keys);
+  return keys;
+});
+/** Why a double-click or Enter can't go into a screen while editing: a held one, a stuck one (canvas-next-specs.md §3, B7, C1,
+ *  C2); "" otherwise, also in a mode for looking and in Comments, which say nothing (C9). */
+const insideWhy = (item) => (!item || looking() || state.view !== "editor" || state.ui === "comments" || focus ? ""
+  : item.held ? "Take the code out to work on this screen." : item.frame?.stuck ? "Press Show again to work on this screen." : "");
+const canType = (item) => !looking() && state.view === "editor" && state.ui !== "comments" && !focus && !!item && !item.frame?.unloaded && !item.held && !item.frame.stuck; // a screen shown as its picture goes in: its press drew it live (§3.1)
 /** What inside a text stays as it is while it is edited: whatever is not part of its words (an icon, a layer, an instance). */
 function keptIn(t) {
   const out = [], walk = (el) => { for (const c of el.children) { if (c.localName === "br") continue; if (partOfText(c)) walk(c); else out.push(c); } };
@@ -8506,23 +9321,29 @@ function startEdit(item, el, at = null, hold = null) {
   if (!t) return false;
   if (typing) commitEdit();
   if (state.sel?.item !== item || state.sel?.el !== t || state.multi?.length) select(item, t);
-  const mine = (typing = { item, screen: item.frame.screen, el: t, nodes: null, nbsp: t.textContent.includes("\u00a0") });
+  // words: as editing began, to name it if it is lost (lostText); given: the keys the page gave its frame.
+  const mine = (typing = { item, screen: item.frame.screen, el: t, nodes: null, nbsp: t.textContent.includes("\u00a0"), words: allWords(t), given: [] });
   const keys = hold || holdKeys();
   keys.edit = mine;
   // The frame is given the keys held so far with the editing, and the keyboard with it, as soon as it is drawn (an input
   // method composes only in a focused text: Telex, 2026-12-07). Keys that reach the page meanwhile go after them (typeText).
   // Not the keyboard when a press came after what started it: what is typed now is that press's (onPick).
-  if (!editText(item.frame, t, keptIn(t), at, (m) => heard(mine, m), () => { keys.frame = item.frame; if (held === keys) giveKeyboard(item.frame); return keys.keys.splice(0); })) { typing = null; keys.edit = null; return false; }
+  if (!editText(item.frame, t, keptIn(t), at, (m) => heard(mine, m), () => { keys.frame = item.frame; if (held === keys) keys.handing = true; const k = keys.keys.splice(0); mine.given.push(...k); return k; })) { typing = null; keys.edit = null; return false; }
   canvas.editing = { item }; canvas.draw();
+  // The keyboard waits in the catch field until the frame has the text open (its first word, heard): before, its document has
+  // no text field focused, and an input method there gives raw keys (ux ruling (a)).
+  if (held === keys) catchFor(item, t, at);
   return true;
 }
 /** What the frame says of the text being edited: its content and box as typed; Esc or a key of Baker's pressed in it. */
 function heard(t, m) {
   if (typing !== t) return;
+  if (held?.edit === t && held.handing) { held.handing = false; ime.handOver(t.item.frame); } // the text is open there: its keyboard
   if (m.nodes) t.nodes = m.nodes;
   if (m.rect && state.sel?.el === t.el && state.sel.item === t.item) { state.sel.rect = m.rect; canvas.draw(); }
   if (m.done) {
-    commitEdit();
+    if (t.handed) t.handed.splice(0, Number.isInteger(m.late) ? m.late : 0); // what its frame took of the keys handed to it
+    commitEdit(true);
     if (document.activeElement === t.item.frame.iframe) t.item.frame.iframe.blur(); // the keyboard back with Baker
   }
   // The key as if pressed here: Save, Share, Export and the prompt after the text is written; the chrome, Copy link and
@@ -8530,28 +9351,96 @@ function heard(t, m) {
   if (m.key) document.body.dispatchEvent(new KeyboardEvent("keydown", { code: m.key.code, key: { Equal: m.key.shift ? "+" : "=", Minus: "-", Digit0: "0", Backslash: "\\" }[m.key.code] || m.key.code.slice(3).toLowerCase(), metaKey: true, shiftKey: m.key.shift, bubbles: true, cancelable: true }));
 }
 /** End the editing: what was typed is written as one edit. Returns its redraw, or null when nothing changed. */
-function commitEdit() {
+function commitEdit(answered = false) { // answered: by the frame's last word (heard)
   const t = typing;
   if (!t) return null;
+  const open = ime.shut(); // a word still being composed in the catch field
+  if (open && !answered) (t.handed ||= []).push({ k: "text", t: open }); // ended with no press (a redraw, a leave): it reached no text, so it is said with Copy (keysLeft), never lost; after the frame's last word (an Esc) it was cancelled
   typing = null; canvas.editing = null; $("stage").classList.remove("typing");
   if (held?.edit === t) held = null; // the keys of the editing that ended
   stopText(t.item.frame);
   canvas.draw();
-  const redraw = !t.nodes || !t.screen.doc.contains(t.el) ? null : edit(t.screen, t.el, `${findLayer(layersOf(t.screen), t.el)?.name || "Text"} text`, () => writeText(t), null, "keep") || null;
+  const gone = !t.screen.doc.contains(t.el);
+  const redraw = !t.nodes || gone ? null : edit(t.screen, t.el, `${findLayer(layersOf(t.screen), t.el)?.name || "Text"} text`, () => writeText(t), null, "keep") || null;
+  const left = keysLeft(t, answered, gone || !t.nodes);
+  if (gone || !t.nodes) lostText(t, gone, left);
   t.finished?.({ redraw });
   return redraw;
+}
+/** Keys kept for a text that ended: handed to its frame and not taken, then never handed. With the frame's last word (answered),
+ *  what it didn't take (after an Esc among them) goes into the press's hold, as before. Without it, nothing confirms what the
+ *  frame typed, so they go into neither text and are said, with Copy (ux's ruling (b), canvas-unconfirmed-keys-ruling.md, F6). */
+function keysLeft(t, answered, lost = false) { // lost: lostText says them, with its own (returned)
+  const left = [...(t.handed?.splice(0) || []), ...(t.late?.splice(0) || [])];
+  if (!left.length) return [];
+  if (answered) strayInto(left); else if (lost) return left; else missedKeys(t, left);
+  return [];
+}
+const MISSED = {
+  typed: (words, typed) => `What you typed last didn’t reach “${words}”: “${typed}”.`,
+  none: (words) => `Your last keys didn’t reach “${words}”, so nothing was typed there.`,
+  copied: "Copied.",
+  notCopied: "It couldn’t be copied. Type it again where it belongs.",
+};
+/** Said at once, every time (not one of F6's once-per-kind refusals): {words}, the text's words as Layers shows them, up to 24
+ *  characters; {typed}, the keys that type something, in order, as their values (an input method's text included, its raw keys
+ *  for a composition: a named limit), up to 40. Each cut ends in “…”, the whole in the tooltip (V2). Copy writes nothing, moves
+ *  no focus (the toast gives it back where it came from) and adds no undo step. */
+function missedKeys(t, keys) {
+  const cut = (v, n) => { const ch = [...v]; return ch.length > n ? `${ch.slice(0, n).join("")}…` : v; };
+  const whole = allWords(t.el) || findLayer(layersOf(t.screen), t.el)?.name || "Text";
+  const typed = keys.map((k) => (k.k === "text" ? (typeof k.t === "string" ? k.t : "") : k.k !== "cmd" && [...k.k].length === 1 ? k.k : "")).join("");
+  const words = cut(whole, 24);
+  if (!typed) { const full = MISSED.none(whole), said = MISSED.none(words); return notify(said, null, null, said === full ? "" : full); }
+  const full = MISSED.typed(whole, typed), said = MISSED.typed(words, cut(typed, 40));
+  notify(said, null, { label: "Copy", run: async () => { notify((await copyText(typed)) ? MISSED.copied : MISSED.notCopied); keepTyping(); } }, said === full ? "" : full);
+}
+const TEXT_LOST = {
+  gone: (words) => `What you typed in “${words}” couldn’t be kept: that text is no longer on the screen.`,
+  none: (words) => `What you typed in “${words}” didn’t reach it, so nothing changed there.`,
+  copied: "Copied.",
+  notCopied: "It couldn’t be copied. Type it again where it belongs.",
+};
+/** A text that ended with nothing written: no longer on the screen (gone), or its frame never reported. No ordinary path leads
+ *  here (every redraw, rewrite and re-read writes the text first); said as (b) is, writing nothing and adding no step (ux's
+ *  rulings on b3ec699, C7, F6). {words}: its words as editing began, 24 characters, or its layer name. Gone: said only when its
+ *  frame reported words other than those, and Copy gives them. Never reported: Copy when the keys the page gave it type
+ *  something. */
+function lostText(t, gone, extra = []) { // extra: keys never confirmed (keysLeft), offered after what was typed in it
+  const cut = (v, n) => { const ch = [...v]; return ch.length > n ? `${ch.slice(0, n).join("")}…` : v; };
+  const flat = (list) => (Array.isArray(list) ? list : []).map((n) => (typeof n === "string" ? n : n && "b" in n ? " " : n && Array.isArray(n.c) ? flat(n.c) : "")).join("");
+  const whole = t.words || findLayer(layersOf(t.screen), t.el)?.name || "Text", words = cut(whole, 24);
+  const typed = gone ? flat(t.nodes).replace(/\s+/g, " ").trim()
+    : (t.given || []).map((k) => (k.k === "text" ? (typeof k.t === "string" ? k.t : "") : k.k !== "cmd" && [...k.k].length === 1 ? k.k : "")).join("");
+  if (gone && typed === (t.words || "")) { if (extra.length) missedKeys(t, extra); return; } // nothing typed in it: only (b)'s keys
+  // Copy gives everything not kept, in typing order: what was typed in it, then the keys never confirmed (one toast, not two).
+  const all = typed + extra.map((k) => (k.k === "text" ? (typeof k.t === "string" ? k.t : "") : k.k !== "cmd" && [...k.k].length === 1 ? k.k : "")).join("");
+  const full = (gone ? TEXT_LOST.gone : TEXT_LOST.none)(whole), said = (gone ? TEXT_LOST.gone : TEXT_LOST.none)(words);
+  notify(said, null, all ? { label: "Copy", run: async () => { notify((await copyText(all)) ? TEXT_LOST.copied : TEXT_LOST.notCopied); keepTyping(); } } : null, said === full ? "" : full);
+}
+/** The keyboard back to the text being edited, if a Copy took it (copyText's stand-in field, when the clipboard is refused). */
+function keepTyping() {
+  const f = typing?.item.frame.iframe;
+  if (f?.isConnected && document.activeElement !== f) f.focus();
+}
+/** fn after ms of the page's own time, its timer on t.timer: one that runs late because the page was busy (a frame's answer
+ *  waiting behind it) starts again, at most 5 times (the coordinator, 2026-12-20: the page alone decides, on its own clock). */
+function waitAwake(t, fn, ms, tries = 5) {
+  const due = performance.now() + ms;
+  t.timer = setTimeout(() => { if (tries > 0 && performance.now() - due > 250) waitAwake(t, fn, ms, tries - 1); else fn(); }, ms);
 }
 /** End the editing once the frame has typed every key it holds or was given: keys typed just before a press elsewhere may still
  *  be on their way to it, or kept there until the shell's "flush" (qa under load, 2026-12-08: a letter lost). It is asked for
  *  its last word, then the text is written (commitEdit), whichever way the editing ends meanwhile. Resolves to { redraw }.
  *  A frame that does not answer within 1 s has what it said last written. */
-function finishEdit() {
+function finishEdit(at = null) { // at: the time of the press that ends it
   const t = typing;
   if (!t) return Promise.resolve({ redraw: null });
   t.finishing ||= new Promise((resolve) => {
     t.finished = resolve;
-    setTimeout(() => { if (typing === t) commitEdit(); }, 1000);
-    finishText(t.item.frame);
+    waitAwake(t, () => { if (typing === t) commitEdit(); }, 1000);
+    if (held?.edit === t) ime.shut(true); // a word being composed in the catch field is the text's, ahead of its finish
+    finishText(t.item.frame, at);
   });
   return t.finishing;
 }
@@ -8604,7 +9493,9 @@ function putAtChars(el, k, n) {
  *  Every second press of a run is one (the canvas), so a fast double-double-click goes two levels; it acts in turn with the
  *  presses (inTurn), after its two. */
 function onDouble(item, x, y, inner = false, shift = false) {
-  if (shift || typing || !canType(item)) return;
+  if (shift || typing) return;
+  if (unloadedHere(item)) return void tellUnloaded(item); // not loaded: its presses selected it whole; said once (§1)
+  if (!canType(item)) return void (insideWhy(item) && notify(insideWhy(item))); // a held or stuck screen says why (§3, B7)
   const hold = holdKeys(); // it may edit a text: keys typed from here are held for it
   return inTurn(async () => { try { await doubleNow(item, x, y, inner, hold); } finally { letGo(hold); } });
 }
@@ -8629,13 +9520,15 @@ function onTextPress(item, x, y, how) {
 // on the text as written. A press of the middle button pans: the editing goes on.
 addEventListener("pointerdown", (e) => {
   if (!typing) return;
-  const stage = $("stage");
-  if (stage.contains(e.target)) {
-    if (e.button === 1) return;
-    const r = stage.getBoundingClientRect();
-    if (e.button === 0 && canvas.itemAt(e.clientX - r.left, e.clientY - r.top)) return;
-  }
-  commitEdit();
+  if (e.target.closest?.("#toast")) return; // the toast's Copy acts on its own words: the text goes on (suite75, panel :128)
+  const stage = $("stage"), on = stage.contains(e.target);
+  if (on && e.button === 1) return;
+  // Mid-composition in the catch field, the press commits the word as composed so far, as a native field does (the coordinator,
+  // 2026-12-20): into the text's own hold before the press makes its own, and the frame types it before its finish.
+  const word = held?.edit === typing && ime.composing() && ime.shut(true);
+  if (on) { const r = stage.getBoundingClientRect(); if (e.button === 0 && canvas.itemAt(e.clientX - r.left, e.clientY - r.top)) return; }
+  if (word) finishEdit(); // its last word confirms the word, then the text is written
+  else commitEdit();
 }, true);
 
 /** The component's frame, selected on its page. */
@@ -8644,6 +9537,7 @@ function openComponent(master) {
   if (page && page.id !== state.page) showPage(page.id);
   const item = canvas.items.find((it) => it.frame.screen === master);
   if (item) { select(item); canvas.focus(item); }
+  else notify(`Can’t find ${frameOf(master.file)?.component || nameOf(master.file).label}’s frame in this file.`); // canvas-next-specs.md §3, B9
 }
 /** A frame's panel: its name and size, to change; Delete. */
 function frameSection(f, item) {
@@ -8655,7 +9549,16 @@ function frameSection(f, item) {
       field("Width", f.width, (v) => (typedNumber(v) ? frameEdit(f, { width: typedNumber(v).n, height: f.height }, `Frame “${f.name}” width`) : renderRight()), { type: "number", id: "frame-w-field", min: "40", max: "4000" }), h("span", {}, "×"),
       field("Height", f.height, (v) => (typedNumber(v) ? frameEdit(f, { width: f.width, height: typedNumber(v).n }, `Frame “${f.name}” height`) : renderRight()), { type: "number", id: "frame-h-field", min: "40", max: "4000" }))),
     item.frame.theme !== "default" && state.ds.themes && h("div", { class: "row" }, h("span", {}, "Theme"), h("span", {}, item.frame.theme)),
-    h("div", { class: "row" }, h("span", {}, "Component"), field("Component name", f.component || "", (v) => setComponent(f, v.trim()), { id: "frame-component-field", maxlength: "40", placeholder: "Not a component", spellcheck: "false" })),
+    ...(() => { // a component's frame, or one of its variant frames (§4.2, §4.4): its variant set's fields and Add variant
+      const at = variantPlace(f), set = at?.set, own = set?.props[0].options.find((o) => o.frame === f.file);
+      return [
+        f.variant && at ? h("div", { class: "row" }, h("span", {}, "Component"), h("span", { title: SET_WORDS.componentTip(at.component) }, at.component)) // a variant frame is its component's, not one of its own
+          : h("div", { class: "row" }, h("span", {}, "Component"), field("Component name", f.component || "", (v) => setComponent(f, v.trim()), { id: "frame-component-field", maxlength: "40", placeholder: "Not a component", spellcheck: "false" })),
+        at && addsVariant(item) && h("div", { class: "row" }, h("span", {}), h("button", { type: "button", class: "quiet", id: "add-variant", onclick: () => addVariant(item) }, "Add variant")),
+        set && h("div", { class: "row" }, h("span", {}, "Property"), field("Property", set.props[0].name, (v) => renameProperty(f, v), { id: "variant-property-field", spellcheck: "false" })),
+        set && own && h("div", { class: "row" }, h("span", {}, "Value"), field("Value", own.value, (v) => renameVariant(f, v), { id: "variant-value-field", spellcheck: "false" })),
+      ];
+    })(),
     f.component && h("p", { class: "note" }, `${instancesOf(f.component)} ${instancesOf(f.component) === 1 ? "instance" : "instances"} in this file. A model asked to use ${f.component} puts an instance of it; when this frame is saved, every instance follows it.`),
     h("div", { class: "row" }, h("span", {}, "File"), h("span", {}, f.file)),
     h("div", { class: "actions" }, h("button", { type: "button", id: "frame-delete", class: "quiet danger", onclick: () => deleteFrame(item) }, "Delete frame")));
@@ -9153,25 +10056,68 @@ function checkRow(e, { src, fixed = false }) {
   return li;
 }
 const row = (label, value, cls) => h("div", { class: "row" }, h("span", {}, label), h("span", cls ? { class: cls } : {}, String(value)));
-const field = (label, control, title) => h("label", { class: "row", title, "data-field": label }, h("span", {}, label), control);
-const textInput = (value, commit) => h("input", { type: "text", value, title: value || false, onchange: (e) => commit(e.target.value), onkeydown: (e) => { if (e.key === "Enter") e.target.blur(); } });
+// Properties and Text rows as Design fields (ux, 2026-12-20, build ruling 5; existing styles.css rules only): the name above
+// (.lbl), the field in a .g.full row with the 24 px action column, empty, so right edges line up (V7). A dropdown is .fld.pick,
+// so select.js sizes its menu to the field, 4 px under it (L6); off is .fld.off with the reason in its title (F7). A boolean is
+// label.check, its name beside it, as Clip content.
+const figRow = (name, fld) => [h("p", { class: "lbl" }, name), h("div", { class: "g full" }, fld, h("span", {}))];
+const figField = (name, control, title, { off = false, pick = false } = {}) => h("label", { class: ["fld", pick && "pick", off && "off"].filter(Boolean).join(" "), "data-field": name, title }, control);
+const figCheck = (name, box, title) => h("div", { class: "g full checkrow" }, h("label", { class: "check", "data-field": name, title }, box, h("span", {}, name)), h("span", {}));
+const figSection = (title, rows) => h("section", { class: "fig props", "data-part": title }, h("header", {}, h("h2", {}, title), h("span", { class: "spacer" })), ...rows);
+// Its title is the whole value, when drawn and after each commit, so a value cut with "…" at rest is read whole (V2); empty, none (W3).
+const textInput = (value, commit) => h("input", { type: "text", value, title: value || false, onchange: (e) => { const v = e.target.value; if (v) e.target.title = v; else e.target.removeAttribute("title"); commit(v); }, onkeydown: (e) => { if (e.key === "Enter") e.target.blur(); } });
 
-/** One property of a schema node: a control when it can be edited, plain text when it can't. */
-function propControl(screen, el, node, p, value) {
+/** A property chosen in Design's Properties. On an instance's own element (canvas-free-variants-spec.md §3B): what the value sets
+ *  is written on this instance only, as its overrides per class, attribute and declaration (C23, C24), one undo step with the
+ *  selection kept (C7); a choice that would change its structure (an option that replaces the content, a part made or taken away)
+ *  is refused, nothing written, with Detach in its words (C24, F6); the value it has writes nothing (V11); the instance's own
+ *  changes a variant replaced are counted and said once. Anywhere else, the props file's write as before. */
+function chooseProp(screen, el, node, p, value) {
+  const name = el.getAttribute(INSTANCE), master = name && componentNamed(name);
+  if (!master) return edit(screen, el, `${node.name} ${p.name}`, () => state.engine.write(el, node, p.name, value));
+  if (state.engine.read(el, node)[p.name] === value) return;
+  if (structural(state.engine, el, node, p, value)) return void notify(INSTANCE_SHAPE(name));
+  const before = overridesOf(el, resetBaseOf(screen, el, master));
+  edit(screen, el, `${name} ${p.name}`, () => state.engine.write(el, node, p.name, value));
+  if (p.type === "text") return; // the words typed are the change, not a variant over it
+  const n = droppedBy(before, overridesOf(el, resetBaseOf(screen, el, master)));
+  if (n) sayReplaced(n, p.type === "boolean" ? p.name : String(value), p.type === "boolean" ? (value ? "on" : "off") : undefined);
+}
+/** A variant's replaced changes said: at once for one instance; inside together() (several selected), gathered and said once,
+ *  summed, counting only the instances that lost a change (ux, build ruling 4): one alone keeps the one-instance sentence. */
+function sayReplaced(n, value, turned) {
+  if (batch) (batch.replaced ||= []).push({ n, value, turned }); else notify(REPLACED(n, value, turned));
+}
+/** One property of a schema node: a control when it can be edited, plain text when it can't. off: why every control is off
+ *  (an instance inside another, C17; an instance in the older form), the values still read. */
+function propControl(screen, el, node, p, value, off = "") {
   const why = state.engine.locked(el, node, p);
-  if (why || p.type === "slot") return field(p.name, h("span", { class: "locked" }, value === "" ? "—" : String(value)), why || "");
-  const set = (v) => edit(screen, el, `${node.name} ${p.name}`, () => state.engine.write(el, node, p.name, v));
+  if (why || p.type === "slot") return figRow(p.name, figField(p.name, h("input", { type: "text", "aria-label": p.name, value: value === "" || value == null ? "—" : String(value), disabled: true }), why || undefined, { off: true }));
+  const set = (v) => chooseProp(screen, el, node, p, v);
   if (p.type === "enum") {
-    const select = h("select", { "aria-label": p.name, onchange: (e) => set(e.target.value) }, ...p.options.map((o) => h("option", { value: o.value }, o.value))); // named: its menu says what it is
-    select.value = value;
-    return field(p.name, select);
+    // An instance whose own changes agree with no value reads “—” (V9, select.unset), until a value is chosen. A long value ends
+    // in “…”; the field's tooltip has it whole (V2).
+    const none = value == null, select = h("select", { "aria-label": p.name, class: none ? "unset" : false, disabled: !!off, onchange: (e) => set(e.target.value) },
+      ...(none ? [h("option", { value: "", hidden: true }, "—")] : []), ...p.options.map((o) => h("option", { value: o.value }, o.value))); // named: its menu says what it is
+    select.value = none ? "" : value;
+    return figRow(p.name, figField(p.name, select, off || (none ? NO_MATCH(p.name) : String(value)), { off: !!off, pick: true }));
   }
   if (p.type === "boolean") {
-    const box = h("input", { type: "checkbox", onchange: (e) => set(e.target.checked) });
+    const box = h("input", { type: "checkbox", "aria-label": p.name, disabled: !!off, title: off || false, onchange: (e) => set(e.target.checked) }); // as Clip content: Design's one boolean control
     box.checked = value;
-    return field(p.name, box);
+    return [figCheck(p.name, box, off || undefined)];
   }
-  return field(p.name, textInput(value, set));
+  const input = textInput(value, set);
+  if (off) { input.readOnly = true; input.tabIndex = -1; input.title = off; }
+  return figRow(p.name, figField(p.name, input, off || undefined, { off: !!off }));
+}
+/** A Baker-made component's Variant row (spec §4.5): its set's property, its values in the file's order in Baker's own dropdown
+ *  (select.js), the value the instance shows; a choice writes the instance from that value's frame (chooseVariant, one step).
+ *  off: why it is off (C17's words inside another instance, the older form's while wrapped), as propControl's. */
+function variantControl(screen, wrap, set, off = "") {
+  const p = set.props[0], shown = variantOf(wrap), select = h("select", { "aria-label": p.name, disabled: !!off, onchange: (e) => chooseVariant(screen, wrap, e.target.value) }, ...p.options.map((o) => h("option", { value: o.value }, o.value)));
+  select.value = shown;
+  return figRow(p.name, figField(p.name, select, off || shown, { off: !!off, pick: true }));
 }
 const metrics = (pairs, attrs = {}) => h("div", { class: "metrics", ...attrs }, ...pairs.map(([k, v]) => h("span", {}, h("i", {}, k), String(v))));
 
@@ -9285,8 +10231,13 @@ function manyParts(list) {
   // A component's properties, when they are all the same component.
   const found = layers.map(({ el }) => state.engine.nodeFor(el));
   const schema = found.every((f, i) => f && f.root === layers[i].el && f.node === found[0].node);
-  const props = (i) => { const { screen, el } = layers[i], node = found[i].node, values = state.engine.read(el, node); return h("section", { "data-part": "Properties" }, h("h2", {}, "Properties"), ...node.props.map((p) => propControl(screen, el, node, p, values[p.name]))); };
-  const panel = (i, opts) => [...(schema ? [props(i)] : []), ...designParts(layers[i].screen, layers[i].el, layers[i].layer, layers[i].m.computed, layers[i].m.look, layers[i].m.faces, layers[i].m.named, opts)];
+  // Instances of one component with a set made by hand (§4.5): a Variant row each, first, merged as the others (Mixed).
+  const one = layers[0].el.getAttribute(INSTANCE), bset = one && layers.every(({ el }) => el.getAttribute(INSTANCE) === one) ? bakerVariants(one) : null;
+  // An instance's rows are its chooser's, as for one (spec §3B); a part of another instance is off with C17's words, so the
+  // shared row is off with them (F7).
+  const props = (i) => { const { screen, el } = layers[i], node = schema ? found[i].node : null, values = node ? state.engine.read(el, node) : {}, part = partOfInstance(el), off = part ? PART_OF(part.getAttribute(INSTANCE)) : "";
+    return figSection("Properties", [...(bset ? variantControl(screen, el, bset, off) : []), ...(!schema ? [] : (el.hasAttribute(INSTANCE) ? chooserProps(node) : node.props).flatMap((p) => propControl(screen, el, node, p, values[p.name], off)))]); };
+  const panel = (i, opts) => [...(schema || bset ? [props(i)] : []), ...designParts(layers[i].screen, layers[i].el, layers[i].layer, layers[i].m.computed, layers[i].m.look, layers[i].m.faces, layers[i].m.named, opts)];
   const twins = layers.map((_, i) => panel(i, { limits, details, twin: true }));
   const shown = panel(0, { limits, details, selection });
   const partOf = (sec) => (sec.dataset?.part === "Auto layout" ? "Layout" : sec.dataset?.part);
@@ -9358,7 +10309,20 @@ function mergePart(sec, secs, layers) {
       const on = toggles.map((t) => t.getAttribute("aria-pressed") === "true"), all = on.every(Boolean), none = !on.some(Boolean);
       const label = all ? "Put them back in their parents' layout" : none ? "Absolute position: take them out of their parents' layout" : "Absolute position: take them all out of their parents' layout";
       toggle.replaceWith(h("button", { type: "button", class: "ico", "aria-label": label, title: label, "aria-pressed": all ? "true" : none ? "false" : "mixed", "data-many": "",
-        onclick: () => together(() => toggles.forEach((t, i) => { if (all || !on[i]) t.dispatchEvent(new MouseEvent("click")); }), "position") }, icon("absolute", { size: 14 })));
+        onclick: async () => {
+          // Each layer's box measured first (the toggle's own measure), then all written in one step (V8): the writes share one group
+          // even if the selection changed while they were measured. A press while any is measured is the same press.
+          const acts = toggles.map((t) => absActs.get(t)), go = on.map((v) => all || !v);
+          if (!acts.every(Boolean)) return together(() => toggles.forEach((t, i) => { if (go[i]) t.dispatchEvent(new MouseEvent("click")); }), "position");
+          if (acts.some((a, i) => go[i] && a.pending())) return;
+          const press = { cancelled: false };
+          absWaiting.add(press);
+          let ms;
+          try { ms = all ? [] : await Promise.all(acts.map((a, i) => (go[i] ? a.measure() : null))); } finally { absWaiting.delete(press); }
+          if (press.cancelled) return; // ⌘Z while they were measured
+          const was = editGroup; editGroup = Date.now() + Math.random();
+          try { together(() => acts.forEach((a, i) => { if (go[i]) a.write(all ? null : ms[i]); }), "position"); } finally { editGroup = was; }
+        } }, icon("absolute", { size: 14 })));
     }
     if (!abs || !one) {
       const why = !abs ? "Some of them are placed by their parent's auto layout" : "They are in different parents";
@@ -9393,18 +10357,24 @@ function mergePart(sec, secs, layers) {
   // Rows left with nothing in them go, with the label over them.
   for (const r of [...sec.querySelectorAll(".g:not(.labels)")]) if (!r.querySelector(CONTROLS)) r.remove();
   for (const r of [...sec.querySelectorAll(".g.labels")]) if (!r.nextElementSibling?.matches(".g:not(.labels)")) r.remove();
-  for (const l of [...sec.querySelectorAll(":scope > .lbl")]) if (!l.nextElementSibling || l.nextElementSibling.matches(".lbl")) l.remove();
+  for (const l of [...sec.querySelectorAll(":scope > .lbl")]) if (!l.nextElementSibling || l.nextElementSibling.matches(".lbl, .g:has(> label.check)")) l.remove(); // a boolean's row has its name beside it, never a label over it
 }
 /** Each control of the shown section against the same one in every twin: shared, or Mixed; there in all, or taken out. */
 function mergeControls(sec, secs) {
   const maps = secs.map((x) => { const map = new Map(); for (const c of x.querySelectorAll(CONTROLS)) { const k = controlKey(c); if (!map.has(k)) map.set(k, c); } return map; });
-  const unpress = new Set();
+  const unpress = new Set(), offWhy = new Map(); // a control turned off here: the reason its twin gives, put on once it is merged (F7)
   for (const c of [...sec.querySelectorAll(CONTROLS)]) {
     if (!sec.contains(c) || c.dataset.many != null) continue; // gone with its field; or made here for all of them
     if (c.matches(".chip, .choose")) continue; // they open a list for the field, whose input says whether the layers differ
     const twins = maps.map((m) => m.get(controlKey(c)));
     if (twins.some((t) => !t)) { if (c.classList.contains("detach")) c.remove(); else dropControl(c.closest("[data-field]") || c); continue; }
-    if (!c.disabled && twins.some((t) => t.disabled)) { c.disabled = true; if (c.localName === "input") c.closest(".fld")?.classList.add("off"); }
+    if (!c.disabled && twins.some((t) => t.disabled)) {
+      // Off because one of the layers can't take it: its twin's own reason (on the control, or on its field) goes with it, so a
+      // control off for several selected says why, as it does for one (F7; canvas-silent-refusals.md, item 1).
+      const off = twins.find((t) => t.disabled), why = off.title || off.closest(".fld")?.title || "";
+      c.disabled = true; if (c.localName === "input") c.closest(".fld")?.classList.add("off");
+      if (why) offWhy.set(c, why);
+    }
     const differ = (of) => new Set(twins.map(of)).size > 1;
     if (c.localName === "span") { if (differ((t) => t.textContent)) c.textContent = "Mixed"; }
     else if (c.localName === "button") { if (c.hasAttribute("aria-pressed") && differ((t) => t.getAttribute("aria-pressed"))) unpress.add(c.closest("[data-field]") || c); }
@@ -9441,6 +10411,7 @@ function mergeControls(sec, secs) {
       c.addEventListener("mouseup", (e) => { if (fresh) e.preventDefault(); fresh = false; });
     }
   }
+  for (const [c, why] of offWhy) { if (!sec.contains(c)) continue; c.title = why; const f = c.localName === "input" && c.closest(".fld"); if (f) f.title = why; } // after Mixed, which empties a title; the field, with its input off
   for (const u of unpress) for (const b of u.matches("button") ? [u] : u.querySelectorAll("button[aria-pressed]")) { b.setAttribute("aria-pressed", "false"); b.classList.remove("on"); b.querySelector(".bars")?.remove(); }
   // What is done on the shown one is done on each twin's, as one step.
   const twinsOf = (c) => maps.map((m) => m.get(controlKey(c))).filter(Boolean);
@@ -9681,7 +10652,9 @@ function drawRight(right) {
       state.ds.themes && row("Theme", sel.item.frame.theme),
       // Not fields: a screen's size is the file's screen size (owner, 2026-12-04), so they read as set elsewhere.
       metrics([["W", DEVICE.width], ["H", DEVICE.height]], { class: "metrics off", title: $("device")?.hidden ? "The design system's screen size" : "Set by the screen size in the top bar" }));
-    right.replaceChildren(inspectorTabs(), ...(tabNow() === "design" ? [head, statesSection(screen), fitSection(screen, sel.item)] : [head, historySection(screen),
+    // Not loaded (§1): the line and its Show again first in Design; the rest is read from the markup, as it is.
+    const unloaded = sel.item.frame.unloaded && !looking() ? h("section", { class: "unloaded" }, h("p", { class: "empty" }, UNLOADED_LINE), againButton([sel.item.frame], `Show “${nameOf(screen.file).label}” again`, UNLOADED_TIP)) : null;
+    right.replaceChildren(inspectorTabs(), ...(tabNow() === "design" ? [unloaded, head, statesSection(screen), fitSection(screen, sel.item)].filter(Boolean) : [head, historySection(screen),
       h("section", {}, h("h2", {}, "Content"), row("Layers", count(layers)), state.ds.standIn && row("Placeholders", screen.doc.querySelectorAll(`[${state.ds.standIn}]`).length), row("Design system", [state.ds.name, state.ds.release].filter(Boolean).join(" ") || "none"),
         state.saved?.[screen.file]?.release && row("Last saved with", `release ${state.saved[screen.file].release}${state.ds.release && state.saved[screen.file].release !== state.ds.release ? ` · the system is now ${state.ds.release}` : ""}`)), checkSection(screen, sel.item)]).filter(Boolean)); // Check last (C2 step 4) // what is not there is left out, not written as "null"
     return dressRight();
@@ -9729,24 +10702,33 @@ function drawRight(right) {
         h("button", { type: "button", class: "quiet", id: "detach-instance", disabled: !!outer, title: outer ? PART_OF(outer.getAttribute(INSTANCE)) : null, onclick: () => edit(screen, wrap, `Detach ${name}`, () => detach(wrap, bodyOfComponent)) }, "Detach"),
         master && resetButton(screen, wrap, name, master, outer))));
   }
+  // A system component's properties (its props file): for an instance, its variant chooser, right under the Component section
+  // (spec §3B), its rows enums and booleans first, then texts; off with C17's words inside another instance, and with the older
+  // form's words while it is wrapped (the system's root is then the wrap's one top element); absent with no props file (D1).
+  const ofMain = layer.instance && !part ? componentNamed(wrap.getAttribute(INSTANCE)) : null;
+  const older = ofMain && wrap.children.length === 1 && formOf(wrap, fromBodyIn(screen, ofMain)) === "wrap" ? wrap.firstElementChild : null;
+  const propsEl = isDrawn(el) ? null : layer.instance ? (older && state.engine.nodeFor(older)?.root === older ? older : el) : part ? null : el;
+  const found = propsEl ? state.engine.nodeFor(propsEl) : null, hasProps = !!found && found.root === propsEl && found.node.props.length > 0;
+  const propsOff = !hasProps || !layer.instance ? "" : part ? PART_OF(part.getAttribute(INSTANCE)) : propsEl !== el ? OLDER_FORM(wrap.getAttribute(INSTANCE)) : "";
+  // A Baker-made component's set (§4.5): its Variant row first in the same section, off as the props file's rows are.
+  const bset = layer.instance && !isDrawn(el) ? bakerVariants(wrap.getAttribute(INSTANCE)) : null;
+  const bOff = !bset ? "" : part ? PART_OF(part.getAttribute(INSTANCE)) : ofMain && formOf(wrap, fromBodyIn(screen, ofMain)) === "wrap" ? OLDER_FORM(wrap.getAttribute(INSTANCE)) : "";
+  const propsSection = (hasProps || bset) && (() => { const values = hasProps ? state.engine.read(propsEl, found.node) : {}; return figSection("Properties", [...(bset ? variantControl(screen, wrap, bset, bOff) : []), ...(!hasProps ? [] : (layer.instance ? chooserProps(found.node) : found.node.props).flatMap((p) => propControl(screen, propsEl, found.node, p, values[p.name], propsOff)))]); })();
+  if (propsSection && layer.instance) out.push(propsSection);
   if (isDrawn(el) && !sel.unread) out.push(h("section", { id: "drawn-note" }, h("p", { class: "note" }, DRAWN))); // the reason at the top, not only on a hover (C15 §5)
   // An instance's own Icons section lists its icons and images as it did when its layers were its texts (before Q1), so a swap
   // there stays an override of it; a part of it has none.
   const media = isDrawn(el) || part ? null : assetSection(screen, layer.instance ? { ...layer, children: textsOf(layer.children) } : layer); // no swap for a drawn part (C15 §5)
   if (media) out.push(media);
 
-  const found = isDrawn(el) || part ? null : state.engine.nodeFor(el);
-  if (found && found.root === el) {
-    const values = state.engine.read(el, found.node);
-    out.push(h("section", {}, h("h2", {}, "Properties"), ...found.node.props.map((p) => propControl(screen, el, found.node, p, values[p.name]))));
-  } else {
+  if (hasProps) { if (!layer.instance) out.push(propsSection); } else { // an instance with a set and no props file keeps its texts here
     // No schema for this component yet: the text it owns is what can be edited. A text that is a layer is one field, never
     // its parts (review, 2026-12-05: a <b> alone was offered).
     const parts = layer.isText ? [el] : textParts(layer);
     // Each text is named by what it is, from its element (2026-12-04): a label, a heading, a paragraph…; repeated names are
     // numbered in the order of the markup. The row's title is the element as the code has it ("span.lbl").
     const MEANS = { label: "Label", h1: "Heading", h2: "Heading", h3: "Heading", h4: "Heading", h5: "Heading", h6: "Heading", p: "Paragraph", button: "Button", a: "Link", li: "List item" }, seen = new Map();
-    if (parts.length) out.push(h("section", {}, h("h2", {}, "Text"), ...parts.map((part) => {
+    if (parts.length) out.push(figSection("Text", parts.flatMap((part) => {
       const kind = part === el ? "Text" : MEANS[part.localName] || "Text", count = (seen.get(kind) || 0) + 1, name = count > 1 ? `${kind} ${count}` : kind;
       seen.set(kind, count);
       // A text with line breaks or formatting inside is edited on the canvas, where they are kept (owner, 2026-12-05): here it
@@ -9754,9 +10736,9 @@ function drawRight(right) {
       if (!onlyText(part) || part.querySelector("br")) {
         const wrap = !onlyText(part) && part.parentElement?.closest(`[${INSTANCE}]`), says = wrap ? `This text has formatting inside. Change it on ${wrap.getAttribute(INSTANCE)}.` : "Double-click it on the canvas to edit";
         const input = textInput(allWords(part), () => {}); input.readOnly = true; input.tabIndex = -1; input.title = says;
-        return field(name, input, says);
+        return figRow(name, figField(name, input, says, { off: true }));
       }
-      return field(name, textInput(part.textContent.replace(/\s+/g, " ").trim(), (v) => edit(screen, part, `${layer.name} ${name.toLowerCase()}`, () => { part.textContent = v; })), [part.localName, ...part.classList].join("."));
+      return figRow(name, figField(name, textInput(part.textContent.replace(/\s+/g, " ").trim(), (v) => edit(screen, part, `${layer.name} ${name.toLowerCase()}`, () => { part.textContent = v; })), [part.localName, ...part.classList].join(".")));
     })));
   }
   // A layer on a stuck screen (A11): the sections read from its frame are not drawn, the reason is; those read from the file stay.
@@ -9845,6 +10827,9 @@ function frameStuck(frame) {
   else if (sel?.unread && sel.item.frame === frame) { sel.unread = false; renderRight(); remeasure.get(sel)?.(); }
 }
 onFrameBlocked({ before: (frame) => typing?.item.frame === frame && !!commitEdit(), told: tellFrameBlocked, stuck: frameStuck });
+// A screen not loaded, or loaded at last (frames.js, §1): its Design line comes or goes if it is selected whole; a hover on it is
+// taken again at the pointer's next move.
+onFrameUnloaded((frame) => { if (frame.unloaded) frame.settle?.(); const sel = state.sel; if (sel && !sel.el && sel.item.frame === frame && !(state.multi?.length > 1)) renderRight(); });
 /** screens: those just drawn (a build) or just changed (edited: read again even if read before). */
 function tellRemotePictures(screens, edited = false) {
   if (remoteSeen.flow !== state.flow) Object.assign(remoteSeen, { flow: state.flow, scanned: new Set(), told: new Set() });
@@ -9864,7 +10849,7 @@ function tellRemotePictures(screens, edited = false) {
 /** `action`: one button in the toast, { label, run }, as Figma's Undo after a delete (P7, for Shell's Delete; 2026-12-16). A
  *  press, or Enter or Space with the keyboard on it, closes the toast first and then runs it, so a toast that run shows is
  *  its own. The toast takes no focus: Tab reaches the button, and it stays while the keyboard is on it. */
-function notify(text, hint = null, action = null) {
+function notify(text, hint = null, action = null, title = "") { // title: the message's tooltip, when the toast shows it cut (V2)
   const toast = (toastEl ||= $("toast"));
   if (!toastWatched) { toastWatched = true; toast.addEventListener("focusin", (e) => { if (!toast.contains(e.relatedTarget)) toastFrom = e.relatedTarget; }); } // where the keyboard came from
   const had = toast.contains(document.activeElement) ? document.activeElement : null, ring = !!had?.matches(":focus-visible");
@@ -9876,8 +10861,8 @@ function notify(text, hint = null, action = null) {
   if (over && toast.parentNode !== over) { over.append(toast); over.addEventListener("close", () => { if (toast.parentNode === over || !toast.isConnected) document.body.append(toast); }, { once: true }); }
   if (!over && toast.parentNode !== document.body) document.body.append(toast); // its dialog left without a close (removed, replaced)
   const label = typeof action?.run === "function" ? String(action.label ?? "").trim() : ""; // no label or no run: no button (W3, F7)
-  toast.replaceChildren(h("span", {}, text), ...(hint ? [h("span", { class: "hint" }, h("kbd", {}, hint[0]), " " + hint[1])] : []), // no hint: nothing, not the word "null"
-    ...(label ? [h("button", { type: "button", class: "action", onclick: () => {
+  toast.replaceChildren(h("span", title ? { title } : {}, text), ...(hint ? [h("span", { class: "hint" }, h("kbd", {}, hint[0]), " " + hint[1])] : []), // no hint: nothing, not the word "null"
+    ...(label ? [h("button", { type: "button", class: "action", onmousedown: (e) => { if (typing) e.preventDefault(); }, onclick: () => { // a text being edited keeps the keyboard
       const back = toast.contains(document.activeElement), on = back && document.activeElement.matches(":focus-visible");
       clearTimeout(noticeUntil); toast.hidden = true;
       if (back && toastFrom?.isConnected) toastFrom.focus({ preventScroll: true, focusVisible: on });

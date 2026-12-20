@@ -5,7 +5,8 @@
 
 const TAILS = ["copy", "copy 2", "copy 3", "copy 4", "copy 5"];
 /** The reasons the server sends (§7), as they are shown after the lead; anything else is said by its status. */
-const SAID = ["It has no files to copy.", "Claudesign can’t change files there. Allow it in Get Info."];
+const SAID = ["It has no files to copy.", "Claudesign can’t change files there. Allow it in Get Info.",
+  "Claudesign couldn’t copy its settings.", "Claudesign couldn’t copy its rules.", "Claudesign couldn’t copy its component properties."]; // the last three: a copy that failed part way
 const BY_STATUS = { 404: SAID[0] };
 const NO_ANSWER = "Claudesign isn’t answering. Wait a moment, then try again.", ELSE = "Something went wrong. Wait a moment, then try again.";
 
@@ -13,18 +14,18 @@ const NO_ANSWER = "Claudesign isn’t answering. Wait a moment, then try again."
 export const copiedWords = (copy) => `“${copy}” is a copy you can change.`;
 
 /** Copy system ({ id, name }). Resolves with { created, name } (the copy's id and name), or { why }: the whole sentence to show,
- *  a lead naming the system and the reason. post and refusal are the page's own. */
-export async function copySystem({ post, refusal, system }) {
+ *  a lead naming the system and the reason. post and refusal are the page's own; withReason is app.js's join of the two. */
+export async function copySystem({ post, refusal, withReason, system }) {
   const lead = `“${system.name}” wasn’t copied.`;
   for (const tail of TAILS) {
     let res;
     try { res = await post("/api/system/copy", { id: system.id, name: `${system.name} ${tail}`.slice(0, 60) }); }
-    catch { return { why: `${lead} ${NO_ANSWER}` }; }
+    catch { return { why: withReason(lead, NO_ANSWER) }; }
     if (res.status === 409) continue; // the name is taken: the next
-    if (!res.ok) { const said = await refusal(res); return { why: `${lead} ${SAID.includes(said) ? said : BY_STATUS[res.status] || ELSE}` }; }
+    if (!res.ok) { const said = await refusal(res); return { why: withReason(lead, SAID.includes(said) ? said : BY_STATUS[res.status] || ELSE) }; }
     const out = await res.json().catch(() => null);
-    if (!out?.created) return { why: `${lead} ${ELSE}`, unread: true }; // a 200 that can't be read: the caller reads its list again
+    if (!out?.created) return { why: withReason(lead, ELSE), unread: true }; // a 200 that can't be read: the caller reads its list again
     return { created: out.created, name: out.name || `${system.name} ${tail}` };
   }
-  return { why: `${lead} It has five copies already. Rename or delete one.` };
+  return { why: withReason(lead, "It has five copies already. Rename or delete one.") };
 }

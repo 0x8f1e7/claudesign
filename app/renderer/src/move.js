@@ -21,6 +21,8 @@ export const WORDS = {
   cross: (name, keys) => `${name} moves with ${keys} in this layout.`,
   several: "Select one layer to move it.",
   screen: "Select a layer in the screen to move it.",
+  // A drag on a whole screen, said once per open of the file (canvas-next-specs.md §3, B8): Baker lays screens out itself.
+  screenDrag: "Screens keep their place on the canvas. Drag a layer inside to move it.",
   root: "The screen’s root can’t be moved.",
   // A held screen selected whole (D8): beside the held words, here rather than in save-gate.mjs, which check-canvas-small-node
   // holds to main's text.
@@ -190,6 +192,19 @@ export function freePlan({ look, inline = {}, tokens = {} }) {
   if (v.why) return { why: v.why };
   return { h: { how: h.how, base: h.base }, v: { how: v.how, base: v.base }, units: [...h.units, ...v.units] };
 }
+
+/** What turning on Absolute writes to keep the layer's box (C13, L1): { width?, height? }, the CSS's own sizes (the drawn size less
+ *  what padding and border add to a content-box layer). w, h, absW, absH: the box now and as Absolute, measured by the frame once, when
+ *  the toggle is pressed (frames.js "absbox", put back as it was; never on inspect, C8). An axis is written only when that box would move by more
+ *  than 0.5 px: a width a flex row shrank, a %, a min or max against the new containing block, a fill on either axis. A layer's own
+ *  width is always written (CF1, as built). Not measured (an older probe): 6035947's rule, the width of a layer's own or of an
+ *  instance that fills its parent, and no height. On an instance's own element a width or height is a size override (C24). */
+export const holdsBox = ({ instance = false, sizeW, w = 0, h = 0, bx = 0, by = 0, absW = null, absH = null } = {}) => {
+  const measured = Number.isFinite(absW) && Number.isFinite(absH), moves = (a, b) => Math.abs(a - b) > 0.5, out = {};
+  if (!instance || (measured ? moves(absW, w) : sizeW === "fill")) out.width = Math.max(0, w - bx);
+  if (measured && moves(absH, h)) out.height = Math.max(0, h - by);
+  return out;
+};
 
 /** The declarations a free move of (dx, dy) whole px writes, from a plan. */
 export const freeMove = (plan, dx, dy) => ({ ...shift(plan.h.base, dx, plan.h.how, H_SIDES), ...shift(plan.v.base, dy, plan.v.how, V_SIDES) });

@@ -134,7 +134,7 @@ export class Engine {
       const s = this.score(root, node, this.sets(prop, opt));
       if (s > bestScore) { best = opt; bestScore = s; }
     }
-    return best.value;
+    return best ? best.value : null; // null: no option agrees with the markup (an instance's own change), read as none
   }
 
   writeEnum(root, node, prop, from, to) {
@@ -235,7 +235,7 @@ export class Engine {
     // A part created by this write must pick up the states other props put on it.
     for (const q of node.props) {
       if (q === prop || q.readOnly) continue;
-      if (q.type === "enum") this.apply(root, node, this.sets(q, q.options.find((o) => o.value === before[q.name])), true);
+      if (q.type === "enum") { const opt = q.options.find((o) => o.value === before[q.name]); if (opt) this.apply(root, node, this.sets(q, opt), true); }
       else if (q.type === "boolean" && before[q.name]) this.apply(root, node, this.sets(q, q), true);
     }
   }

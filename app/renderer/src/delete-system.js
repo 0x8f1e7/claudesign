@@ -21,8 +21,9 @@ const LEAD = "It wasn’t deleted."; // a refusal's lead in the dialog; a toast 
 /** Asks, and deletes on a yes. Resolves with the server's answer ({ removed, files }) when it was deleted, or null when it was not.
  *  system: { id, name, usedBy, usedIn, usedHidden? }. usedIn is read in both shapes: file names (strings), or { ref, title, place },
  *  the files the person may open (most recently edited first, with usedHidden, how many they can't), so a caller that still
- *  sends names needs no change. notify (optional): where a refusal is said if the dialog was closed while it was asked. */
-export function askDeleteSystem({ h, post, refusal, system, notify = null }) {
+ *  sends names needs no change. notify (optional): where a refusal is said if the dialog was closed while it was asked.
+ *  withReason: app.js's join of a lead and its reason (shell-failure-sentences-location-spec.md §1.1). */
+export function askDeleteSystem({ h, post, refusal, withReason, system, notify = null }) {
   return new Promise((resolve) => {
     const used = system.usedBy || 0, files = (system.usedIn || []).map((f) => (typeof f === "string" ? { title: f } : f)).filter((f) => f && f.title), shown = files.slice(0, 5);
     const named = (system.usedIn || []).some((f) => f && typeof f === "object"); // the new shape: files not listed are ones the person can't open
@@ -65,10 +66,10 @@ export function askDeleteSystem({ h, post, refusal, system, notify = null }) {
       finally { asking = false; document.removeEventListener("keydown", holdEsc, true); cancel.disabled = false; cancel.removeAttribute("title"); }
       // Closed anyway while it was asked (Esc is held below; this is the guard): the answer still arrives. A delete resolves as
       // ever, so the caller reads its list again and says so; a refusal is said where the person is now, with the name.
-      if (closedWhileAsking) { if (r?.out) out = r.out; else if (r?.why) notify?.(`“${system.name}” wasn’t deleted. ${r.why}`); return finish(); }
+      if (closedWhileAsking) { if (r?.out) out = r.out; else if (r?.why) notify?.(withReason(`“${system.name}” wasn’t deleted.`, r.why)); return finish(); }
       if (!r) return;
       if (r.out) { out = r.out; return dialog.close(); }
-      say(`${LEAD} ${r.why}`); // in the dialog, the heading names it (ux, 2026-12-13)
+      say(withReason(LEAD, r.why)); // in the dialog, the heading names it (ux, 2026-12-13); app.js's join, so an empty reason leaves no trailing space
       go.disabled = used > 0 && typed.value.trim() !== system.name;
       // The focus stays on Delete, set here since WebKit on a Mac gives a pressed button none; it reads the reason again.
       go.focus();

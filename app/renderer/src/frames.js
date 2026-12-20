@@ -566,10 +566,13 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
     }
     return out;
   };
+  // While the late keys are pressed: how many of them were taken (an Esc among them counts, the editing ended there). Each last
+  // word said meanwhile says it, so the shell keeps the rest (they are its until then).
+  let lateTaken = null;
   const report = (extra) => {
     if (!editing) return;
     const r = editing.el.getBoundingClientRect();
-    send(Object.assign({ type: "text", n: editing.n, rect: [r.x, r.y, r.width, r.height], nodes: content(editing.el) }, extra));
+    send(Object.assign({ type: "text", n: editing.n, rect: [r.x, r.y, r.width, r.height], nodes: content(editing.el) }, lateTaken === null ? {} : { late: lateTaken }, extra));
   };
   const kept = (range) => !!range && [...editing.keep].some((id) => { const k = find(id); return !!k && range.intersectsNode(k); });
   const selected = () => { const s = getSelection(); return s.rangeCount ? s.getRangeAt(0) : null; };
@@ -662,6 +665,10 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
   // ("finish", "stop"), what was typed before the blur is pressed or dropped as before, and what came after goes back to the
   // shell ("keys"), for the editing the press opens.
   let early = [], catching = false, catchTimer = 0, asked = false, composing = false, later = [], away = -1;
+  // When a key was pressed, on the clock every document shares (its time origin and the event's own time): the shell tells a key
+  // typed before a press in the page from one typed after it, whichever reached where first (suite74, panel :124: a z typed before
+  // a press on another text was written into that text).
+  const stamp = (e) => e.timeStamp + performance.timeOrigin;
   const PRESSED = ["Enter", "Backspace", "Delete", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Escape"];
   const pressable = (k) => typeof k === "string" && (PRESSED.includes(k) || [...k].length === 1);
   const MOVES = { ArrowLeft: ["backward", "character"], ArrowRight: ["forward", "character"], ArrowUp: ["backward", "line"], ArrowDown: ["forward", "line"], Home: ["backward", "lineboundary"], End: ["forward", "lineboundary"] };
@@ -730,6 +737,27 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
     }
     took();
   });
+  let finishing = null; // a "finish" waiting for the shell's late keys: { m, timer }
+  /** "finish", done: what this frame kept is pressed, and its last word said, before it stops (qa under load, 2026-12-08: a letter
+   *  typed just before the press was kept here, and lost). late: keys typed before the press that reached the shell from here
+   *  before this editing opened ("late"), pressed first. Of what was kept since the blur, a key typed before the press (its time,
+   *  sent with "finish") was the text's: the blur came first only because it took another way here. Pressed into the text with
+   *  what came before the blur; the rest goes back. */
+  function finishNow(m, late) {
+    let after = away < 0 ? [] : early.splice(away);
+    if (Number.isFinite(m.at)) { early.push(...after.filter((k) => k.at <= m.at)); after = after.filter((k) => !(k.at <= m.at)); }
+    away = -1;
+    if (editing && editing.n === m.n) {
+      lateTaken = 0;
+      for (const k of late.slice(0, 2000)) { if (!editing) break; lateTaken++; if (press([k]) === false) break; }
+      flush(); press(later.splice(0)); report({ done: "end" });
+      lateTaken = null;
+    }
+    else send({ type: "text", n: m.n, done: "end" }); // ended already (Esc or a key of Baker's among the kept keys)
+    if (after.length) send({ type: "keys", keys: after });
+    stopEditing();
+    early = []; catching = false; asked = false; clearTimeout(catchTimer); composing = false; later = [];
+  }
   const flush = () => {
     clearTimeout(catchTimer);
     away = -1;
@@ -753,11 +781,11 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
     if (e.metaKey || e.ctrlKey) {
       if (!cmdHeld(e)) return;
       e.preventDefault(); e.stopImmediatePropagation();
-      return keep({ k: "cmd", c: e.code, s: e.shiftKey });
+      return keep({ k: "cmd", c: e.code, s: e.shiftKey, at: stamp(e) });
     }
     if (!pressable(e.key)) { if (editing) e.preventDefault(); return; }
     e.preventDefault(); e.stopImmediatePropagation();
-    keep({ k: e.key, c: e.code, s: e.shiftKey, a: e.altKey });
+    keep({ k: e.key, c: e.code, s: e.shiftKey, a: e.altKey, at: stamp(e) });
   }, true);
   // While it plays (focus, Play), a ⌫ nothing in the screen took never leaves it: WebKit's Back, as Baker's own page stops it
   // (app.js; Shell's audit, 2026-12-13). Bubbling, so the screen's own fields and handlers have it first; ⌘⌫ and ⌥⌫ left alone.
@@ -769,7 +797,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
   addEventListener("beforeinput", (e) => {
     if (!editing || !catching || composing || pressing || e.inputType !== "insertText" || typeof e.data !== "string" || !e.cancelable) return;
     e.preventDefault(); e.stopImmediatePropagation();
-    if (early.length < 2000) early.push({ k: "text", t: e.data });
+    if (early.length < 2000) early.push({ k: "text", t: e.data, at: stamp(e) }); // its time, as a key's: before a press, the text's
   }, true);
   // A composition (Vietnamese through Telex, an accent picker in WebKit) goes where the caret is once what was kept is in.
   addEventListener("compositionstart", () => { if (!editing) return; flush(); composing = true; }, true);
@@ -816,7 +844,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
     if (!editing) return;
     e.preventDefault(); // as plain text, its line breaks as line breaks
     const text = (e.clipboardData && e.clipboardData.getData("text/plain")) || "";
-    if (catching) { if (text && early.length < 2000) early.push({ k: "text", t: text }); return; } // after what is kept
+    if (catching) { if (text && early.length < 2000) early.push({ k: "text", t: text, at: stamp(e) }); return; } // after what is kept
     const r = selected();
     if (r && !r.collapsed && kept(r)) return;
     text.replace(/\r\n?/g, "\n").split("\n").forEach((line, i) => { if (i) document.execCommand("insertLineBreak"); if (line) document.execCommand("insertText", false, line); });
@@ -907,19 +935,24 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
     } else if (m.type === "flush") {
       flush();
     } else if (m.type === "finish") {
-      // The shell ends the editing (a press elsewhere). Every key it passed on is in by now (it sent them first): what this
-      // frame kept is pressed, and its last word said, before it stops (qa under load, 2026-12-08: a letter typed just before
-      // the press was kept here, and lost).
-      const after = away < 0 ? [] : early.splice(away);
-      away = -1;
-      if (editing && editing.n === m.n) { flush(); press(later.splice(0)); report({ done: "end" }); }
-      else send({ type: "text", n: m.n, done: "end" }); // ended already (Esc or a key of Baker's among the kept keys)
-      if (after.length) send({ type: "keys", keys: after });
-      stopEditing();
-      early = []; catching = false; asked = false; clearTimeout(catchTimer); composing = false; later = [];
+      // The shell ends the editing (a press elsewhere). Given the press's time, it may still hold keys this frame sent it before
+      // the editing opened, typed before the press but reaching it after it sent this (a press on another screen waits on that
+      // screen's answer first; suite74's follow-up): it is asked for them ("finishing", answered by "late", as "took" is by
+      // "flush"), and they are pressed first. Its messages come in order, so every key this frame sent is with it by then. A
+      // shell gone for good ends the wait in 10 s.
+      if (Number.isFinite(m.at) && editing && editing.n === m.n) {
+        if (finishing) clearTimeout(finishing.timer);
+        // No timeout of its own while the shell is merely busy (the coordinator, 2026-12-20): the shell alone decides, by "late" or
+        // "stop". 10 s is a safety, for a shell gone for good.
+        finishing = { m, timer: setTimeout(() => { const f = finishing; finishing = null; if (f) finishNow(f.m, []); }, 10000) };
+        send({ type: "finishing", n: m.n });
+      } else finishNow(m, []);
+    } else if (m.type === "late") {
+      if (finishing && finishing.m.n === m.n) { const f = finishing; finishing = null; clearTimeout(f.timer); finishNow(f.m, Array.isArray(m.keys) ? m.keys : []); }
     } else if (m.type === "caret") {
       if (editing && typeof m.x === "number" && typeof m.y === "number") place(["caret", "extend", "word", "all"].includes(m.how) ? m.how : "caret", m.x, m.y);
     } else if (m.type === "stop") {
+      if (finishing) { clearTimeout(finishing.timer); finishing = null; }
       giveBack();
       stopEditing();
       early = []; catching = false; asked = false; clearTimeout(catchTimer); composing = false; later = [];
@@ -1010,6 +1043,30 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
       let shown = !!el;
       for (let n = el; n && shown; n = n.parentElement) if (getComputedStyle(n).display === "none") shown = false;
       send({ type: "shown", seq: m.seq, shown: el ? shown : null });
+    } else if (m.type === "absbox") {
+      // The box a layer would have set Absolute as the toggle sets it (its static parent relative, left and top where it is), asked
+      // once, when the designer turns Absolute on: the write they asked for. Never asked by inspect, which only reads (C8). Tried
+      // for a moment and put back exactly, the layer's and the parent's style attributes as they were; measured as inspect's box
+      // is, with its turns off. [w, h, absW, absH], or null when there is no such element or it is Absolute already.
+      const el = find(m.id), par = el?.parentElement, cs = el && getComputedStyle(el);
+      if (!el || /absolute|fixed/.test(cs.position)) return send({ type: "absbox", seq: m.seq, box: null });
+      const was = el.getAttribute("style"), pwas = par ? par.getAttribute("style") : null, lift = !!par && getComputedStyle(par).position === "static";
+      let box = null;
+      try {
+        for (const p of ["rotate", "scale", "transform"]) if (cs.getPropertyValue(p) !== "none") el.style.setProperty(p, "none", "important");
+        const o = el.getBoundingClientRect();
+        if (lift) par.style.setProperty("position", "relative", "important");
+        const pr = par ? par.getBoundingClientRect() : { x: 0, y: 0 };
+        el.style.setProperty("position", "absolute", "important");
+        el.style.setProperty("left", `${o.x - pr.x - (par ? par.clientLeft : 0)}px`, "important");
+        el.style.setProperty("top", `${o.y - pr.y - (par ? par.clientTop : 0)}px`, "important");
+        const b = el.getBoundingClientRect();
+        box = [o.width, o.height, b.width, b.height];
+      } finally {
+        el.setAttribute("style", was ?? ""); if (was === null) el.removeAttribute("style");
+        if (lift) { par.setAttribute("style", pwas ?? ""); if (pwas === null) par.removeAttribute("style"); }
+      }
+      send({ type: "absbox", seq: m.seq, box });
     } else if (m.type === "styles") {
       // The values the browser settled on for one element: what the panel shows where nothing is set inline.
       const el = find(m.id), cs = el && getComputedStyle(el), values = {};
@@ -1381,17 +1438,30 @@ let seq = 0;
 // the new one's probe is not listening yet (qa trace, 2026-12-07: the rects question asked right after a press ended a text
 // edit was never received, and the press waited out its 1 s). So a frame being drawn has `drawing`, a promise of its new
 // document's load (or of 8 s, as renderFrame gives up), and what is said to it waits for that.
+//
+// A frame whose drawing hasn't loaded in those 8 s (renderFrame's limit, its why “no load”) is not loaded: frame.unloaded
+// (canvas-free-variants-spec.md §1; item 1 of “Free instances and variants”). None of its layers can be read, so the page
+// points at it and selects it whole (C1) and says why (F6). It stops being so at its first load. A frame drawn again since,
+// let go, parked, stuck (its card says why), or not in the page (layoutOfFile's inert holder too) is none of it. The page hears
+// each change (onFrameUnloaded). Nothing is written (C8).
 function drawingUntilLoad(frame) {
+  const token = frame.token;
   const done = new Promise((resolve) => {
-    const timer = setTimeout(resolve, 8000);
-    frame.iframe.addEventListener("load", () => { clearTimeout(timer); resolve(); }, { once: true });
+    const timer = setTimeout(() => {
+      resolve();
+      if (frame.token === token && byToken.get(token) === frame && !frame.letGo && !frame.parked && !frame.stuck && !frame.unloaded && !gone(frame)) { frame.unloaded = true; unloadHook?.(frame); }
+    }, 8000);
+    frame.iframe.addEventListener("load", () => { clearTimeout(timer); resolve(); if (frame.unloaded) { frame.unloaded = false; unloadHook?.(frame); } }, { once: true });
   });
   frame.drawing = done;
   done.then(() => { if (frame.drawing === done) { frame.drawing = null; if (!frame.parked) { checkLater(frame); drawnHook?.(frame); } } }); // the latest document is in: its check is due, and its drawn parts are read again (C15); a parked frame's page has neither
 }
+let unloadHook = null; // the page's (onFrameUnloaded)
 // The parts a design system's script draws (C15): the page reads them each time a frame's document is in (onFrameDrawn).
 let drawnHook = null;
 export const onFrameDrawn = (fn) => { drawnHook = fn; };
+// A frame's not-loaded state changed (drawingUntilLoad): fn(frame), frame.unloaded true or false.
+export const onFrameUnloaded = (fn) => { unloadHook = fn; };
 /** The parts the screen's script drew in this frame, as plain data (drawn.js, cleanDrawn); null if it did not answer. */
 export const drawnOf = (frame) => ask(frame, { type: "drawn" }, 2000);
 /** Run send once the frame's document can hear it: now, or when the one being drawn has loaded. An iframe not in the page yet
@@ -1418,18 +1488,25 @@ export function createFrame(screen, theme) {
 /** Render the frame again from its (edited) source. Resolves when it has loaded. */
 export function renderFrame(frame) {
   return new Promise((resolve) => {
+    // A frame destroyFrame let go (its file closed) has no document coming, and nothing failed: the render ends at once, as a
+    // load does, never counted or named. So does one waiting when destroyFrame comes (Shell's check-all on 6567ef2: given up,
+    // “not in the page” after 8 s, as the run left the editor). Its callers take it as a render done (F6: nothing to say).
+    if (frame.letGo) return resolve();
     // A frame that never reports its load (removed meanwhile, or superseded by a newer render)
     // must not hold up editing: give up waiting after a while. Counted so the checks can see it, and each one noted with its
     // screen's file, theme and why, as far as the page can tell (window.__renderGivenUp, at most 20): read by the checks only,
     // written nowhere and sent nowhere (C8; suite48 and suite51 gave up once, unnamed).
     const n = frame.renders = (frame.renders || 0) + 1, from = performance.now();
     const timer = setTimeout(() => {
+      frame.renderWaits?.delete(end);
       window.__renderTimeouts = (window.__renderTimeouts || 0) + 1;
       const why = !frame.iframe.isConnected ? "not in the page" : frame.renders !== n ? "drawn again since" : frame.parked ? "parked" : frame.stuck ? "stuck" : !byToken.has(frame.token) ? "let go" : "no load";
       const list = (window.__renderGivenUp ||= []); if (list.length < 20) list.push({ file: frame.screen?.file ?? null, theme: frame.theme ?? null, why, renders: frame.renders, after: Math.round(performance.now() - from), hidden: document.hidden });
       resolve();
     }, 8000);
-    frame.iframe.addEventListener("load", () => { clearTimeout(timer); resolve(); }, { once: true });
+    const end = () => { clearTimeout(timer); frame.renderWaits?.delete(end); resolve(); };
+    (frame.renderWaits ||= new Set()).add(end); // what destroyFrame ends
+    frame.iframe.addEventListener("load", end, { once: true });
     // A stuck frame (Addendum 1, A3): this redraw is its one in 10 s, and it stays covered until the new document has loaded.
     if (frame.stuck) { blocks?.drawn(frame); frame.iframe.addEventListener("load", () => { if (frame.stuck) { frame.stuck = false; blockSide.stuck(frame); } }, { once: true }); }
     frame.parked = false; // a parked frame's screen is drawn again (Show again, an edit)
@@ -1484,6 +1561,7 @@ export function play(frame, onGo, { onMiss = null, onScrolled = null, onEscape =
 }
 
 export function destroyFrame(frame) {
+  frame.letGo = true; for (const end of [...(frame.renderWaits || [])]) end(); // a render waiting for its load ends now, uncounted (renderFrame)
   clearTimeout(checks.get(frame)?.timer); checks.delete(frame); settleCheck(frame); // its check is no longer due
   live.delete(frame.iframe.contentWindow);
   byToken.delete(frame.token);
@@ -1674,6 +1752,8 @@ addEventListener("message", (e) => {
   if (m.type === "text") { const t = frame.onText && m.n === frame.editN && cleanText(m); if (t) frame.onText(t); return; }
   // Keys that reached a frame with no text edited (see the probe's keep): the page places them (app.js, its hold).
   if (m.type === "keys") { const k = Object.keys(m).length === 3 && cleanKeys(m.keys); if (k) strayKeys?.(frame, k); return; }
+  // The frame ending its editing asks for the keys the page kept for it ("finishing", { bk, type, n }): answered with "late".
+  if (m.type === "finishing") { if (Object.keys(m).length === 3 && m.n === frame.editN) toFrame(frame, { bk: frame.token, type: "late", n: m.n, keys: plainKeys(finishingHook?.(frame) || []) }); return; }
   // The frame took the editing: any key that reached the page first has been passed on by now (input goes before this
   // message), so it may press what it got itself.
   if (m.type === "took") { if (Object.keys(m).length === 2) toFrame(frame, { bk: frame.token, type: "flush" }); return; }
@@ -1693,7 +1773,8 @@ addEventListener("message", (e) => {
     .map(([family, weight, style]) => [family.trim().replace(/^(["'])(.*)\1$/, "$2"), weight.trim().slice(0, 20), style.trim().slice(0, 20)])); // [family, weight, style], short strings
   else if (m.type === "tokens") w.resolve(cleanTokens(m, w.props || []));
   else if (m.type === "inherited") w.resolve(cleanInherited(m, w.props || []));
-  else if (m.type === "shown" && Object.keys(m).length === 3 && (m.shown === true || m.shown === false || m.shown === null)) w.resolve(m.shown);
+  else if (m.type === "absbox" && Object.keys(m).length === 4 && (m.box === null || (Array.isArray(m.box) && m.box.length === 4 && m.box.every(finite)))) w.resolve(m.box && { w: m.box[0], h: m.box[1], absW: m.box[2], absH: m.box[3] }); // { bk, type, seq, box }: send() adds bk
+  else if (m.type === "shown" && Object.keys(m).length === 4 && (m.shown === true || m.shown === false || m.shown === null)) w.resolve(m.shown); // { bk, type, seq, shown }: send() adds bk
   else w.resolve(null);
 });
 
@@ -1720,7 +1801,8 @@ function cleanText(m) {
   const rect = Array.isArray(m.rect) && m.rect.length === 4 && m.rect.every(finite) ? { x: m.rect[0], y: m.rect[1], width: m.rect[2], height: m.rect[3] } : null;
   const nodes = cleanNodes(m.nodes, 0, { n: 0, chars: 0 });
   const key = m.key && typeof m.key === "object" && TEXT_KEYS.includes(m.key.code) ? { code: m.key.code, shift: m.key.shift === true } : null;
-  return { rect, nodes, done: ["esc", "key", "end"].includes(m.done) ? m.done : null, key };
+  const late = Number.isInteger(m.late) && m.late >= 0 && m.late <= 2000 ? m.late : null; // how many keys handed by "late" it took
+  return { rect, nodes, done: ["esc", "key", "end"].includes(m.done) ? m.done : null, key, late };
 }
 /** Edit a text on the frame's live document: el, the source element; keep, the elements inside it kept as they are; at, where
  *  the caret goes ({ x, y }, frame px) or null for all its words selected. onText hears what the frame says of it. typed: what
@@ -1745,12 +1827,23 @@ const plainKeys = (keys) => keys.map(({ k, c, s, a, t }) => (k === "cmd" ? { k, 
 // Keys a frame gives back (its probe's keep), rebuilt as plain data: one at a time, a key's name or a single character, a
 // code of letters and digits (as the page's own keys have, for its canvas keys), ⇧ and ⌥ as booleans; else nothing.
 const cleanKeys = (keys) => {
-  const k = Array.isArray(keys) && keys.length === 1 && keys[0] && typeof keys[0] === "object" ? keys[0] : null;
-  if (!k || typeof k.k !== "string" || k.k.length > 12) return null;
-  if (k.k === "cmd") return typeof k.c === "string" && /^[A-Za-z0-9]{1,20}$/.test(k.c) ? [{ k: "cmd", c: k.c, s: k.s === true }] : null;
-  return [{ k: k.k, c: typeof k.c === "string" && /^[A-Za-z0-9]{1,20}$/.test(k.c) ? k.c : "", s: k.s === true, a: k.a === true }];
+  // Several at once: what a frame gives back after a blur (finish's rest, stop's giveBack). Until 2026-12-20 exactly one was
+  // taken, and such a message was dropped whole. Each item is checked on its own; one that isn't plain data is left out.
+  // at: when it was pressed (the probe's stamp). A text item (an input method's commit, a paste) keeps its words.
+  const one = (k) => {
+    if (!k || typeof k !== "object" || typeof k.k !== "string" || k.k.length > 12) return null;
+    const at = Number.isFinite(k.at) ? { at: k.at } : {};
+    if (k.k === "text") return typeof k.t === "string" && k.t.length <= 20000 ? { k: "text", t: k.t, ...at } : null;
+    if (k.k === "cmd") return typeof k.c === "string" && /^[A-Za-z0-9]{1,20}$/.test(k.c) ? { k: "cmd", c: k.c, s: k.s === true, ...at } : null;
+    return { k: k.k, c: typeof k.c === "string" && /^[A-Za-z0-9]{1,20}$/.test(k.c) ? k.c : "", s: k.s === true, a: k.a === true, ...at };
+  };
+  const out = Array.isArray(keys) ? keys.slice(0, 2000).map(one).filter(Boolean) : [];
+  return out.length ? out : null;
 };
-let strayKeys = null;
+let strayKeys = null, finishingHook = null;
+/** What the page kept for the text a frame is ending (keys typed before the press that reached the page after its "finish" was
+ *  sent): fn(frame) → keys, as app.js holds them; asked by the frame's "finishing". */
+export const onFinishing = (fn) => { finishingHook = fn; };
 /** Who places keys that reached a frame with no text edited: fn(frame, keys), keys as app.js holds them. */
 export const onStrayKeys = (fn) => { strayKeys = fn; };
 /** Keys that reached the page, not the frame, while its text is edited (the keyboard was still on its way to the frame):
@@ -1760,9 +1853,9 @@ export const typeText = (frame, keys) => toFrame(frame, { bk: frame.token, type:
 export const caretText = (frame, how, x, y) => toFrame(frame, { bk: frame.token, type: "caret", how, x, y });
 /** Ask the frame to end its editing once it has pressed every key it holds: it answers with its last word (done "end"). After
  *  the "edit" it follows (whenDrawn keeps the order). */
-export function finishText(frame) {
+export function finishText(frame, at = null) { // at: the time of the press that ends it, when a press does (the probe's stamp)
   const n = frame.editN;
-  whenDrawn(frame, () => toFrame(frame, { bk: frame.token, type: "finish", n }));
+  whenDrawn(frame, () => toFrame(frame, { bk: frame.token, type: "finish", n, ...(Number.isFinite(at) ? { at } : {}) }));
 }
 /** The editing ends on the frame's document (it is drawn again from its source after an edit). */
 export function stopText(frame) {
@@ -1811,9 +1904,10 @@ function ask(frame, message, timeout = 1000) {
 }
 
 /** Source elements under a point of the frame (frame px), innermost first. */
-export async function hitTest(frame, x, y) {
-  if (frame.stuck) return []; // covered, its document can't answer (Chrome's page): no 1 s wait (Addendum 1, A5)
+export async function hitTest(frame, x, y, said = false) { // said: null when the frame didn't answer, not [] (app.js, a screen gone live)
+  if (frame.stuck) return said ? null : []; // covered, its document can't answer (Chrome's page): no 1 s wait (Addendum 1, A5)
   const chain = await ask(frame, { type: "hit", x, y });
+  if (said && chain === null) return null;
   return (chain || []).map((id) => frame.screen.byId.get(id)).filter(Boolean);
 }
 
@@ -1905,6 +1999,12 @@ export async function tokensOf(frame, el, props, colors = false) {
 export async function shownOf(frame, el) {
   const id = frame.screen.ids.get(el);
   return id ? ask(frame, { type: "shown", id }) : null;
+}
+/** The box a layer would have set Absolute (see the probe's "absbox"): { w, h, absW, absH }, or null when the frame did not
+ *  answer within 250 ms, doesn't have it, or it is Absolute already. Asked only by the Absolute toggle, never by inspect (C8). */
+export async function absBoxOf(frame, el) {
+  const id = frame.screen.ids.get(el);
+  return id ? ask(frame, { type: "absbox", id }, 250) : null; // 250 ms, not 1 s: the toggle waits on it, so the wait stays short
 }
 /** What a layer inherits from the elements around it in its screen, as their CSS writes it: { property: value | null }, null
  *  where the body or the page declares it (a frame's body has the same), or null if the frame did not answer. The sheets go as

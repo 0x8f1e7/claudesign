@@ -166,7 +166,7 @@ export class Canvas {
     for (const it of this.items) {
       const l = x + it.x * z, t = y + it.y * z;
       const onScreen = !(l > vw || t > vh || l + it.w * z < 0 || t + it.h * z < 0);
-      const bitmap = this.swap && it.hasBitmap && !(onScreen && z >= LIVE_Z);
+      const bitmap = this.swap && it.hasBitmap && !(onScreen && z >= LIVE_Z) && !this.keepLive?.(it); // a screen gone into stays live (app.js, §3.1)
       if (bitmap !== it.bitmap) { it.bitmap = bitmap; it.el.classList.toggle("bitmap", bitmap); }
       if (!bitmap) this.live++;
     }

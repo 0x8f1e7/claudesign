@@ -39,6 +39,10 @@ import { ruleLayer } from "./layers.js";
 export const INSTANCE = "data-bk-instance";
 export const OF = "data-bk-of";
 export const OVERRIDES = "data-bk-overrides";
+// The variant an instance shows of a component made in the file (canvas-free-variants-spec.md §4.5; owner, 2026-12-19, Q-A: the
+// file's own structure, in D3's list): its value's name; none is the default. Part of the tie, so every write-out keeps it, it is
+// never an override (data-bk-*), and Detach takes it away.
+export const VARIANT = "data-bk-variant";
 const LAYER = "data-layer";
 export const COMPONENT_NAME = /^[A-Z][A-Za-z0-9]{0,39}$/;
 
@@ -155,7 +159,7 @@ export function formOf(el, body = null) {
 /** The tie an instance carries (its id in the screen, its component, its overrides, and its key when it has one) moved to the
  *  element that replaces it. */
 const carry = (from, to, key) => {
-  for (const name of [LAYER, INSTANCE, OVERRIDES]) if (from.hasAttribute(name)) to.setAttribute(name, from.getAttribute(name)); else to.removeAttribute(name);
+  for (const name of [LAYER, INSTANCE, VARIANT, OVERRIDES]) if (from.hasAttribute(name)) to.setAttribute(name, from.getAttribute(name)); else to.removeAttribute(name);
   if (key == null) to.removeAttribute(OF); else to.setAttribute(OF, key);
 };
 
@@ -257,6 +261,10 @@ export function fillInstance(wrap, body, overrides = {}, { form = null } = {}) {
     } else { el = top; carry(wrap, el, own); wrap.replaceWith(el); }
     parts.set(key, el);
   }
+  // The overrides' attribute keeps its place right after the tie, ahead of a style the overrides write below, whether or not the
+  // instance had it yet: so a fill of what is already filled writes the same bytes (C8), and a re-read finds nothing to follow
+  // (a first write-out put it after the style and the next fill moved it, so a re-read dropped the screen's undo steps: C7).
+  if (!el.hasAttribute(OVERRIDES)) el.setAttribute(OVERRIDES, "");
   const seen = new Set();
   for (const [id, part] of parts) {
     seen.add(id);
@@ -286,15 +294,40 @@ export function keyedMarkup(body) {
 
 /** An instance as plain markup: what it holds stays, its tie to the component goes. In the layer form nothing is left over: the
  *  element is the component's own. An instance inside it keeps its tie, and a layer-form one takes its own key again (its
- *  component's body from bodyOf(name)), so it still reads as that form. */
+ *  component's body from bodyOf(name, el)), so it still reads as that form. */
 export function detach(wrap, bodyOf = () => null) {
   const inner = [...wrap.querySelectorAll(`[${INSTANCE}]`)].filter((el) => ownerOf(el) === wrap).map((el) => {
-    const body = bodyOf(el.getAttribute(INSTANCE));
+    const body = bodyOf(el.getAttribute(INSTANCE), el); // given the instance too: what it shows (its variant's frame, §4.5)
     return { el, key: body && formOf(el, body) === "layer" ? rootKeyOf(body) : null };
   });
   for (const el of [wrap, ...wrap.querySelectorAll(`[${OF}]`)]) if (el === wrap || ownerOf(el) === wrap) { el.removeAttribute(OF); }
   for (const { el, key } of inner) if (key != null) el.setAttribute(OF, key);
-  wrap.removeAttribute(INSTANCE); wrap.removeAttribute(OVERRIDES);
+  wrap.removeAttribute(INSTANCE); wrap.removeAttribute(VARIANT); wrap.removeAttribute(OVERRIDES);
+}
+
+/** Figma's keep rule for a variant made in the file, chosen over an instance's own changes (canvas-free-variants-spec.md §3.4,
+ *  §4.5): of the overrides (keyed as from keys its parts), each is kept where that part started equal in the two variants (from,
+ *  the one it shows; to, the one chosen), property by property: a declaration, a class, an attribute, its words. A part the other
+ *  variant hasn't got, or has as another element, keeps nothing. The two are matched by their keys (a variant frame is a copy of
+ *  its main, its layer ids kept), never by a class or a name (D1). Returns the overrides kept; nothing given is written (C8). */
+export function keptAcross(overrides, from, to) {
+  const named = rekey(from), a = keyed(from), b = keyed(to), out = {};
+  for (const [k, o] of Object.entries(overrides || {})) {
+    const id = named(k), x = a.get(id), y = b.get(id);
+    if (!x || !y || x.localName !== y.localName || !o || typeof o !== "object") continue;
+    const keep = {};
+    if ((o.text != null || o.lines) && onlyText(x) && onlyText(y) && linesOf(x).join("\n") === linesOf(y).join("\n")) { if (o.lines) keep.lines = o.lines; else keep.text = o.text; }
+    const sx = declarationsOf(x.getAttribute("style") || ""), sy = declarationsOf(y.getAttribute("style") || "");
+    const style = Object.fromEntries(Object.entries(o.style || {}).filter(([p]) => sx.get(String(p).toLowerCase()) === sy.get(String(p).toLowerCase())));
+    if (Object.keys(style).length) keep.style = style;
+    const has = (el, n) => (el.getAttribute("class") || "").split(/\s+/).includes(n), alike = (n) => has(x, n) === has(y, n);
+    const add = (o.classes?.add || []).filter(alike), remove = (o.classes?.remove || []).filter(alike);
+    if (add.length || remove.length) keep.classes = { ...(add.length ? { add } : {}), ...(remove.length ? { remove } : {}) };
+    const attrs = Object.fromEntries(Object.entries(o.attrs || {}).filter(([n]) => x.getAttribute(n) === y.getAttribute(n)));
+    if (Object.keys(attrs).length) keep.attrs = attrs;
+    if (Object.keys(keep).length) out[k] = keep;
+  }
+  return out;
 }
 
 /** The instances in a document, of one component or of any, outermost first; none inside the component itself. */

@@ -136,7 +136,7 @@ function documentFor(screen) {
   const css = (data.fonts + data.css).replace(/<\/style/gi, "<\\/style"), js = data.js.replace(/<\/script/gi, "<\\/script");
   const style = Object.entries(data.device.rootStyle || {}).map(([k, v]) => `${k}:${v}`).join(";");
   return `<!doctype html><html${theme ? ` ${data.themes.attr}="${attr(theme)}"` : ""}${style ? ` style="${attr(style)}"` : ""}><head><meta charset="utf-8">`
-    + `<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>${css}</style></head><body>${screen.body}`
+    + `<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>${css}</style></head><body${screen.bodyAttrs || ""}>${screen.body}`
     + `<script>${NAV}<\/script><script>${SHOT}<\/script><script>${js}<\/script></body></html>`;
 }
 

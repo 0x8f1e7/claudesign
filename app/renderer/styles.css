@@ -12,7 +12,9 @@
   :root {
     --canvas: #1e1e1e; --panel: #2c2c2c; --line: #444444; --field: #383838; --hover: #383838;
     --text: #ffffff; --text-2: #ffffffb3; --text-3: #ffffff80; --accent: #0d99ff; --accent-bg: #0d99ff40; --component: #9747ff; --placeholder: #2c2c2c; --proto: #ffb44d;
-    --danger-text: #ff8a85; --danger-text-hover: #ffa8a4; --danger-text-pressed: #ffb3b0; --accent-text: #0d99ff;
+    --danger-text: #ff8a85; --danger-text-hover: #ffa8a4; --danger-text-pressed: #ffb3b0; --accent-text: #51b6ff;
+    /* Dark blue text is #0d99ff's hue made lighter, the least that reaches 4.5:1 on the blue tint over the prompt's field (4.53)
+       and over the panel (5.19): the scope chips and the token chip (owner, 2026-12-19, "ok"). */
   }
 }
 * { box-sizing: border-box; }
@@ -191,9 +193,9 @@ body[data-view="editor"] #dashboard { display: none; }
    CSS px (both share --ui). It gives way down to 240 px, its line on up to three lines. Cards keep their grid. Below a 1040 px
    dashboard the panel lies over the block's right edge, a named limit: New file stays in the header and in the panel. Its
    change of place is a move (checklist.js, slideEmpty: FLIP, 180 ms, --ease-in-out), at once under reduced motion. */
-body[data-view="dashboard"]:has(> #checklist[data-open]) .dash-empty-room { margin-right: 464px; }
-body[data-view="dashboard"]:has(> #checklist[data-open]) .dash-empty { min-width: 240px; }
-body[data-view="dashboard"]:has(> #checklist[data-open]) .dash-empty .line { -webkit-line-clamp: 3; }
+body[data-view="dashboard"]:has(> #checklist[data-open][data-form="float"]) .dash-empty-room { margin-right: 464px; }
+body[data-view="dashboard"]:has(> #checklist[data-open][data-form="float"]) .dash-empty { min-width: 240px; }
+body[data-view="dashboard"]:has(> #checklist[data-open][data-form="float"]) .dash-empty .line { -webkit-line-clamp: 3; }
 .dash-empty.sliding { transition: transform 180ms var(--ease-in-out); }
 .file-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 24px; }
 .file-card { all: unset; display: flex; flex-direction: column; min-height: 68px; padding: 14px 14px 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; cursor: default; overflow: hidden; }
@@ -536,7 +538,7 @@ body[data-view="dashboard"] #mode, body[data-view="system"] #mode, body[data-vie
 #prompt .chip { display: flex; align-items: center; gap: 2px; align-self: flex-start; max-width: 100%; }
 #prompt .chip:has(#prompt-scope:empty) { display: none; }
 #prompt-unscope { all: unset; flex: none; width: 16px; height: 16px; border-radius: 4px; color: var(--accent-text); font-size: 13px; line-height: 16px; text-align: center; cursor: default; }
-#prompt-unscope:hover { background: var(--accent-bg); } #prompt-unscope:focus-visible { outline: 2px solid var(--accent); }
+#prompt-unscope:focus-visible { outline: 2px solid var(--accent); }
 #prompt .under { display: flex; align-items: center; gap: 8px; min-width: 0; }
 #prompt .under .spacer { flex: 1; }
 #prompt #review { margin-top: 0; white-space: nowrap; }
@@ -711,7 +713,7 @@ body[data-ui="comments"] #side #edit-pane, body[data-ui="comments"] #side #right
    action that sends; selection stays blue so it shows on any screen. Geometry is unchanged: only surface, edge and motion. */
 :root {
   --canvas: #f4f4f2; --panel: #ffffff; --line: #0000001a; --field: #f1f1ef; --hover: #ecece9;
-  --text: #171717; --text-2: #000000a6; --text-3: #0000008c;
+  --text: #171717; --text-2: #000000a6; --text-3: #0000008e;
   --brand: #0c8389; --brand-2: #0f9ba0; --dot: #0000001f; --glass: #ffffffd9; --lift: 0 1px 2px #0000000a, 0 8px 28px #00000014;
 }
 @media (prefers-color-scheme: dark) {
@@ -1124,9 +1126,9 @@ body[data-view="dashboard"] #zoom, body[data-view="system"] #zoom { display: non
 /* A dialog's dangerous button, wherever it is asked (the delete dialog, Empty Trash, Delete forever): one rule (S4a P6). A quiet
    one (Don’t save) keeps its own look. */
 dialog .buttons button.danger:not(.quiet) { background: var(--danger); color: #ffffff; font-weight: 500; } dialog .buttons button.danger:not(.quiet):disabled:not([aria-busy="true"]) { background: var(--field); color: var(--text-3); }
-/* The foot: the one slot, then Cancel and Delete (the New dialog's pattern). */
-#delete-system .foot { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; min-height: 36px; align-items: center; } #delete-system .foot .buttons { margin: 0; }
-#delete-system .foot .error { margin: 0; font-size: 12px; line-height: 18px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+/* The foot: the one slot, then Cancel and Delete (the New dialog's pattern); the one-field dialog's too (shell-followups-spec.md §1.2). */
+#delete-system .foot, dialog form.ask .foot { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; min-height: 36px; align-items: center; } #delete-system .foot .buttons, dialog form.ask .foot .buttons { margin: 0; }
+#delete-system .foot .error, dialog form.ask .foot .error { margin: 0; font-size: 12px; line-height: 18px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 #delete-system .field span { text-align: left; }
 #delete-system .note.warn .files .place { color: var(--text-3); } /* S4a §2.6: "{title}" in text-2, " · {place}" in text-3 */
 
@@ -2264,6 +2266,15 @@ dialog .share-foot button[aria-disabled="true"], dialog .share-foot button[aria-
   padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--lift); color: var(--text); user-select: none; -webkit-user-select: none;
   transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out); }
 #checklist[hidden], body:not([data-view="dashboard"]) #checklist { display: none; }
+/* Folded (shell-checklist-overlap-ruling.md §2, owner, 2026-12-20, "ok"): wherever the panel would cover something (a view with
+   content, the new-file page, a dashboard under 1040), it isn't drawn; its row in the sidebar's foot opens it as a popover beside
+   the sidebar (240 + the 8 px gap, L4), with the same rise. checklist.js sets data-form from the view and the width. */
+#checklist[data-form="fold"]:not([data-pop]) { display: none; }
+#checklist[data-form="fold"] { left: 248px; right: auto; bottom: 24px; }
+/* The row: Baker's .nav, the count at the right in text-3, its digits even (V7); while its popover is open, the selected look. */
+.dash-side .dash-foot #checklist-row .cl-row-name { flex: 1; color: var(--text); }
+.dash-side .dash-foot #checklist-row .cl-row-count { flex: none; overflow: visible; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.dash-side #checklist-row[aria-expanded="true"] { background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); }
 #checklist.out { opacity: 0; transform: translateY(8px); } /* rises in 180 ms; leaves in 140 ms (F8) */
 #checklist.leaving { transition-duration: 140ms; }
 #checklist .cl-head { flex: none; display: flex; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
@@ -2299,14 +2310,12 @@ dialog .share-foot button[aria-disabled="true"], dialog .share-foot button[aria-
 #checklist .cl-act:active:not(:disabled, [aria-busy="true"]) { background: var(--field-pressed); transform: scale(0.97); }
 #checklist .cl-act:disabled:not([aria-busy="true"]) { color: var(--text-3); }
 #checklist .cl-card { margin: 0 0 12px; } /* the connect card under its row, the panel's full inner width (§4.4) */
-/* While the checklist is open on the dashboard, the toast and the pick bar step left to the centre of the room between the
-   sidebar (240) and the panel's left edge (504 from the right): (504 − 240) / 2 = 132, on top of their own centring, so
-   neither sits under it nor over the sidebar's foot (§2.1 as corrected 2026-12-19, L1). The offset changes only as it opens or
-   closes; it moves (180 ms, --ease-in-out), and not under reduced motion. */
-#dashboard .pick-bar { transition: translate 180ms var(--ease-in-out); }
-body[data-view="dashboard"]:has(> #checklist[data-open]) > #toast { translate: -132px 0; }
-body[data-view="dashboard"]:has(> #checklist[data-open]):has(#dashboard .pick-bar) > #toast { translate: -132px -46px; }
-body[data-view="dashboard"]:has(> #checklist[data-open]) #dashboard .pick-bar { translate: -132px 0; }
+/* While the checklist floats on the dashboard, the toast steps left to the centre of the room between the sidebar (240) and the
+   panel's left edge (504 from the right): (504 − 240) / 2 = 132, on top of its own centring, so it sits neither under the panel
+   nor over the sidebar's foot (§2.1 as corrected 2026-12-19, L1); it moves (180 ms, --ease-in-out), not under reduced motion.
+   Folded, or opened from its row, the toast stays centred, above it. The pick bar's own step went (shell-checklist-overlap-
+   ruling.md §3, owner, 2026-12-20): a pick bar means cards, where the panel folds. */
+body[data-view="dashboard"]:has(> #checklist[data-open][data-form="float"]) > #toast { translate: -132px 0; }
 
 /* The progress block, settled (canvas-progress-block-ux.md §2.1, §2.3, §4; step 3): a header (its kinds, its words, a chevron)
    that folds the rows on a rail, above the answer. The rail is .run-steps without its box: its marks are .run-steps' until the
@@ -2413,3 +2422,16 @@ div.run-head { cursor: default; }
 /* The stage never scrolls (canvas.js #bind, unscroll): the browser can scroll an overflow: hidden box into view, which moved every
    press off its layer (C1, L1; suite44). clip makes it no scroll box where the engine has it; canvas.js puts it back in every engine. */
 #stage { overflow: clip; }
+
+/* Properties and Text rows as Design fields (ux, 2026-12-20, spec §3 ruling 5). A text value cut at rest ends in "…", its title the
+   whole value (V2); focused, the whole value scrolls as typed. The space before a boolean row is 10 px, as between two field rows
+   and as Clip content, not 8 + 10; first after the header, 2 px, as a first label (L4). */
+#right .fig.props .fld input[type="text"]:not(:focus) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#right .fig.props .g.full.checkrow { margin-top: 10px; }
+#right .fig.props .g.full.checkrow > .check { margin-top: 0; }
+#right .fig.props > header + .g.full.checkrow { margin-top: 2px; }
+
+/* The catch field (ime-catch.js; ux ruling (a), 2026-12-20, canvas-ime-window-ruling.md): an input method composes in it while a
+   text's editing waits for its frame. Nothing is drawn (L3, F2): 1 × 1 px, transparent, no ring, no caret, no pointer. */
+#ime-catch { position: fixed; left: 0; top: 0; width: 1px; height: 1px; margin: 0; padding: 0; opacity: 0; border: 0; outline: none; background: transparent; color: transparent; caret-color: transparent; pointer-events: none; resize: none; overflow: hidden; z-index: -1; font-size: 1px; }
+#ime-catch:focus, #ime-catch:focus-visible { outline: none; box-shadow: none; }

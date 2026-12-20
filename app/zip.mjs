@@ -33,14 +33,16 @@ export function zipStore(entries) {
  *  zip should be, for the sentence when it is too large (default: a design system). The names of the files left out for
  *  being larger than limits.file are on the result, as tooLarge. */
 export function unzip(buf, limits) {
-  const fail = (why) => { throw new Error(why); };
+  // e.code tells the two limits apart for a caller that says them: "too-many-files" (limits.files) or "too-large" (limits.total).
+  const fail = (why, code) => { throw Object.assign(new Error(why), code ? { code } : {}); };
   // The directory at the end says what is inside; it is found from the back.
   let end = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65535); i--) if (buf.readUInt32LE(i) === 0x06054b50) { end = i; break; }
   if (end < 0) fail("it is not a zip file");
   const count = buf.readUInt16LE(end + 10), dirSize = buf.readUInt32LE(end + 12), dirAt = buf.readUInt32LE(end + 16);
   if (count === 0xffff || dirAt === 0xffffffff) fail("it is packed in a way Claudesign does not read");
-  if (count > limits.files * 2 || dirAt + dirSize > buf.length) fail("it holds too many files, or is damaged");
+  if (dirAt + dirSize > buf.length) fail("it holds too many files, or is damaged");
+  if (count > limits.files * 2) fail("it holds too many files, or is damaged", "too-many-files"); // folders are entries too, so twice the files
   const out = [], tooLarge = [];
   let at = dirAt, total = 0;
   for (let n = 0; n < count; n++) {
@@ -56,7 +58,7 @@ export function unzip(buf, limits) {
     // The sizes the zip states are checked before anything is unpacked, and the unpacking is held to them.
     if (size > limits.file) { tooLarge.push(name); continue; } // one file too large: left out, like a large file in a folder
     total += size;
-    if (out.length >= limits.files || total > limits.total) fail(`it is too large to be ${limits.what || "a design system"}`);
+    if (out.length >= limits.files || total > limits.total) fail(`it is too large to be ${limits.what || "a design system"}`, out.length >= limits.files ? "too-many-files" : "too-large");
     if (localAt + 30 > buf.length || buf.readUInt32LE(localAt) !== 0x04034b50) fail("it is damaged");
     const start = localAt + 30 + buf.readUInt16LE(localAt + 26) + buf.readUInt16LE(localAt + 28);
     if (start + packed > buf.length) fail("it is damaged");

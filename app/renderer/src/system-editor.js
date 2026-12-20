@@ -136,7 +136,7 @@ export function initSystemEditor(deps) {
   /** Delete it from Baker: asked twice, since a click is easy. Its files are set aside in the design systems folder, not destroyed. */
   async function remove() {
     // Asked in a dialog that says what follows; one that files use needs its name typed (delete-system.js).
-    const out = await askDeleteSystem({ h, post, refusal, notify, system: { id: s.id, name: s.data.name, usedBy: s.data.usedBy, usedIn: s.data.usedIn } });
+    const out = await askDeleteSystem({ h, post, refusal, withReason: deps.withReason, notify, system: { id: s.id, name: s.data.name, usedBy: s.data.usedBy, usedIn: s.data.usedIn } });
     if (!out) return;
     const name = s.data.name, id = s.id;
     await deps.changed();

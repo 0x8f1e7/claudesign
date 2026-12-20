@@ -2,7 +2,7 @@
 // label, its look as a field), but pressing it opens Baker's menu, the same one a right click opens, and not the list the
 // system draws, which looks like another application. Screens on the canvas are separate documents: they are not touched.
 //
-// Keys: on the field, Enter, Space, the arrows and F4 open the list; a letter does nothing. In the list, arrows, Home and End move, a letter jumps
+// Keys: on the field, Enter, Space, the arrows, ⌥↓ ⌥↑ and F4 open the list; a letter does nothing. In the list, arrows, Home and End move, a letter jumps
 // to the next option that starts with it, Enter or Space chooses, Esc or Tab closes and leaves the focus on the field.
 // In the side panel a second Esc leaves the field, so the canvas has the keys again (ux spec, 2026-12-05).
 //
@@ -110,7 +110,9 @@ export function initSelects({ h, icon }) {
   document.addEventListener("click", (e) => { if (e.button === 0 && !own(e.target) && fieldOf(e.target)) e.preventDefault(); }, true);
   document.addEventListener("keydown", (e) => {
     const select = own(e.target);
-    if (!select || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!select || e.metaKey || e.ctrlKey) return;
+    // ⌥↓ and ⌥↑ open the system's list in Chrome and WebKit: Baker's instead (F4). Any other ⌥ key is left to the page.
+    if (e.altKey) { if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); open(select); } return; }
     if (["Enter", " ", "ArrowDown", "ArrowUp", "F4"].includes(e.key)) { e.preventDefault(); open(select); }
     else if (e.key === "Escape" && !menu && select.closest("#right")) { e.preventDefault(); select.blur(); }
     // A letter on the closed field changes nothing (F3, F4): the browser's own type-ahead would choose an option and write it

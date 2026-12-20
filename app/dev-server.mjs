@@ -81,6 +81,7 @@ import { tokensFromCss, readTokens } from "./profiles/tokens.mjs";
 import { plainProfile } from "./profiles/plain.mjs";
 import { DESIGN_TYPE, toCanvas, namespaceOf, bodyHash, textHash, fromArtboard, artboardTitle, fileOf, layerAtPath } from "./design-canvas.mjs";
 import { screenNames, readable, titleIn } from "./renderer/src/names.mjs"; // one rule, the page's own file
+import { drawInstances } from "./instance-fill.mjs"; // what Baker draws for instances, for the HTML export (the page's own rule)
 import { neutralRoles } from "./profiles/neutral.mjs";
 import { loadProviders, describe, canAddKey, needsKey, forgetKey, keyScript, runModel, PRESETS, allowedHosts, locked, hasFile, addProvider, removeProvider, makeDefault, startSignIn, CLAUDE_MODELS, CLAUDE_EFFORTS, ANTHROPIC_MODELS, CLAUDE_SIGNED_OUT, CLAUDE_LIMIT, CLAUDE_OLD, CLAUDE_OFFLINE, CLAUDE_TLS, limitUntil,
   modelState, PROGRAM_IDS, checkNow, forceCheck, refreshIfStale, recheckProvider, forgetClaude, setBusy, refusalOf, offlineGate, claudeIdentity, programGate, failureReason, learnClaudeCode, claudeUpdated, watchClaudeCode,
@@ -969,21 +970,28 @@ async function exportFlow(flow) {
   const read = (p) => fs.readFile(p, "utf8").catch(() => null);
   const kit = await profile.kit();
   const uris = new Map(), missing = new Set();
-  const screens = [];
-  for (const file of await screenFiles(flow)) {
-    const html = await read(await screenPath(flow, file));
+  const screens = [], saved = new Map();
+  for (const file of await screenFiles(flow)) saved.set(file, await read(await screenPath(flow, file)));
+  // Its instances as Baker draws them (instance-fill.mjs: the page's own rule), in what leaves only: nothing is written (C8).
+  const rule = { layers: profile.client.layers, standIn: profile.client.standIn }, framesNow = [...frameSizes.values()];
+  for (const file of saved.keys()) {
+    let html = saved.get(file);
     if (html == null) continue; // planned but not built
+    html = drawInstances(html, { file, frames: framesNow, htmlOf: (f) => saved.get(f) ?? null, rule }).html;
     const open = html.search(/<body[^>]*>/i), close = html.toLowerCase().lastIndexOf("</body>");
     if (open < 0 || close < 0) continue;
-    // The screen is what sits in <body>, without the tag that loads the kit: the export supplies it.
-    let body = html.slice(open + html.slice(open).indexOf(">") + 1, close);
+    // The screen is what sits in <body>, without the tag that loads the kit: the export supplies it. The <body> tag's own
+    // attributes go with it (D2: its margin, height and a system's frame variables, as Baker draws the whole document); the
+    // text can hold no ">", so it stays inside the tag, and a screen with code in it never gets here (held, D11).
+    const tag = html.slice(open, open + html.slice(open).indexOf(">") + 1);
+    let body = html.slice(open + tag.length, close), bodyAttrs = /^<body\s/i.test(tag) ? tag.slice(5, -1).replace(/\/$/, "") : "";
     if (kit.strip) body = body.replace(kit.strip, "");
-    for (const url of new Set(profile.assetUrl ? body.match(profile.assetUrl) || [] : [])) {
+    for (const url of new Set(profile.assetUrl ? (body + bodyAttrs).match(profile.assetUrl) || [] : [])) {
       if (!uris.has(url)) uris.set(url, await profile.inlineAsset(url));
-      if (uris.get(url)) body = body.split(url).join(uris.get(url)); else missing.add(url);
+      if (uris.get(url)) { body = body.split(url).join(uris.get(url)); bodyAttrs = bodyAttrs.split(url).join(uris.get(url)); } else missing.add(url);
     }
     const own = frameSizes.get(file); // a page's frame keeps its own size (pages, 2026-12-02)
-    screens.push({ file, title: (html.match(/<title>([^<]*)<\/title>/i) || [])[1] || file, body, ...(own ? { width: own.width, height: own.height } : {}) });
+    screens.push({ file, title: (html.match(/<title>([^<]*)<\/title>/i) || [])[1] || file, body, ...(bodyAttrs.trim() ? { bodyAttrs } : {}), ...(own ? { width: own.width, height: own.height } : {}) });
   }
   const title = (await card(flow)).title; // the name the file has on the dashboard: a rename's, else its brief's heading
   // Each screen as the designer reads it ("Transfer details · Default"): from its <title>, by the rule the page uses (names.mjs).
@@ -993,7 +1001,8 @@ async function exportFlow(flow) {
   const data = {
     flow, name: title ? title.trim() : flow.split("/")[1], profile: profile.name, release: (await profile.info()).release, exportedAt: new Date().toISOString(),
     device, themes, missing: [...missing], screens, css: kit.css, fonts: await inlineFonts(fontCss), js: kit.js,
-    pages: exportPages(own ? await pagesOf(flow) : [], screens), // the file's pages, laid out as Baker's canvas lays them out
+    // the file's pages, laid out as Baker's canvas lays them out; each frame with its component and variant set, the file's own data (D6)
+    pages: exportPages(own ? await pagesOf(flow) : [], screens).map((p) => ({ ...p, sections: p.sections.map((x) => ({ ...x, frames: x.frames.map((f) => ({ ...f, ...(frameSizes.has(f.file) ? frameOwn(frameSizes.get(f.file)) : {}) })) })) })),
   };
   // Data inside a <script> element: "<" is written as an escape so no markup in a screen can end the element.
   const text = JSON.stringify(data).replace(/</g, "\\u003c").replace(new RegExp("[" + String.fromCharCode(0x2028, 0x2029) + "]", "g"), (c) => "\\u" + c.charCodeAt(0).toString(16));
@@ -1023,7 +1032,7 @@ async function canvasOfFlow(flow, { pulling = false } = {}) {
   const screens = [];
   for (const file of await screenFiles(flow)) { const html = await fs.readFile(await screenPath(flow, file), "utf8").catch(() => null); if (html != null) screens.push({ file, html: followShell(html, profile) }); }
   if (!screens.length) throw refusal("this file has no screens to publish yet");
-  const laid = exportPages(pages, screens).map((p) => ({ ...p, id: p.id || "p1", sections: p.sections.map((x, i) => ({ ...x, id: (pages.find((q) => q.id === p.id)?.sections[i]?.id) || `s${i + 1}`, frames: x.frames.map((f) => ({ ...f, ...(sizes.get(f.file) ? { width: sizes.get(f.file).width, height: sizes.get(f.file).height, ...(sizes.get(f.file).component ? { component: sizes.get(f.file).component } : {}) } : {}) })) })) }));
+  const laid = exportPages(pages, screens).map((p) => ({ ...p, id: p.id || "p1", sections: p.sections.map((x, i) => ({ ...x, id: (pages.find((q) => q.id === p.id)?.sections[i]?.id) || `s${i + 1}`, frames: x.frames.map((f) => ({ ...f, ...(sizes.get(f.file) ? { width: sizes.get(f.file).width, height: sizes.get(f.file).height, ...frameOwn(sizes.get(f.file)) } : {}) })) })) })); // frameOwn: its component and variant set (design-canvas.mjs imports a variant's board)
   const readme = await fs.readFile(path.join(project, "README.md"), "utf8").catch(() => "");
   // What the screens load from the system: its own files are copied from its artifact; one Baker makes (a tokens.css compiled from tokens.json) is sent.
   const copied = [], made = {};
@@ -3678,7 +3687,8 @@ async function deleteSection(req, res, origin) {
 }
 /** A frame: its own name and size, on a page's section, an empty one in the file's design system shell, to fill by prompt or by hand. */
 async function createFrame(req, res, origin) {
-  const body = await ownRequest(req, res, origin, ["flow,height,name,page,section,width", "flow,height,name,page,title,width"], 4096);
+  // after, optional: a frame's file in that section; the new one goes right after it (Add variant's copy, canvas-free-variants-spec.md §4.3).
+  const body = await ownRequest(req, res, origin, ["flow,height,name,page,section,width", "flow,height,name,page,title,width", "after,flow,height,name,page,section,width", "after,flow,height,name,page,title,width"], 4096);
   if (!body) return;
   const at = await pagesFor(body, req);
   if (at.refuse) return send(res, ...at.refuse);
@@ -3691,6 +3701,8 @@ async function createFrame(req, res, origin) {
       const section = "title" in body ? (typeof body.title === "string" ? sectionTitled(page, body.title) || page.sections.at(-1) : null) : page.sections.find((x) => x.id === body.section);
       const name = shownName(body.name);
       if (!section) throw pagesRefused(404, "No such section");
+      const afterAt = "after" in body ? section.frames.findIndex((f) => typeof body.after === "string" && f.file === body.after) : -1;
+      if ("after" in body && afterAt < 0) throw pagesRefused(404, "No such frame");
       if (!name || !FRAME_SIZE(body.width) || !FRAME_SIZE(body.height)) throw pagesRefused(400, "A frame needs a name, and a width and height from 40 to 4000");
       if (framesOf(pages).length + at.plan.length >= LIMITS.fileStates) throw pagesRefused(409, `A file can have up to ${LIMITS.fileStates} screens and frames`);
       // Its file's name, from its name: one hyphen at a time, as FRAME_FILE asks ("Home - Dark" is home-dark.html), and "frame"
@@ -3699,16 +3711,54 @@ async function createFrame(req, res, origin) {
       const taken = new Set([...at.plan.map((e) => e.file), ...framesOf(pages).map((x) => x.file)]), slug = slugify(name).replace(/-{2,}/g, "-").slice(0, 50).replace(/-+$/, ""), base = FRAME_FILE.test(`${slug}.html`) ? slug : "frame";
       let file = `${base}.html`;
       for (let n = 2; taken.has(file); n++) file = `${base}-${n}.html`;
-      section.frames.push({ file, kind: "frame", name, width: body.width, height: body.height });
-      return { file, name, section: section.id };
+      const index = afterAt < 0 ? section.frames.length : afterAt + 1;
+      section.frames.splice(index, 0, { file, kind: "frame", name, width: body.width, height: body.height });
+      return { file, name, section: section.id, index };
     });
   } catch (e) { return answerRefusal(res, e); }
   await writeScreen(at.flow, made.file, profile.client.shell.replace("<title></title>", () => `<title>${made.name.replace(/[<>&]/g, "")}</title>`));
   json(res, made);
 }
+/** A Baker-made component's variant set, kept on its frames in design.bake, never in a screen (owner, 2026-12-19, Q-V2 “ok”;
+ *  D6; canvas-free-variants-spec.md §4). The main: variants { property, value }; each variant frame: variant { of: the main's
+ *  file, value }, and no component. The values' order is the frames' order in their section, the main first (the page reads
+ *  it). A value: a string, trimmed, 1 to 40 characters, no control character. Unique within its set. */
+const variantText = (v) => (typeof v === "string" && !/[\u0000-\u001f\u007f]/.test(v) && v.trim().length >= 1 && [...v.trim()].length <= 40 ? v.trim() : null);
+const onlyKeys = (o, keys) => isObj(o) && Object.keys(o).length === keys.length && keys.every((k) => k in o);
+/** The frames that name `main` (a frame's file) as theirs. */
+const variantsOf = (pages, main) => framesOf(pages).filter((x) => isObj(x.variant) && x.variant.of === main);
+/** The value already used in `main`'s set by another frame than `self`, or null. */
+const variantTaken = (pages, main, value, self) => { const m = framesOf(pages).find((x) => x.file === main); return (m && m !== self && m.variants?.value === value) || variantsOf(pages, main).some((x) => x !== self && x.variant.value === value) ? value : null; };
+const VARIANT_WORDS = { taken: (v) => `Another variant is already called “${v}”.`, name: "A variant needs a name of up to 40 characters.", hasVariants: "Delete its variants first, or detach its instances.",
+  notComponent: "Only a component’s frame can have variants.", noSet: "That component has no variants to join.", isComponent: "A component’s own frame can’t be a variant of another." };
+/** A variant field from a request, checked: { value } or { why: [status, words] }. */
+function variantField(pages, frame, key, v) {
+  if (v === null) {
+    if (key === "variants" && variantsOf(pages, frame.file).length) return { why: [409, VARIANT_WORDS.hasVariants] };
+    return { value: null };
+  }
+  if (key === "variants") {
+    if (!onlyKeys(v, ["property", "value"])) return { why: [400, VARIANT_WORDS.name] };
+    const property = variantText(v.property), value = variantText(v.value);
+    if (!property || !value) return { why: [400, VARIANT_WORDS.name] };
+    if (!frame.component) return { why: [409, VARIANT_WORDS.notComponent] };
+    if (variantTaken(pages, frame.file, value, frame)) return { why: [409, VARIANT_WORDS.taken(value)] };
+    return { value: { property, value } };
+  }
+  if (!onlyKeys(v, ["of", "value"]) || typeof v.of !== "string") return { why: [400, VARIANT_WORDS.name] };
+  const value = variantText(v.value), main = framesOf(pages).find((x) => x.file === v.of);
+  if (!value) return { why: [400, VARIANT_WORDS.name] };
+  if (frame.component) return { why: [409, VARIANT_WORDS.isComponent] };
+  if (!main || main === frame || !main.component) return { why: [409, VARIANT_WORDS.notComponent] };
+  if (!isObj(main.variants)) return { why: [409, VARIANT_WORDS.noSet] };
+  if (variantTaken(pages, main.file, value, frame)) return { why: [409, VARIANT_WORDS.taken(value)] };
+  return { value: { of: main.file, value } };
+}
+/** What a frame keeps beside its name and size, for an answer or an export: its component and its variant set. */
+const frameOwn = (f) => ({ ...(f.component ? { component: f.component } : {}), ...(isObj(f.variants) ? { variants: { property: f.variants.property, value: f.variants.value } } : {}), ...(isObj(f.variant) ? { variant: { of: f.variant.of, value: f.variant.value } } : {}) });
 /** A frame's name or size changed. */
 async function updateFrame(req, res, origin) {
-  const body = await ownRequest(req, res, origin, ["file,flow,name", "file,flow,height,width", "file,flow,height,name,width", "component,file,flow"], 4096);
+  const body = await ownRequest(req, res, origin, ["file,flow,name", "file,flow,height,width", "file,flow,height,name,width", "component,file,flow", "file,flow,variants", "file,flow,variant"], 4096);
   if (!body) return;
   const at = await pagesFor(body, req);
   if (at.refuse) return send(res, ...at.refuse);
@@ -3719,12 +3769,18 @@ async function updateFrame(req, res, origin) {
       if ("name" in body) { const name = shownName(body.name); if (!name) throw pagesRefused(400, "A frame needs a name"); frame.name = name; }
       if ("width" in body) { if (!FRAME_SIZE(body.width) || !FRAME_SIZE(body.height)) throw pagesRefused(400, "A width and height from 40 to 4000"); frame.width = body.width; frame.height = body.height; }
       if ("component" in body) { // Pages, step 3: the frame is a component under this name, or ("") no longer one
-        if (body.component === "") delete frame.component;
+        if (body.component === "" && frame.component && variantsOf(pages, frame.file).length) throw pagesRefused(409, VARIANT_WORDS.hasVariants);
+        if (body.component === "") { delete frame.component; delete frame.variants; } // its set goes with it: no frame names it (above)
         else if (typeof body.component !== "string" || !FILE_COMPONENT.test(body.component)) throw pagesRefused(400, "A component's name starts with a capital letter, then letters and digits");
         else if (framesOf(pages).some((x) => x !== frame && x.component === body.component)) throw pagesRefused(409, `This file already has a component named ${body.component}`);
         else frame.component = body.component;
       }
-      return { file: frame.file, name: frame.name, width: frame.width, height: frame.height, ...(frame.component ? { component: frame.component } : {}) };
+      for (const key of ["variants", "variant"]) if (key in body) { // a variant set (D6): writes design.bake only
+        const got = variantField(pages, frame, key, body[key]);
+        if (got.why) throw pagesRefused(...got.why);
+        if (got.value === null) delete frame[key]; else frame[key] = got.value;
+      }
+      return { file: frame.file, name: frame.name, width: frame.width, height: frame.height, ...frameOwn(frame) };
     }));
   } catch (e) { answerRefusal(res, e); }
 }
@@ -3751,6 +3807,7 @@ async function deleteFrameNow(res, at, body) {
       const page = pages.find((p) => p.sections.some((x) => x.frames.some((f) => f.file === body.file && f.kind === "frame")));
       if (!page) throw pagesRefused(404, "No such frame");
       const section = page.sections.find((x) => x.frames.some((f) => f.file === body.file)), index = section.frames.findIndex((f) => f.file === body.file), frame = section.frames[index];
+      if (variantsOf(pages, frame.file).length) throw pagesRefused(409, VARIANT_WORDS.hasVariants); // a main with variants (F6; the page refuses first)
       // The page's start goes with its frame, in the same step, and comes back with it (C1 step 5, M).
       const wasStart = page.start === frame.file;
       section.frames.splice(index, 1);
@@ -3818,12 +3875,17 @@ async function restoreFrame(req, res, origin) {
     const page = pages.find((p) => p.id === was.id) || pages[0], section = page.sections.find((x) => x.id === m.section) || page.sections[0];
     // The frame as it was kept, with what Baker keeps on it that is not checked here (its theme, keys not known yet); the
     // fields checked here are put as checked.
-    const { component: _c, ...kept } = m.frame;
-    section.frames.splice(Math.min(Number.isInteger(m.index) ? m.index : section.frames.length, section.frames.length), 0, { ...kept, file: m.frame.file, kind: "frame", name: shownName(m.frame.name) || m.frame.file, width: FRAME_SIZE(m.frame.width) ? m.frame.width : 390, height: FRAME_SIZE(m.frame.height) ? m.frame.height : 844,
-      ...(typeof m.frame.component === "string" && FILE_COMPONENT.test(m.frame.component) && !framesOf(pages).some((x) => x.component === m.frame.component) ? { component: m.frame.component } : {}) });
+    const { component: _c, variants: _s, variant: _v, ...kept } = m.frame;
+    const back = { ...kept, file: m.frame.file, kind: "frame", name: shownName(m.frame.name) || m.frame.file, width: FRAME_SIZE(m.frame.width) ? m.frame.width : 390, height: FRAME_SIZE(m.frame.height) ? m.frame.height : 844,
+      ...(typeof m.frame.component === "string" && FILE_COMPONENT.test(m.frame.component) && !framesOf(pages).some((x) => x.component === m.frame.component) ? { component: m.frame.component } : {}) };
+    section.frames.splice(Math.min(Number.isInteger(m.index) ? m.index : section.frames.length, section.frames.length), 0, back);
+    // Its variant set, checked against the file as it is now, as the update route checks it; one that no longer fits (its
+    // main gone or no longer a component, its value taken meanwhile) is left off, and the answer says which (F6).
+    const dropped = [];
+    for (const key of ["variants", "variant"]) if (m.frame[key] != null) { const got = variantField(pages, back, key, m.frame[key]); if (got.why || got.value === null) dropped.push(key); else back[key] = got.value; }
     // It was the start, and is back on its page while that page has no start it can use: it is the start again.
     if (m.start === true && page.id === m.page && !filesOf(page).has(page.start)) page.start = m.frame.file;
-    return { file: m.frame.file, page: page.id, start: page.start ?? null };
+    return { file: m.frame.file, page: page.id, start: page.start ?? null, ...(dropped.length ? { dropped: dropped.join() } : {}) };
   })); } catch (e) { answerRefusal(res, e); }
 }
 
@@ -4081,8 +4143,21 @@ async function restoreToFiles(who, entry) {
 // never appears, and never replaces one that is there.
 const SYSTEM_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const SYSTEM_FILE = /^(?:baker\.json|[A-Za-z0-9_][A-Za-z0-9._-]{0,80}\.(?:md|txt)|project\/(?:[A-Za-z0-9_~][A-Za-z0-9._~ -]{0,120}\/){0,6}[A-Za-z0-9_~][A-Za-z0-9._~ -]{0,120})$/;
+// A system's props/ beside project/ (its component property schemas, folder.mjs, and whatever its authors keep with them):
+// taken in from a folder or a zip as project/ is, by the same names, depth (up to six folders) and kinds (SYSTEM_EXT), so a
+// copy and an import keep the same props/ (D4).
+const SYSTEM_PROPS = /^props\/(?:[A-Za-z0-9_~][A-Za-z0-9._~ -]{0,120}\/){0,6}[A-Za-z0-9_~][A-Za-z0-9._~ -]{0,120}$/;
 const SYSTEM_EXT = new Set([".md", ".txt", ".json", ".css", ".js", ".html", ".ts", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".woff2", ".woff", ".ttf", ".otf"]);
 const SYSTEM_LIMITS = { files: 4200, file: 6 * 1024 * 1024, body: 48 * 1024 * 1024, css: 2 * 1024 * 1024, unpacked: 60 * 1024 * 1024 };
+// An import that is over a limit is refused, never half taken in; each limit is said as it is (F6, shell-import-left-out-spec §7).
+// Sent with x-baker-reason (its key) too.
+const SYSTEM_TOO = { "too-many-files": "It has over 4,200 files, more than a design system can hold.", "too-large": "Its files come to over 60 MB, more than a design system can hold." };
+// Why an import left a file out, in the order the page words them when counts tie (spec §3.1).
+const LEFT_OUT = ["kind", "large", "deep", "name", "outside", "hidden", "unread"];
+// System clutter an import leaves out without a word, as exportSystem leaves it behind (spec §3.4): one list, in one place.
+// Excluded from the count by default (ux's recommendation); whether to count it waits on the owner (the spec's Conflict 1).
+const IMPORT_CLUTTER = { files: /^(?:\.DS_Store|\._.*|Thumbs\.db)$/, folders: ["__MACOSX", ".git", "node_modules"] };
+const isClutter = (p) => { const segs = String(p).split("/"); return IMPORT_CLUTTER.files.test(segs[segs.length - 1]) || segs.slice(0, -1).some((seg) => IMPORT_CLUTTER.folders.includes(seg)); };
 
 /** The design systems, each with what it holds, where it came from and which files use it. `who`: the person asking, whose
  *  usedIn holds only the files they may open (null: every file, as for the server's own use); `files: false` leaves the
@@ -4151,7 +4226,7 @@ const systemWriteWhy = (e) => (e?.code === "ENOSPC" ? WHY.full : ["EACCES", "EPE
 
 /** Take a folder that was written under a dot-name: check it, give it its name, read the systems again. Sends the answer.
  *  `origin`: { way, from? }, written into its baker.json (Baker's own file beside the system's, never under project/; D3, D6). */
-async function takeIn(res, incoming, name, origin) {
+async function takeIn(res, incoming, name, origin, answer = {}) {
   const fail = async (code, why) => { await fs.rm(incoming, { recursive: true, force: true }); send(res, code, why); };
   const taken = await systemNameRefusal(name);
   if (taken) return fail(...taken);
@@ -4168,7 +4243,7 @@ async function takeIn(res, incoming, name, origin) {
   try { ({ notes } = await readSystem(incoming, id, { types: TYPES, under })); } catch (e) { console.warn(`[baker] a design system was not added: ${e.message}`); return fail(400, "Claudesign can’t read it as a design system."); }
   try { await fs.rename(incoming, path.join(PROFILE_DIR, id)); } catch (e) { return fail(e?.code === "ENOTEMPTY" || e?.code === "EEXIST" ? 409 : 500, e?.code === "ENOTEMPTY" || e?.code === "EEXIST" ? SYSTEM_TAKEN : systemWriteWhy(e)); }
   await reloadSystems();
-  json(res, { created: id, name: PROFILES[id]?.name || name, notes });
+  json(res, { created: id, name: PROFILES[id]?.name || name, notes, ...answer }); // answer: what the way adds, such as an import's leftOut
 }
 const incomingDir = async () => { const dir = path.join(PROFILE_DIR, `.incoming-${crypto.randomBytes(6).toString("hex")}`); await fs.mkdir(path.join(dir, "project"), { recursive: true }); return dir; };
 const newIndex = (title, note) => ({ v: 3, layout: "files", createdOnFiles: { v: 1, at: new Date().toISOString() }, title, namespace: title.replace(/[^A-Za-z0-9]/g, "") || "System", libraries: [], sections: {}, groups: [], assetGroups: {}, blobs: {}, docs: { sections: [] },
@@ -4239,10 +4314,14 @@ async function importZip(req, res, origin) {
   if (typeof body.zip !== "string" || !body.zip || !/^[A-Za-z0-9+/]*={0,2}$/.test(body.zip)) return send(res, 400, "Bad request");
   let entries;
   try { entries = unzip(Buffer.from(body.zip, "base64"), { files: SYSTEM_LIMITS.files, file: SYSTEM_LIMITS.file, total: SYSTEM_LIMITS.unpacked }); }
-  catch (e) { console.warn(`[baker] a design system's zip was not opened: ${e.message}`); return send(res, 400, "The zip can’t be opened."); }
-  // What a Mac adds to a zip, and anything hidden, is not part of a design system.
-  const files = entries.filter((e) => !e.name.split("/").some((seg) => seg.startsWith(".") || seg === "__MACOSX" || seg === "..") && !e.name.startsWith("/")).map((e) => ({ path: e.name, base64: e.data.toString("base64") }));
-  return importFiles(res, files.length ? files : null, "zip");
+  catch (e) { // too many files, or too large unpacked, each said as it is (F6); anything else stays “can’t be opened”, its detail in the log
+    console.warn(`[baker] a design system's zip was not opened: ${e.message}`);
+    return SYSTEM_TOO[e?.code] ? send(res, 400, SYSTEM_TOO[e.code], undefined, { "x-baker-reason": e.code }) : send(res, 400, "The zip can’t be opened.");
+  }
+  // Every entry goes to importFiles, which leaves out what a Mac adds and anything hidden, or that would leave the folder, and
+  // says what it left out (F6).
+  const files = entries.map((e) => ({ path: e.name, base64: e.data.toString("base64") }));
+  return importFiles(res, files.length ? files : null, "zip", entries.tooLarge || []); // tooLarge: what unzip left out for its size
 }
 /** A design system as one zip, in the layout it is kept in: to hand to someone, or to add to another Baker. */
 async function exportSystem(res, id) {
@@ -4269,29 +4348,62 @@ async function exportSystem(res, id) {
   res.writeHead(200, { "content-type": "application/zip", "cache-control": "no-store", "x-content-type-options": "nosniff", "content-disposition": `attachment; filename="${id}.zip"` });
   res.end(zipStore(entries));
 }
-async function importFiles(res, files, way) {
-  if (!files || !files.length || files.length > SYSTEM_LIMITS.files || !files.every((x) => x && typeof x === "object" && typeof x.path === "string" && (typeof x.text === "string") !== (typeof x.base64 === "string"))) return send(res, 400, "Bad request");
-  // Where the system starts in what was sent: the folder holding project/, or project/ itself.
-  const index = files.map((x) => x.path).filter((p) => /(^|\/)design-system\.json$/.test(p)).sort((a, b) => a.length - b.length)[0];
+async function importFiles(res, files, way, tooLarge = []) {
+  if (Array.isArray(files) && files.length > SYSTEM_LIMITS.files) return send(res, 400, SYSTEM_TOO["too-many-files"], undefined, { "x-baker-reason": "too-many-files" }); // a refusal, never half an import
+  if (!files || !files.length || !files.every((x) => x && typeof x === "object" && typeof x.path === "string" && (typeof x.text === "string") !== (typeof x.base64 === "string"))) return send(res, 400, "Bad request");
+  // Where the system starts in what was sent: the folder holding project/, or project/ itself. Never inside what is left out.
+  const escapes = (p) => p.startsWith("/") || p.split("/").includes("..");
+  const index = files.map((x) => x.path).filter((p) => /(^|\/)design-system\.json$/.test(p) && !escapes(p) && !isClutter(p) && !p.split("/").some((seg) => seg.startsWith("."))).sort((a, b) => a.length - b.length)[0];
   if (index == null) return send(res, 400, "No design system was found in it.");
   const prefix = index.slice(0, -"design-system.json".length), inProject = prefix.endsWith("project/");
   const root = inProject ? prefix.slice(0, -"project/".length) : prefix;
-  let dir = null, title = "", skipped = 0;
+  // What is left out, and why, is answered for the page to say (F6), not only logged: leftOut { count, reasons, names }, names
+  // being up to three file names, one per reason first (the largest reason first, ties in LEFT_OUT order), then as received.
+  // Not counted: system clutter (isClutter), and Baker's own records at a system's top (its artifact link and picture ids,
+  // which a zip from Baker carries), since a system taken in follows no artifact.
+  const reasons = {}, firsts = {}, early = [];
+  let count = 0;
+  const leave = (p, why) => { const name = path.posix.basename(p).slice(0, 255) || p.slice(0, 255), item = { name, why, n: count }; count++; reasons[why] = (reasons[why] || 0) + 1; firsts[why] ||= item; if (early.length < 10) early.push(item); };
+  const whyLeft = (rel) => { // a path inside the system's folder: the reason it is left out, or null
+    const segs = rel.split("/");
+    if (segs.some((seg) => seg.startsWith("."))) return "hidden";
+    if (segs.includes("node_modules")) return "name"; // only reached if clutter is counted
+    if (!SYSTEM_EXT.has(path.extname(rel).toLowerCase())) return "kind";
+    if (/^(?:project|props)\//.test(rel) && segs.length - 2 > 6) return "deep";
+    if (!SYSTEM_FILE.test(rel) && !SYSTEM_PROPS.test(rel)) return "name"; // a name it doesn't take, or a top-level file other than baker.json, .md, .txt
+    return null;
+  };
+  const relOf = (p) => (escapes(p) || !p.startsWith(root) ? null : (inProject ? "" : "project/") + p.slice(root.length));
+  const BAKER_RECORDS = ["source.json", "asset-ids.json"];
+  for (const p of tooLarge) { // what unzip left out for its size
+    if (typeof p !== "string" || isClutter(p)) continue;
+    const rel = relOf(p);
+    if (rel == null) leave(p, "outside"); else if (!BAKER_RECORDS.includes(rel)) leave(rel, whyLeft(rel) || "large");
+  }
+  let dir = null, title = "";
   try {
     dir = await incomingDir();
     for (const x of files) {
-      if (!x.path.startsWith(root)) { skipped++; continue; }
-      const rel = (inProject ? "" : "project/") + x.path.slice(root.length), target = SYSTEM_FILE.test(rel) && !rel.split("/").some((seg) => seg.startsWith(".") || seg === "node_modules") && SYSTEM_EXT.has(path.extname(rel).toLowerCase()) ? under(dir, rel) : null;
+      if (isClutter(x.path)) continue;
+      const rel = relOf(x.path);
+      if (rel == null) { leave(x.path, "outside"); continue; }
+      if (BAKER_RECORDS.includes(rel)) continue;
+      const why = whyLeft(rel), target = why ? null : under(dir, rel);
+      if (!target) { leave(rel, why || "outside"); continue; }
       const data = typeof x.text === "string" ? Buffer.from(x.text, "utf8") : /^[A-Za-z0-9+/=]*$/.test(x.base64) ? Buffer.from(x.base64, "base64") : null;
-      if (!target || !data || data.length > SYSTEM_LIMITS.file) { skipped++; continue; } // not a file of the layout, or too large: left out
+      if (!data) { leave(rel, "unread"); continue; }
+      if (data.length > SYSTEM_LIMITS.file) { leave(rel, "large"); continue; }
       await fs.mkdir(path.dirname(target), { recursive: true });
       await fs.writeFile(target, data);
       if (rel === "project/design-system.json") { try { title = shownName(JSON.parse(data.toString("utf8")).title) || ""; } catch {} }
     }
   } catch (e) { if (dir) await fs.rm(dir, { recursive: true, force: true }); return send(res, 500, systemWriteWhy(e)); }
   if (!title) { await fs.rm(dir, { recursive: true, force: true }); return send(res, 400, "Its design system has no name."); }
-  if (skipped) console.warn(`[baker] importing "${title}": ${skipped} ${skipped === 1 ? "file was" : "files were"} left out (not part of the layout, or too large)`);
-  await takeIn(res, dir, title, { way });
+  if (!count) return takeIn(res, dir, title, { way });
+  const picked = Object.keys(reasons).sort((a, b) => reasons[b] - reasons[a] || LEFT_OUT.indexOf(a) - LEFT_OUT.indexOf(b)).slice(0, 3).map((why) => firsts[why]);
+  for (const item of early) if (picked.length < 3 && !picked.includes(item)) picked.push(item);
+  console.warn(`[baker] importing "${title}": ${count} ${count === 1 ? "file was" : "files were"} left out (${Object.entries(reasons).map(([k, n]) => `${k} ${n}`).join(", ")})`);
+  await takeIn(res, dir, title, { way }, { leftOut: { count, reasons, names: picked.map((x) => x.name) } });
 }
 
 /** A copy of a design system, to change in Baker: its files as they are, under a new name, tied to no artifact and to no code. */
@@ -4318,18 +4430,38 @@ async function copySystem(req, res, origin) {
       docs.push(rel);
     }
   }
-  let dir = null;
+  // Its component properties (props/ beside project/: the states and variants the inspector offers, folder.mjs) go with it,
+  // as a folder of its own. One that is not a plain folder (a link to another system's, a file) is not copied as something
+  // it isn't: the copy is refused, said, before anything is written.
+  const NOT_COPIED = { settings: "Claudesign couldn’t copy its settings.", rules: "Claudesign couldn’t copy its rules.", props: "Claudesign couldn’t copy its component properties." };
+  let props = null;
+  if (from) {
+    try { props = await fs.lstat(path.join(from, "props")); } catch (e) { if (e?.code !== "ENOENT") return send(res, 500, NOT_COPIED.props); }
+    if (props && !props.isDirectory()) return send(res, 400, NOT_COPIED.props);
+  }
+  // The copy is made whole under a dot-name and only then given its name (takeIn): an entry that can't be copied refuses it,
+  // says which, and removes what was made, so no half copy is ever listed as if it were whole (V12, F6). The original is only read.
+  let dir = null, step = null;
   try {
     dir = await incomingDir();
     await fs.cp(project, path.join(dir, "project"), { recursive: true, filter: (src) => !path.basename(src).startsWith(".") });
-    if (!builtIn) await fs.copyFile(path.join(PROFILE_DIR, id, "baker.json"), path.join(dir, "baker.json")).catch(() => {});
+    step = "settings";
+    if (!builtIn) await fs.copyFile(path.join(PROFILE_DIR, id, "baker.json"), path.join(dir, "baker.json")).catch((e) => { if (e?.code !== "ENOENT") throw e; }); // none is allowed
+    step = "rules";
     for (const rel of docs) await fs.copyFile(path.join(from, rel), path.join(dir, rel));
+    step = "props";
+    if (props) await fs.cp(path.join(from, "props"), path.join(dir, "props"), { recursive: true, filter: (src) => !path.basename(src).startsWith(".") });
+    step = null;
     const file = path.join(dir, "project", "design-system.json"), index = JSON.parse(await fs.readFile(file, "utf8")), was = index.lastChange && typeof index.lastChange === "object" ? index.lastChange : {};
     delete index.editing; delete index.source;
     index.title = name;
     index.lastChange = { by: "Claudesign", at: new Date().toISOString(), via: "Claudesign", note: `Copied from ${PROFILES[id].name}`, ...(was.release ? { release: was.release } : {}) };
     await fs.writeFile(file, JSON.stringify(index, null, 2) + "\n", "utf8");
-  } catch (e) { if (dir) await fs.rm(dir, { recursive: true, force: true }); return send(res, 500, systemWriteWhy(e)); }
+  } catch (e) {
+    if (dir) await fs.rm(dir, { recursive: true, force: true });
+    if (step) console.warn(`[baker] copying "${PROFILES[id].name}": its ${step} could not be copied (${e?.code || e?.message}); no copy was made`);
+    return send(res, 500, step && e?.code !== "ENOSPC" ? NOT_COPIED[step] : systemWriteWhy(e));
+  }
   await takeIn(res, dir, name, { way: "copy", from: PROFILES[id].name });
 }
 

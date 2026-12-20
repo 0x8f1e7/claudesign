@@ -86,17 +86,26 @@ function elementsOf(html) {
 }
 const unesc = (s) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, "\u00a0").replace(/&amp;/g, "&");
 const escText = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\u00a0/g, "&nbsp;");
-/** An attribute of an element, as its value (null when it has none). */
+// One attribute of a tag, read from where the last one ended: its name, then its value in double, single or no quotes.
+const ATTR = /\s+([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/y;
+/** An attribute of an element, as its value (null when it has none): one of its own attributes, never a name that reads like one
+ *  inside another's quoted value (title="see alt=x"). */
 function attrOf(el, name) {
-  const m = el.attrs.match(new RegExp(`(?:^|\\s)${name.replace(/[-]/g, "\\-")}(?:\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\`]+)))?(?=\\s|$)`, "i"));
-  return m ? unesc(m[1] ?? m[2] ?? m[3] ?? "") : null;
+  const want = name.toLowerCase(), re = new RegExp(ATTR.source, "y");
+  for (let m; (m = re.exec(el.attrs));) if (m[1].toLowerCase() === want) return unesc(m[2] ?? m[3] ?? m[4] ?? "");
+  return null;
 }
-/** The start tag of an element with one attribute set (a value) or taken off (null). */
+/** The start tag of an element with one attribute set (a value) or taken off (null). One it already has is set where it stands,
+ *  so the tag keeps its attributes' order (a pull writes back exactly what was sent, F6); a new one goes last. The attribute is
+ *  found among the tag's own attributes, never inside another one's quoted value. */
 function withAttr(html, el, name, value) {
-  const tag = html.slice(el.start, el.inner), end = tag.endsWith("/>") ? tag.length - 2 : tag.length - 1;
-  const re = new RegExp(`\\s${name.replace(/[-]/g, "\\-")}(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s"'=<>\`]+))?(?=[\\s/>]|$)`, "i");
-  const rest = tag.slice(0, end).replace(re, "");
-  return value === null ? rest + tag.slice(end) : `${rest} ${name}="${value}"${tag.slice(end)}`;
+  const tag = html.slice(el.start, el.inner), end = tag.endsWith("/>") ? tag.length - 2 : tag.length - 1, head = tag.slice(0, end);
+  let at = null, m;
+  const re = new RegExp(ATTR.source, "y");
+  re.lastIndex = (head.match(/^<[^\s/>]+/) || [""])[0].length;
+  while ((m = re.exec(head))) if (m[1].toLowerCase() === name.toLowerCase()) { at = { from: m.index, to: m.index + m[0].length, space: m[0].match(/^\s+/)[0] }; break; }
+  if (value === null) return at ? head.slice(0, at.from) + head.slice(at.to) + tag.slice(end) : tag;
+  return at ? `${head.slice(0, at.from)}${at.space}${name}="${value}"${head.slice(at.to)}${tag.slice(end)}` : `${head} ${name}="${value}"${tag.slice(end)}`;
 }
 // Instances' keys and overrides mirror the editor's (app/renderer/src/instances.js, layers.js ruleLayer), line for line:
 // the editor works on the DOM, this on the tokenizer's tree, so the rule is written twice and must change in both.
@@ -221,7 +230,7 @@ function attrValueOf(o, k) {
   const raw = isObj(o.attrs) && k.attr in o.attrs ? o.attrs[k.attr] : undefined, whole = raw === undefined ? undefined : raw ?? "";
   if (k.attr === "style" && isObj(o.style)) return styleWith(whole ?? (k.el ? attrOf(k.el, "style") : null) ?? "", o.style);
   if (k.attr === "class" && isObj(o.classes)) return classWith(whole ?? (k.el ? attrOf(k.el, "class") : null) ?? "", o.classes);
-  return raw ?? undefined; // an attribute taken off (null) is no value the canvas can hold: no prop, and the pull passes the null through
+  return raw; // null: the attribute taken off on this use, sent as the raw null (NONE), which the canvas leaves off the element
 }
 /** Edits to a text, applied from the last: [{ from, to, text }]. Two that overlap, or start at the same place, would write a
  *  broken board: they are refused (F6), with a reason the sync gives the designer, and nothing is laid out. */
@@ -232,6 +241,11 @@ export function edited(html, edits) {
   return up.reverse().reduce((t, e) => t.slice(0, e.from) + e.text + t.slice(e.to), html);
 }
 const HOLE = (prop) => `\u0000${prop}\u0000`; // a hole, written as {{ prop }} once the canvas's own braces are escaped
+// "No attribute" on the canvas. Its format (the Design type's format.md) gives a hole that is an attribute's whole value its raw
+// value, and renders as React does, which leaves an attribute off when that value is null or undefined. So: an import's prop for
+// an attribute taken off on that use is {{ none }}, the board's own null (renderVals); a hole for an attribute the component does
+// not have defaults to null, never "". Every attribute hole Baker writes is a whole value (withAttr), never inside other text.
+const NONE = "none", NONE_HOLE = /^\{\{\s*none\s*\}\}$/;
 
 /** The layer a comment on the canvas is on, in the screen's own markup. The canvas anchors a comment to an element, by its
  *  place under the artboard's <x-dc> ("#87:1/0/1/3": 1 is the screen's root as toCanvas writes it, then each element child
@@ -319,17 +333,33 @@ export function toCanvas(file, kept = null, now = new Date()) {
   const comps = new Map(), contents = new Map();
   for (const page of file.pages) for (const section of page.sections) for (const f of section.frames)
     if (f.kind === "frame" && f.component && byFile.has(f.file) && boards[boardOf(f.file)] && !comps.has(f.component)) comps.set(f.component, { name: f.component, file: f.file, stem: boardOf(f.file).replace(/\.dc\.html$/, ""), w: f.width || W, h: f.height || H, keys: new Map() });
+  // A variant made in the file (design.bake: variant { of: its main's file, value }, owner 2026-12-19, Q-V2): its frame's board is
+  // what an instance showing it (data-bk-variant, the same value) imports, with holes of its own; its keys are its main's (a
+  // variant frame keeps the main's layer ids). A value with no frame imports the main's board. As instances.js writes it.
+  const mains = new Map([...comps.values()].map((c) => [c.file, c])), variants = [];
+  for (const page of file.pages) for (const section of page.sections) for (const f of section.frames) {
+    const m = f.kind === "frame" && !f.component && isObj(f.variant) && typeof f.variant.value === "string" ? mains.get(f.variant.of) : null;
+    if (!m || !byFile.has(f.file) || !boards[boardOf(f.file)] || (m.variants ||= new Map()).has(f.variant.value)) continue;
+    const v = { name: m.name, variant: f.variant.value, file: f.file, stem: boardOf(f.file).replace(/\.dc\.html$/, ""), w: f.width || W, h: f.height || H, keys: new Map() };
+    m.variants.set(v.variant, v); variants.push(v);
+  }
+  const all = [...comps.values(), ...variants];
+  /** What an instance imports: its variant's entry when its main has that variant, else its main's. */
+  const entryOf = (wrap) => { const c = comps.get(attrOf(wrap, "data-bk-instance")), v = attrOf(wrap, "data-bk-variant"); return c && ((v !== null && c.variants?.get(v)) || c); };
   for (const b of order) { const p = partsOf(byFile.get(fileOf(b)).html); if (p) contents.set(b, { p, tree: elementsOf(p.content) }); }
   // An instance's overrides by the keys its component has now (an old key of a text read as the text's key).
   const rule = layerRuleOf(ds);
-  for (const c of comps.values()) c.named = rekeyOf(contents.get(boardOf(c.file))?.tree, rule);
+  for (const c of all) c.named = rekeyOf(contents.get(boardOf(c.file))?.tree, rule);
   const overridesOf = (wrap, c) => Object.fromEntries(Object.entries(overridesIn(wrap)).map(([key, o]) => [c.named(key), o]));
   for (const [b, { tree }] of contents) for (const wrap of instancesOf(tree)) {
-    const c = comps.get(attrOf(wrap, "data-bk-instance"));
+    const c = entryOf(wrap);
     if (!c || c.file === fileOf(b)) continue;
     for (const [key, o] of Object.entries(overridesOf(wrap, c))) {
       if (wordsOf(o) !== undefined) c.keys.set(`t|${key}`, { key, kind: "text" });
-      for (const name of Object.keys((o && o.attrs) || {})) if (/^[a-z][a-z0-9-]{0,40}$/.test(name) && !/^on|^data-bk-|^data-layer$|^name$/.test(name)) c.keys.set(`a|${key}|${name}`, { key, kind: "attr", attr: name });
+      for (const name of Object.keys((o && o.attrs) || {})) if (/^[a-z][a-z0-9-]{0,40}$/.test(name) && !/^on|^data-bk-|^data-layer$|^name$/.test(name)) {
+        const was = c.keys.get(`a|${key}|${name}`), off = o.attrs[name] === null && !(name === "style" && isObj(o.style)) && !(name === "class" && isObj(o.classes));
+        c.keys.set(`a|${key}|${name}`, { key, kind: "attr", attr: name, ...(was?.off || off ? { off: true } : {}) });
+      }
       if (isObj(o?.style)) c.keys.set(`a|${key}|style`, { key, kind: "attr", attr: "style" });
       if (isObj(o?.classes)) c.keys.set(`a|${key}|class`, { key, kind: "attr", attr: "class" });
     }
@@ -338,7 +368,7 @@ export function toCanvas(file, kept = null, now = new Date()) {
   // An instance of another of the file's components inside this one is an import on the canvas (linked): its element, or all it
   // holds, is replaced, so it has no place for a hole. Its overrides stay as they were (unlinked passes them through).
   const replaced = (el, c) => { const n = attrOf(el, "data-bk-instance"); return n !== null && n !== c.name && comps.has(n); };
-  for (const c of comps.values()) {
+  for (const c of all) {
     const master = contents.get(boardOf(c.file)), keyed = master ? keyedOf(master.tree) : new Map();
     let n = 0, m = 0;
     c.props = {}; c.keyed = keyed;
@@ -350,27 +380,26 @@ export function toCanvas(file, kept = null, now = new Date()) {
       c.props[prop] = { ...k, value: k.kind === "text" ? linesIn(master.p.content, el) : had ?? "", ...(k.kind === "text" ? {} : { absent: had === null }), el };
       void id;
     }
-    components[c.stem] = { name: c.name, props: Object.fromEntries(Object.entries(c.props).map(([prop, { key, kind, attr, value, absent }]) => [prop, { key, kind, ...(attr ? { attr } : {}), value, ...(absent !== undefined ? { absent } : {}) }])) };
+    components[c.stem] = { name: c.name, ...(c.variant !== undefined ? { variant: c.variant } : {}), props: Object.fromEntries(Object.entries(c.props).map(([prop, { key, kind, attr, value, absent }]) => [prop, { key, kind, ...(attr ? { attr } : {}), value, ...(absent !== undefined ? { absent } : {}) }])) };
   }
-  const byName = new Map([...comps.values()].map((c) => [c.name, c]));
   /** A screen's (or a component's) markup with each instance an import of its component, and a component's holes. */
   const linked = (b, raw) => {
     const at = contents.get(b);
     if (!at || !comps.size) return { content: raw, holes: null };
-    const edits = [], own = [...comps.values()].find((c) => boardOf(c.file) === b);
+    const edits = [], own = all.find((c) => boardOf(c.file) === b);
     for (const wrap of instancesOf(at.tree)) {
-      const c = byName.get(attrOf(wrap, "data-bk-instance"));
+      const c = entryOf(wrap);
       if (!c || c === own) continue;
       const o = overridesOf(wrap, c), props = Object.entries(c.props).map(([prop, k]) => {
         const v = k.kind === "text" ? wordsOf(o[k.key]) : attrValueOf(o[k.key], k);
-        return typeof v === "string" ? ` ${prop}="${esc(v).replace(/\{\{/g, `{${ZWSP}{`)}"` : "";
+        return typeof v === "string" ? ` ${prop}="${esc(v).replace(/\{\{/g, `{${ZWSP}{`)}"` : v === null && k.kind === "attr" ? ` ${prop}="${HOLE(NONE)}"` : "";
       }).join("");
       const imp = `<dc-import name="${c.stem}" hint-size="${c.w}px,${c.h}px"${props}></dc-import>`;
       if (!layerForm(wrap)) { edits.push({ from: wrap.inner, to: wrap.close, text: imp }); continue; }
       // The layer form: the instance is the component's top element, so the whole element becomes the canvas's wrap of the
       // import (its own style and class are the component's, drawn by the import): Baker's tie on it (D3's file structure), and
       // where it sits in the screen. A pull gives back that wrap, empty, which Baker fills in the layer form again.
-      const tie = ["data-bk-instance", "data-layer", "data-bk-overrides"].map((n) => [n, attrOf(wrap, n)]).filter(([, v]) => v !== null);
+      const tie = ["data-bk-instance", "data-layer", "data-bk-variant", "data-bk-overrides"].map((n) => [n, attrOf(wrap, n)]).filter(([, v]) => v !== null);
       // Only where it differs from the component's top element: the import draws that element with its own place already.
       const top = c.keyed.get(c.named(attrOf(wrap, "data-bk-of"))), mine = declarationsOf((top && attrOf(top, "style")) || "");
       const place = [...declarationsOf(attrOf(wrap, "style") || "")].filter(([n, v]) => PLACE.test(n) && mine.get(n) !== v).map(([n, v]) => `${n}: ${v}`).join("; ");
@@ -404,10 +433,15 @@ export function toCanvas(file, kept = null, now = new Date()) {
         return `${a1 || a2}${name}${z1 || z2}`;
       })
       .replace(/\{\{/g, `{${ZWSP}{`) // never read as one of the canvas's holes
-      .replace(/\u0000([at]\d+)\u0000/g, "{{ $1 }}"); // but a component's own ones
+      .replace(/\u0000([at]\d+|none)\u0000/g, "{{ $1 }}"); // but a component's own ones, and an import's raw null
     // A component's holes are props: each defaults to the component's own text or value.
-    const props = Object.fromEntries(Object.entries(holes || {}).map(([prop, k]) => [prop, { editor: "text", default: k.value }]));
-    const vals = Object.entries(holes || {}).map(([prop, k]) => `${prop}: this.props.${prop} ?? ${JSON.stringify(k.value).replace(/<\//g, "<\\/")}`).join(", ");
+    // An attribute the component does not have: no default (null), so a use that does not set it draws without it. One that some
+    // use takes off: its fallback is the component's own value only when the prop is not given (undefined), so a raw null stays null.
+    const props = Object.fromEntries(Object.entries(holes || {}).map(([prop, k]) => [prop, { editor: "text", default: k.absent ? null : k.value }]));
+    const own = (k) => JSON.stringify(k.value).replace(/<\//g, "<\\/");
+    const vals = [...Object.entries(holes || {}).map(([prop, k]) => k.kind === "attr" && k.absent ? `${prop}: this.props.${prop}`
+      : k.kind === "attr" && k.off ? `${prop}: this.props.${prop} !== undefined ? this.props.${prop} : ${own(k)}`
+      : `${prop}: this.props.${prop} ?? ${own(k)}`), ...(content.includes(`{{ ${NONE} }}`) ? [`${NONE}: null`] : [])].join(", ");
     const dataProps = JSON.stringify({ ...props, $preview: { width: w, height: h } }).replace(/&/g, "&amp;").replace(/'/g, "&#39;");    const style = [`width:${w}px`, `height:${h}px`, "position:relative", "overflow:hidden", ...decls(p.style).filter((d) => !FRAME_KEYS.has(keyOf(d)))].join(";");
     const all = [...ds.files, ...Object.keys(ds.made || {})];
     const links = all.filter((f) => /\.css$/.test(f)).sort((a, z) => (a === "tokens.css" ? -1 : z === "tokens.css" ? 1 : 0)).map((f) => `<link rel="stylesheet" href="ds/${ds.namespace}/${f}">`);
@@ -536,17 +570,24 @@ function unlinked(content, components, masterOf = () => null, rule = layerRuleOf
   const walk = (el) => {
     for (const c of el.children) {
       if (c.name !== "dc-import") { walk(c); continue; }
-      const stem = attrOf(c, "name") || "", comp = byStem.get(stem), wrap = c.parent;
+      const board = attrOf(c, "name") || "", comp = byStem.get(board), wrap = c.parent;
       if (!comp) continue;
+      // Props are numbered per board, so the import's attributes are read with the table of the board Baker pushed for this
+      // instance (its wrap's data-bk-variant), never with that of a board the canvas switched it to (Model's review of
+      // 50885f0, D4, F6); the overrides are keyed alike on every variant, so they apply to the new board as they are.
+      const mine = wrap.name !== "#root" && attrOf(wrap, "data-bk-instance") === comp.name, pushedAs = mine ? attrOf(wrap, "data-bk-variant") : null;
+      const stem = !mine ? board : [...byStem].find(([, x]) => x.name === comp.name && pushedAs !== null && x.variant === pushedAs)?.[0] ?? [...byStem].find(([, x]) => x.name === comp.name && x.variant === undefined)?.[0] ?? board;
+      const from = byStem.get(stem);
       if (!named.has(stem)) named.set(stem, rekeyOf(masterOf(stem), rule));
-      const o = {}, key = named.get(stem), kept = wrap.name !== "#root" && attrOf(wrap, "data-bk-instance") === comp.name ? overridesIn(wrap) : {};
-      const props = Object.entries(comp.props || {}), base = new Map(); // "key|style" → the component's value the canvas's was made from
+      const o = {}, key = named.get(stem), kept = mine ? overridesIn(wrap) : {};
+      const props = Object.entries(from.props || {}), base = new Map(); // "key|style" → the component's value the canvas's was made from
       for (const [prop, k] of props) {
-        const v = attrOf(c, prop), words = v !== null && k.kind === "text" ? wordsAs(v) : null;
-        if (v === null || (k.kind === "text" && !words)) continue;
+        const raw = attrOf(c, prop), off = k.kind === "attr" && raw !== null && NONE_HOLE.test(raw.trim()), v = off ? null : raw;
+        const words = v !== null && k.kind === "text" ? wordsAs(v) : null;
+        if ((v === null && !off) || (k.kind === "text" && !words)) continue;
         const at = (o[key(k.key)] ||= {});
         if (k.kind === "text") Object.assign(at, words);
-        else { (at.attrs ||= {})[k.attr] = v; if (k.attr === "style" || k.attr === "class") base.set(`${key(k.key)}|${k.attr}`, k.value); }
+        else { (at.attrs ||= {})[k.attr] = v; if (v !== null && (k.attr === "style" || k.attr === "class")) base.set(`${key(k.key)}|${k.attr}`, k.value); }
       }
       // A whole style or class from the canvas goes back by name (Baker's own form), against the component's element as it was
       // sent (the prop's value in the sync record: what the canvas's value was made from), else as Baker has it now; with
@@ -557,7 +598,7 @@ function unlinked(content, components, masterOf = () => null, rule = layerRuleOf
         const was = wasOf(k);
         if (!at.attrs) continue;
         for (const attr of ["style", "class"]) {
-          if (!(attr in at.attrs)) continue;
+          if (!(attr in at.attrs) || at.attrs[attr] === null) continue; // taken off whole: kept as it came
           const then = baseOf(k, attr);
           if (then === null) continue;
           if (attr === "style") { const d = styleDiff(at.attrs.style, then, was?.style); if (Object.keys(d).length) at.style = d; }
@@ -597,9 +638,14 @@ function unlinked(content, components, masterOf = () => null, rule = layerRuleOf
       const order = {}; for (const id of Object.keys(kept)) { order[id] = 1; order[key(id)] = 1; }
       const all = inOrder(o, order);
       const json = Object.keys(all).length ? esc(JSON.stringify(all)) : null;
+      // Its variant (data-bk-variant) is the board it imports: a variant's board names its value; the main's board names none, unless
+      // the wrap names a value the component has no board for (kept as it is, D4: the page says it at its save).
+      const was = wrap.name !== "#root" && attrOf(wrap, "data-bk-instance") === comp.name ? attrOf(wrap, "data-bk-variant") : null, known = (v) => [...byStem.values()].some((x) => x.name === comp.name && x.variant === v);
+      const variant = typeof comp.variant === "string" ? comp.variant : was !== null && !known(was) ? was : null;
       if (wrap.name !== "#root" && attrOf(wrap, "data-bk-instance") === comp.name && wrap.children.length === 1) {
-        edits.push({ from: wrap.start, to: wrap.end, text: withAttr(content, wrap, "data-bk-overrides", json) + content.slice(wrap.close, wrap.end) });
-      } else edits.push({ from: c.start, to: c.end, text: `<div data-bk-instance="${esc(comp.name)}"${json ? ` data-bk-overrides="${json}"` : ""}></div>` });
+        const tag = withAttr(content, wrap, "data-bk-overrides", json);
+        edits.push({ from: wrap.start, to: wrap.end, text: (variant === was ? tag : withAttr(tag, { start: 0, inner: tag.length }, "data-bk-variant", variant === null ? null : esc(variant))) + content.slice(wrap.close, wrap.end) });
+      } else edits.push({ from: c.start, to: c.end, text: `<div data-bk-instance="${esc(comp.name)}"${variant !== null ? ` data-bk-variant="${esc(variant)}"` : ""}${json ? ` data-bk-overrides="${json}"` : ""}></div>` });
     }
   };
   walk(elementsOf(content));

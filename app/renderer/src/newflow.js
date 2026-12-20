@@ -19,9 +19,9 @@ function screenFile(profile, root, title) {
 const slug = (v) => v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[đĐ]/g, "d").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
 const folderOf = (v) => slug(v).slice(0, 60);
 
-/** deps: { h, post, refusal, vet, starterOf, failedWhy(e, fallback), loadProfile(id), profiles(), projects(), current(), refresh(), onCreated(ref), onBuilt(ref, files), log(kind, message), away(ref) } */
+/** deps: { h, post, refusal, vet, starterOf, failedWhy(e, fallback), withReason(lead, why), loadProfile(id), profiles(), projects(), current(), refresh(), onCreated(ref), onBuilt(ref, files), log(kind, message), away(ref) } */
 export function initNewFlow(dialog, deps) {
-  const { h, post, refusal, vet, starterOf, failedWhy = () => "" } = deps;
+  const { h, post, refusal, vet, starterOf, failedWhy = () => "", withReason } = deps;
   const money = (n) => `$${(n || 0).toFixed(2)}`;
   let run = null; // { request, project, profile, plan, spent, stop }
 
@@ -39,7 +39,7 @@ export function initNewFlow(dialog, deps) {
   /** Create a project. Resolves with { id, profile }, or null and shows why not. */
   async function createProject(name, profile, onError) {
     const res = await post("/api/project/create", profile ? { name, profile } : { name });
-    if (!res.ok) { onError(res.status === 409 ? "A folder with this name already exists." : `The folder could not be created: ${await refusal(res)}`); return null; }
+    if (!res.ok) { onError(res.status === 409 ? "A folder with this name already exists." : withReason("It wasn’t created.", await refusal(res))); return null; }
     const { created } = await res.json();
     await deps.refresh();
     return { id: created, profile };
@@ -303,7 +303,7 @@ export function initNewFlow(dialog, deps) {
     let res = await post("/api/flow/blank", { project: at.id, device, profile: system, name: called });
     // At most 100 tries: a server that keeps refusing ends the busy state with its refusal said, never a loop (ux review, 2026-12-15).
     for (let tries = 1; unique && res.status === 409 && tries < 100; tries++) res = await post("/api/flow/blank", { project: at.id, device, profile: system, name: next() });
-    if (!res.ok) return deps.notify(res.status === 409 ? "There is already a file with that name here. Type another name in the box first." : `The file could not be made: ${await refusal(res)}`);
+    if (!res.ok) return deps.notify(res.status === 409 ? "There is already a file with that name here. Type another name in the box first." : withReason(`“${called}” wasn’t created.`, await refusal(res)));
     await deps.onCreated((await res.json()).created);
     return true;
   }

@@ -350,12 +350,13 @@ export function initSettings(deps) {
     lines(r, null, list.progress().row, reopenSaid);
     const on = list.shown();
     actions(r, `checklist:${on}`, () => [h("button", { type: "button", id: "settings-checklist-show", disabled: on, title: on ? "The checklist is on the dashboard now." : "",
-      onclick: async (e) => {
+      onclick: (e) => {
         const byKey = e.detail === 0;
         reopenSaid = "";
-        dialog.close(); // Settings closes; the dashboard shows and the panel rises (§5)
-        reopenSaid = await list.reopen({ byKey });
-        if (reopenSaid) deps.notify(reopenSaid); // Settings is closed by now: said where the designer is looking too (F6)
+        // Settings closes; once it has gone (its close event; it has no leave motion), the dashboard shows and the panel
+        // rises, or opens from its row where the view folds it (§5; ux §6, 2). Said where the designer is looking too (F6).
+        dialog.addEventListener("close", async () => { reopenSaid = await list.reopen({ byKey, home: deps.home }); if (reopenSaid) deps.notify(reopenSaid); }, { once: true });
+        dialog.close();
       } }, "Show again")]);
   }
   function paintFolder() {

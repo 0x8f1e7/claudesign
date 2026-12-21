@@ -55,8 +55,9 @@ const BUTTON_OF = { "check-again": "check", "setup-claude": "claude", "sign-in-c
  *  it, Codex's steps are done on the model's own row: Sign in in place, Set up as the link to OpenAI's page (BUTTON_OF's
  *  "chatgpt" is not used). */
 export const chatgptSite = () => { const s = modelState(); if (!s) return null; const d = s.destinations; return d === undefined || (Array.isArray(d) && d.includes("chatgpt-site")); };
-/** In the Mac app: its page's marker and its message handler, as settings.js reads it; the marker alone is a browser. */
-const isMac = () => document.documentElement.dataset.shell === "mac" && !!window.webkit?.messageHandlers?.baker;
+/** In the Mac app: its page's marker and its message handler; the marker alone is a browser. The one copy: settings.js imports
+ *  it from here (settings-models.js can't import settings.js, a cycle). */
+export const isMac = () => document.documentElement.dataset.shell === "mac" && !!window.webkit?.messageHandlers?.baker;
 const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 /** The server's reason as a sentence of its own, after a sentence of Baker's or alone: a capital (refusal()'s "this page is

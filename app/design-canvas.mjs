@@ -167,6 +167,9 @@ function linesIn(html, el) {
   for (const c of el.children) { out += html.slice(at, c.start) + LINE; at = c.end; }
   return unesc((out + html.slice(at, el.close)).replace(/<!--[\s\S]*?-->/g, ""));
 }
+/** The name of the file's component an instance is tied to; null for a design system's instance (data-bk-src, Canvas's contract
+ *  for system components §2), which is filled only from the file's copy, never from a frame of the same name: it goes flat. */
+const fileComponentOf = (el) => (attrOf(el, "data-bk-src") === null ? attrOf(el, "data-bk-instance") : null);
 const instancesOf = (root) => { const out = []; const walk = (el) => { for (const c of el.children) { if (attrOf(c, "data-bk-instance") !== null) out.push(c); else walk(c); } }; walk(root); return out; };
 const overridesIn = (el) => { try { const o = JSON.parse(attrOf(el, "data-bk-overrides") || "{}"); return o && typeof o === "object" && !Array.isArray(o) ? o : {}; } catch { return {}; } };
 // An instance's style is overridden declaration by declaration and its classes name by name (instances.js, owner 2026-12-17:
@@ -345,7 +348,7 @@ export function toCanvas(file, kept = null, now = new Date()) {
   }
   const all = [...comps.values(), ...variants];
   /** What an instance imports: its variant's entry when its main has that variant, else its main's. */
-  const entryOf = (wrap) => { const c = comps.get(attrOf(wrap, "data-bk-instance")), v = attrOf(wrap, "data-bk-variant"); return c && ((v !== null && c.variants?.get(v)) || c); };
+  const entryOf = (wrap) => { const c = comps.get(fileComponentOf(wrap)), v = attrOf(wrap, "data-bk-variant"); return c && ((v !== null && c.variants?.get(v)) || c); };
   for (const b of order) { const p = partsOf(byFile.get(fileOf(b)).html); if (p) contents.set(b, { p, tree: elementsOf(p.content) }); }
   // An instance's overrides by the keys its component has now (an old key of a text read as the text's key).
   const rule = layerRuleOf(ds);
@@ -367,7 +370,7 @@ export function toCanvas(file, kept = null, now = new Date()) {
   const components = {};
   // An instance of another of the file's components inside this one is an import on the canvas (linked): its element, or all it
   // holds, is replaced, so it has no place for a hole. Its overrides stay as they were (unlinked passes them through).
-  const replaced = (el, c) => { const n = attrOf(el, "data-bk-instance"); return n !== null && n !== c.name && comps.has(n); };
+  const replaced = (el, c) => { const n = fileComponentOf(el); return n !== null && n !== c.name && comps.has(n); };
   for (const c of all) {
     const master = contents.get(boardOf(c.file)), keyed = master ? keyedOf(master.tree) : new Map();
     let n = 0, m = 0;
@@ -575,7 +578,7 @@ function unlinked(content, components, masterOf = () => null, rule = layerRuleOf
       // Props are numbered per board, so the import's attributes are read with the table of the board Baker pushed for this
       // instance (its wrap's data-bk-variant), never with that of a board the canvas switched it to (Model's review of
       // 50885f0, D4, F6); the overrides are keyed alike on every variant, so they apply to the new board as they are.
-      const mine = wrap.name !== "#root" && attrOf(wrap, "data-bk-instance") === comp.name, pushedAs = mine ? attrOf(wrap, "data-bk-variant") : null;
+      const mine = wrap.name !== "#root" && fileComponentOf(wrap) === comp.name, pushedAs = mine ? attrOf(wrap, "data-bk-variant") : null;
       const stem = !mine ? board : [...byStem].find(([, x]) => x.name === comp.name && pushedAs !== null && x.variant === pushedAs)?.[0] ?? [...byStem].find(([, x]) => x.name === comp.name && x.variant === undefined)?.[0] ?? board;
       const from = byStem.get(stem);
       if (!named.has(stem)) named.set(stem, rekeyOf(masterOf(stem), rule));
@@ -640,9 +643,9 @@ function unlinked(content, components, masterOf = () => null, rule = layerRuleOf
       const json = Object.keys(all).length ? esc(JSON.stringify(all)) : null;
       // Its variant (data-bk-variant) is the board it imports: a variant's board names its value; the main's board names none, unless
       // the wrap names a value the component has no board for (kept as it is, D4: the page says it at its save).
-      const was = wrap.name !== "#root" && attrOf(wrap, "data-bk-instance") === comp.name ? attrOf(wrap, "data-bk-variant") : null, known = (v) => [...byStem.values()].some((x) => x.name === comp.name && x.variant === v);
+      const was = wrap.name !== "#root" && fileComponentOf(wrap) === comp.name ? attrOf(wrap, "data-bk-variant") : null, known = (v) => [...byStem.values()].some((x) => x.name === comp.name && x.variant === v);
       const variant = typeof comp.variant === "string" ? comp.variant : was !== null && !known(was) ? was : null;
-      if (wrap.name !== "#root" && attrOf(wrap, "data-bk-instance") === comp.name && wrap.children.length === 1) {
+      if (wrap.name !== "#root" && fileComponentOf(wrap) === comp.name && wrap.children.length === 1) {
         const tag = withAttr(content, wrap, "data-bk-overrides", json);
         edits.push({ from: wrap.start, to: wrap.end, text: (variant === was ? tag : withAttr(tag, { start: 0, inner: tag.length }, "data-bk-variant", variant === null ? null : esc(variant))) + content.slice(wrap.close, wrap.end) });
       } else edits.push({ from: c.start, to: c.end, text: `<div data-bk-instance="${esc(comp.name)}"${variant !== null ? ` data-bk-variant="${esc(variant)}"` : ""}${json ? ` data-bk-overrides="${json}"` : ""}></div>` });

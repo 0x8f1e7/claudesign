@@ -353,7 +353,8 @@ document.head.append(Object.assign(document.createElement("style"), { textConten
 document.title = data.name;
 document.getElementById("name").textContent = data.name;
 document.getElementById("meta").textContent = [`${data.screens.length} ${data.screens.length === 1 ? "screen" : "screens"}`, [data.profile, data.release].filter(Boolean).join(" "), `exported ${String(data.exportedAt).slice(0, 10)}`,
-  data.missing.length ? `${data.missing.length} ${data.missing.length === 1 ? "image is" : "images are"} missing from the design system snapshot` : ""].filter(Boolean).join(" · ");
+  // The design system's pictures only (its /_blob/ addresses): a file's own missing picture (/_asset/) is the editor's to say.
+  ((n) => (n ? `${n} ${n === 1 ? "image is" : "images are"} missing from the design system snapshot` : ""))(new Set(data.missing.filter((m) => !String(m && m.src).startsWith("/_asset/")).map((m) => (m && m.src) || m)).size)].filter(Boolean).join(" · ");
 
 // The pages, to choose from (one page: nothing to choose).
 const pagesSelect = document.getElementById("pages");

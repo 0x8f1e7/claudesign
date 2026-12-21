@@ -389,6 +389,14 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
   parent.postMessage({ bk: token, type: "ready" }, parentOrigin);
   try { guardOf((type) => send({ type })); } catch {}
   try { historyOf(); } catch {}
+  // The markup's own text, wherever the system's script moves it later (ux ruling, canvas-drawn-part-press-ruling.md, amended
+  // 2026-12-20): each text put into a markup element, by the parser or by typing, seen from here on (this script runs before the
+  // body is parsed). A text being edited writes back its own words, also from inside a drawn wrapper; only what is in no markup
+  // (a marquee's cloned copy, a badge the script made) is left out of it (madeParts).
+  const markupText = new WeakSet();
+  const seeText = (recs) => { for (const r of recs) if (r.target.nodeType === 1 && r.target.hasAttribute("data-bk-id")) for (const n of r.addedNodes) if (n.nodeType === 3) markupText.add(n); };
+  const textWatch = new MutationObserver(seeText);
+  textWatch.observe(document, { childList: true, subtree: true });
   let layoutMade = null;
   // A part the design system's script drew (C15; drawn.js) is found by its address: its holder's id, then its place, child by
   // child. A step that reaches an element of the markup is no such part any more: none is found.
@@ -515,6 +523,38 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
     hintUntil = performance.now() + 1100; // a scroll while a hint may show ends it
     return out;
   };
+  // A tap given late (focus, the coordinator's ruling, 2026-12-21; F6): one the page held while this document took no pointer
+  // ("tap"), or one this document took before it was played (below). On a linked layer it goes there, as a tap does; anywhere
+  // else it is answered as a missed tap (the hint). The screen's own handlers are sent no event of Baker's making (D2): only
+  // Baker's part of the tap is played. "ready" is said from the head, before the screen is parsed: the tap is weighed once the
+  // screen has loaded, or 1 s after it was parsed, whichever is first, so it meets the layers the designer saw drawn.
+  const tapAt = (x, y) => {
+    let done = false;
+    const tap = () => {
+      if (done) return;
+      done = true;
+      const linked = linkedAt(document.elementFromPoint(x, y));
+      if (linked) send({ type: "go", to: goOf(linked) });
+      else send({ type: "miss", moved: 0, boxes: linkBoxes() });
+    };
+    if (document.readyState === "complete") return void tap();
+    addEventListener("load", tap, { once: true });
+    const cap = () => soon(tap, 1000); // a sub-resource that hangs: weighed on the parsed screen, 1 s after it was parsed
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", cap, { once: true }); else cap();
+  };
+  // A tap this document took before "play" came (the page let the pointer through at "ready"; "play" follows over the port, a
+  // moment later): a real press and release, 5 px or less apart, of any length (as a playing frame's tap), kept (the latest only)
+  // and given when "play" comes, however late. Not one on a field or on a link to a place in the screen: the screen answered it.
+  // A canvas frame is never played, so it never gives one. The screen saw the real press; nothing is made up for it (D2).
+  let before = null, beforeDown = null;
+  addEventListener("pointerdown", (e) => {
+    beforeDown = !playing && e.isTrusted && e.isPrimary && e.button === 0 ? { id: e.pointerId, x: e.clientX, y: e.clientY } : null;
+  }, true);
+  addEventListener("pointerup", (e) => {
+    const d = beforeDown; beforeDown = null;
+    if (!d || playing || !e.isTrusted || e.pointerId !== d.id || Math.round(Math.hypot(e.clientX - d.x, e.clientY - d.y)) > 5 || isField(e.target) || hashAt(e.target)) return;
+    before = { x: d.x, y: d.y };
+  }, true);
   addEventListener("pointerdown", (e) => {
     pressed = playing && e.isPrimary && e.button === 0 ? { id: e.pointerId, x: e.clientX, y: e.clientY } : null;
     changed = false; tapping = !!pressed;
@@ -548,14 +588,15 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
   // spellcheck and the style below are this copy's alone: the shell writes only words and line breaks into its source.
   let editing = null; // { el, keep: Set of ids, style, before, stop, after }
   // Keys Baker has while a text is edited: some end the editing first (Save, Share, Export, the prompt), some leave it going
-  // (the chrome, Copy link, zoom); some do nothing here (Duplicate, Arrange; Bold, Italic, Underline: no formatting).
+  // (the chrome, Copy link, zoom); some do nothing here (Duplicate, Rename, Arrange; Bold, Italic, Underline: no formatting).
   const KEYS = { KeyS: "commit", KeyE: "commit", KeyK: "commit", Backslash: "pass", KeyL: "pass", Digit0: "pass", Equal: "pass", Minus: "pass",
-    KeyD: "swallow", BracketLeft: "swallow", BracketRight: "swallow", KeyB: "swallow", KeyI: "swallow", KeyU: "swallow" };
+    KeyD: "swallow", KeyR: "swallow", BracketLeft: "swallow", BracketRight: "swallow", KeyB: "swallow", KeyI: "swallow", KeyU: "swallow" };
   const content = (node) => {
     const out = [];
     for (const n of node.childNodes) {
-      if (n.nodeType === 3) out.push(n.data);
+      if (n.nodeType === 3) { if (!editing.made?.texts.has(n)) out.push(n.data); } // made text (a copy): never written
       else if (n.nodeType === 8) out.push({ m: n.data });
+      else if (editing.made?.elements.has(n)) continue; // made by the system's script, with none of the markup's words: never written
       else if (n.nodeType === 1) {
         const id = n.getAttribute("data-bk-id") || "";
         if (n.localName === "br") out.push({ b: id });
@@ -574,7 +615,30 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
     const r = editing.el.getBoundingClientRect();
     send(Object.assign({ type: "text", n: editing.n, rect: [r.x, r.y, r.width, r.height], nodes: content(editing.el) }, lateTaken === null ? {} : { late: lateTaken }, extra));
   };
-  const kept = (range) => !!range && [...editing.keep].some((id) => { const k = find(id); return !!k && range.intersectsNode(k); });
+  const kept = (range) => !!range && ([...editing.keep].some((id) => { const k = find(id); return !!k && range.intersectsNode(k); }) || [...(editing.made?.elements || [])].some((k) => range.intersectsNode(k)));
+  const isKept = (n) => !!n && n.nodeType === 1 && (editing.keep.has(n.getAttribute("data-bk-id") || "") || !!editing.made?.elements.has(n));
+  const boxOf = (n) => { if (n.nodeType === 1) return n.getBoundingClientRect(); const r = document.createRange(); r.selectNode(n); return r.getBoundingClientRect(); };
+  // What inside a text being edited the system's script made, in no markup: elements with none of the markup's words, and text
+  // that is not the markup's beside the words it moved (a copy). An element of the markup, or text right under one, is never
+  // made content; nor is anything when none of the words is known as the markup's (a script that rebuilt them): no word is
+  // ever dropped (D4). Kept elements of the markup keep their own rule.
+  function madeParts(root, own, keep) {
+    const elements = new Set(), texts = new Set();
+    const hasOwn = (n) => { for (const c of n.childNodes) if (c.nodeType === 3 ? own(c) : c.nodeType === 1 && hasOwn(c)) return true; return false; };
+    if (!hasOwn(root)) return { elements, texts };
+    const walk = (n, drawn) => {
+      for (const c of n.childNodes) {
+        if (c.nodeType === 3) { if (drawn && !own(c)) texts.add(c); continue; }
+        if (c.nodeType !== 1) continue;
+        const id = c.getAttribute("data-bk-id") || "";
+        if (id) { if (!keep.has(id)) walk(c, false); continue; }
+        if (!hasOwn(c)) { elements.add(c); continue; }
+        walk(c, true);
+      }
+    };
+    walk(root, false);
+    return { elements, texts };
+  }
   const selected = () => { const s = getSelection(); return s.rangeCount ? s.getRangeAt(0) : null; };
   const caretAt = (x, y) => {
     if (document.caretRangeFromPoint) return document.caretRangeFromPoint(x, y);
@@ -617,7 +681,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
     if (node.nodeType === 3) { if (dir < 0 ? offset > 0 : offset < node.data.length) return null; n = sibling(node, dir); }
     else n = node.childNodes[dir < 0 ? offset - 1 : offset] || sibling(node, dir);
     while (n && n.nodeType === 3 && !n.data.length) n = sibling(n, dir);
-    return n && n.nodeType === 1 && editing.keep.has(n.getAttribute("data-bk-id") || "") ? n : null;
+    return isKept(n) ? n : null;
   }
   // how: "caret" (at the point), "extend" (the selection to the point), "word" (the word at the point), "all".
   function place(how, x, y) {
@@ -632,16 +696,20 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
       if (how !== "all") all.collapse(false); // a point beside its words: the end
       sel.removeAllRanges(); sel.addRange(all); return;
     }
+    // On what the script made (a copy, a badge): beside it, on the side nearer the press, in the text's own words.
+    const m = [...(editing.made?.elements || [])].find((k) => k.contains(r.startContainer)) || (editing.made?.texts.has(r.startContainer) ? r.startContainer : null);
+    if (m) { const b = boxOf(m); if (x < b.left + b.width / 2) r.setStartBefore(m); else r.setStartAfter(m); r.collapse(true); }
     if (how === "extend" && sel.rangeCount) return void sel.extend(r.startContainer, r.startOffset);
     sel.collapse(r.startContainer, r.startOffset);
     if (how === "word" && sel.modify) { sel.modify("move", "forward", "word"); sel.modify("extend", "backward", "word"); }
   }
   function stopEditing() {
     if (!editing) return;
-    const { el, keep, style } = editing;
+    const { el, keep, style, made } = editing;
     editing = null;
     for (const name of ["contenteditable", "spellcheck", "data-bk-editing"]) el.removeAttribute(name);
     for (const id of keep) find(id)?.removeAttribute("contenteditable");
+    for (const m of made?.elements || []) m.removeAttribute("contenteditable");
     style.remove();
     getSelection().removeAllRanges();
     el.blur();
@@ -727,7 +795,11 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
     if (!editing || !catching || asked || !document.hasFocus()) return;
     asked = true;
     send({ type: "took" });
-    catchTimer = setTimeout(flush, 1000); // the shell gone quiet: not held for ever
+    // Pressed on the shell's word only ("flush", or "finish" sorting by the press's time): under a whole run's load the shell can
+    // take more than a second to answer while a press that ends this editing is pending, and a flush of its own here put a key
+    // typed after that press into the text being closed (check-all on 9daf66b, panel, the forced B-and-C case). 10 s, as
+    // "finishing" waits, is only for a shell gone for good.
+    catchTimer = setTimeout(flush, 10000);
   };
   addEventListener("focus", () => {
     if (editing && document.activeElement !== editing.el) {
@@ -759,6 +831,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
     early = []; catching = false; asked = false; clearTimeout(catchTimer); composing = false; later = [];
   }
   const flush = () => {
+    if (finishing) return; // the shell is ending this editing: finishNow presses what is kept, sorted by the press's time
     clearTimeout(catchTimer);
     away = -1;
     if (!catching) return;
@@ -793,6 +866,64 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
     const t = e.target, text = !!t?.closest?.("textarea, [contenteditable]:not([contenteditable='false'])") || (t?.localName === "input" && !t.readOnly && !/^(button|checkbox|radio|range|color|file|submit|reset|image|hidden)$/.test(t.type));
     if (playing && e.key === "Backspace" && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.altKey && !text) e.preventDefault();
   }));
+  // ⌘R or Ctrl+R that nothing in the screen took is taken and does nothing, as on Baker's own page (app.js; Shell's fix for Files
+  // and a system's page, 2026-12-21): left unhandled, the Mac app beeped, and Chrome reloaded Baker itself under the screen,
+  // unasked (F6). It never reloaded the frame, so a screen sees no change there (L3). Bubbling and last, as ⌫ above: the screen's
+  // own handlers have the key first and see it unmarked, as in a browser (D2). An Esc is not marked here: a screen's listener
+  // added after load (a sheet that listens once it opens) runs after this one, so focus closed on an Esc the screen used (C9,
+  // D2; 2026-12-21). In the Mac app such an Esc in focus may still beep.
+  lastOnWindow(() => addEventListener("keydown", (e) => {
+    if (!e.isTrusted || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+    if ((e.metaKey || e.ctrlKey) && e.code === "KeyR" && !e.shiftKey && !e.altKey) e.preventDefault();
+  }));
+  // A drag of files from outside Baker never reaches the screen (D2's sub-line, D10; PLAN.md, “Dropping files on the canvas”,
+  // owner 2026-12-21). Taken here first, on the window's capture, before any listener of the screen's: none of them sees it, and
+  // its default (opening the file in the frame) never runs. The page is told the drag's course ("filedrag": over, at most each
+  // 100 ms; leave, out of the frame; drop; end), with the point in the frame's pixels, never the files: in Chrome a drag that
+  // came in over a frame stays with it even once the page's catcher covers it (qa's control page, 2026-12-21; a move or a key after
+  // it says it is over, as Chrome fires no drop on a not-allowed place: ux (a), 2026-12-21), so the page
+  // shows its refused pill and lowers its catcher from these. Every place a frame takes a drag is refused (focus, Play, a
+  // system's previews), so no file needs to cross. A drag begun in the screen is its own and is left alone.
+  // What is used is held as this runs, so a screen's script can't hide the Files from it or move the point.
+  {
+    const getter = (C, name) => { const d = C && Object.getOwnPropertyDescriptor(C.prototype, name); return d && d.get; };
+    const dataOf = getter(typeof DragEvent === "function" ? DragEvent : null, "dataTransfer") || getter(typeof MouseEvent === "function" ? MouseEvent : null, "dataTransfer");
+    const stopNow = Event.prototype.stopImmediatePropagation, now = Date.now, xOf = getter(typeof MouseEvent === "function" ? MouseEvent : null, "clientX"), yOf = getter(typeof MouseEvent === "function" ? MouseEvent : null, "clientY");
+    let said = 0, held = false; // held: a drag was seen and its end not told yet
+    // Every drag from outside the screen is taken, whatever its types say: a real drag may not say Files, and a link or text dropped
+    // here would open in Baker's window and lose the page (the owner's Mac test of main e993d7d, 2026-12-21; H5). One begun in the
+    // screen (dragstart: its own text or list) is the screen's, left to it (D2), until it ends or the next press. Only a real one:
+    // a screen's script can make a dragstart, but not a trusted one (isTrusted can't be redefined), so it can't let a drop through.
+    // The page is told the drag began here ("began") and when it ends, so it shows nothing over Baker's own ground while the drag
+    // is carried there and takes nothing from it (ux, 2026-12-21).
+    let inside = false;
+    addEventListener("dragstart", (e) => {
+      if (!e.isTrusted) return;
+      inside = true;
+      send({ type: "filedrag", phase: "began", x: Number(xOf ? apply(xOf, e, []) : 0) || 0, y: Number(yOf ? apply(yOf, e, []) : 0) || 0 });
+    }, true);
+    for (const type of ["dragenter", "dragover", "dragleave", "drop", "dragend"]) addEventListener(type, (e) => {
+      if (inside) { if (type === "dragend") send({ type: "filedrag", phase: "end", x: 0, y: 0 }); return; } // the screen's own: its dragend reaches it
+      apply(stopNow, e, []);
+      if (type !== "dragleave" && type !== "dragend") { apply(prevent, e, []); try { apply(dataOf, e, []).dropEffect = "none"; } catch {} }
+      const x = Number(xOf ? apply(xOf, e, []) : 0) || 0, y = Number(yOf ? apply(yOf, e, []) : 0) || 0, w = innerWidth, hh = innerHeight;
+      if (type === "drop") return send({ type: "filedrag", phase: "drop", x, y });
+      if (type === "dragend") return send({ type: "filedrag", phase: "end", x, y });
+      if (type === "dragleave") { if (x <= 0 || y <= 0 || x >= w || y >= hh) send({ type: "filedrag", phase: "leave", x, y }); return; } // out of the frame, not between its layers
+      const t = apply(now, Date, []);
+      held = true;
+      if (t - said >= 100) { said = t; send({ type: "filedrag", phase: "over", x, y }); }
+    }, true);
+    for (const type of ["dragend", "pointerdown", "pointerup", "mousedown", "mouseup"]) addEventListener(type, () => { inside = false; }, true); // after the listener above, so a screen's own dragend is still its own there
+    // The first sign that a held drag is over (ux (a), 2026-12-21: the not-allowed pointer means Chrome fires no drop here): a move of
+    // the pointer, or a key, in the frame. Told once, and left to the screen as it was (not stopped, not held).
+    for (const type of ["pointermove", "mousemove", "keydown"]) addEventListener(type, (e) => {
+      if (!held) return;
+      held = false;
+      const key = type === "keydown", x = key ? 0 : Number(xOf ? apply(xOf, e, []) : 0) || 0, y = key ? 0 : Number(yOf ? apply(yOf, e, []) : 0) || 0;
+      send({ type: "filedrag", phase: key ? "key" : "move", x, y });
+    }, true);
+  }
   // Text that comes with no key while keys are kept: kept after them.
   addEventListener("beforeinput", (e) => {
     if (!editing || !catching || composing || pressing || e.inputType !== "insertText" || typeof e.data !== "string" || !e.cancelable) return;
@@ -868,6 +999,13 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
       playStyle = style;
       document.head.append(style);
       watch.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+      const t = before; before = null; // a tap this document took before it was played
+      if (t) tapAt(t.x, t.y);
+    } else if (m.type === "tap") {
+      // A tap pressed before this document was ready (focus: the frame took no pointer yet), given now at its point (frame px):
+      // on a linked layer it goes there, as a tap does; anywhere else it is answered as a missed tap (the hint), never dropped
+      // (F6). The screen's own handlers are not sent an event of Baker's making (D2): only Baker's part of the tap is played.
+      if (playing && typeof m.x === "number" && typeof m.y === "number" && Number.isFinite(m.x) && Number.isFinite(m.y)) tapAt(m.x, m.y);
     } else if (m.type === "links") {
       send({ type: "boxes", seq: m.seq, boxes: playing ? linkBoxes() : [] });
     } else if (m.type === "linkmap") {
@@ -923,6 +1061,11 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
       document.head.append(editing.style);
       el.setAttribute("contenteditable", "true"); el.setAttribute("spellcheck", "false"); el.setAttribute("data-bk-editing", "");
       for (const id of editing.keep) find(id)?.setAttribute("contenteditable", "false");
+      // What the system's script made inside it, in no markup, sits as a kept element does: never typed into or written.
+      seeText(textWatch.takeRecords());
+      const made = madeParts(el, (t) => markupText.has(t), editing.keep);
+      editing.made = made;
+      for (const m of made.elements) m.setAttribute("contenteditable", "false");
       const at = m.at && typeof m.at.x === "number" && typeof m.at.y === "number" ? m.at : null;
       place(at ? "caret" : "all", at && at.x, at && at.y);
       // What was typed since the editing was asked for, as the shell held it; then what this frame got itself, after "flush".
@@ -946,7 +1089,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
         // "stop". 10 s is a safety, for a shell gone for good.
         finishing = { m, timer: setTimeout(() => { const f = finishing; finishing = null; if (f) finishNow(f.m, []); }, 10000) };
         send({ type: "finishing", n: m.n });
-      } else finishNow(m, []);
+      } else { if (finishing) { clearTimeout(finishing.timer); finishing = null; } finishNow(m, []); } // finishNow's own flush must run
     } else if (m.type === "late") {
       if (finishing && finishing.m.n === m.n) { const f = finishing; finishing = null; clearTimeout(f.timer); finishNow(f.m, Array.isArray(m.keys) ? m.keys : []); }
     } else if (m.type === "caret") {
@@ -1047,7 +1190,8 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
       // The box a layer would have set Absolute as the toggle sets it (its static parent relative, left and top where it is), asked
       // once, when the designer turns Absolute on: the write they asked for. Never asked by inspect, which only reads (C8). Tried
       // for a moment and put back exactly, the layer's and the parent's style attributes as they were; measured as inspect's box
-      // is, with its turns off. [w, h, absW, absH], or null when there is no such element or it is Absolute already.
+      // is, with its turns off. [w, h, absW, absH, mcW, mcH] (mc: with width max-content too), or null when there is no such element
+      // or it is Absolute already.
       const el = find(m.id), par = el?.parentElement, cs = el && getComputedStyle(el);
       if (!el || /absolute|fixed/.test(cs.position)) return send({ type: "absbox", seq: m.seq, box: null });
       const was = el.getAttribute("style"), pwas = par ? par.getAttribute("style") : null, lift = !!par && getComputedStyle(par).position === "static";
@@ -1061,7 +1205,10 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
         el.style.setProperty("left", `${o.x - pr.x - (par ? par.clientLeft : 0)}px`, "important");
         el.style.setProperty("top", `${o.y - pr.y - (par ? par.clientTop : 0)}px`, "important");
         const b = el.getBoundingClientRect();
-        box = [o.width, o.height, b.width, b.height];
+        // And with width: max-content, for a layer that hugs its content (Q1): what keeps it hugging where the Absolute box would wrap.
+        el.style.setProperty("width", "max-content", "important");
+        const c = el.getBoundingClientRect();
+        box = [o.width, o.height, b.width, b.height, c.width, c.height];
       } finally {
         el.setAttribute("style", was ?? ""); if (was === null) el.removeAttribute("style");
         if (lift) { par.setAttribute("style", pwas ?? ""); if (pwas === null) par.removeAttribute("style"); }
@@ -1130,7 +1277,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
         const now = w ? r.width : r.height, prop = w ? "width" : "height", dim = (b) => (w ? b.width : b.height);
         const fit = dim(trial(prop, "fit-content")), auto = dim(trial(prop, "auto"));
         const near = (a, b) => Math.abs(a - b) < 0.5, main = flex && w === row;
-        if (abs) return near(now, fit) ? "hug" : "fixed";
+        if (abs) return near(now, fit) || near(now, dim(trial(prop, "max-content"))) ? "hug" : "fixed"; // max-content: what Absolute writes to keep a hug (Q1)
         if (main && parseFloat(cs.flexGrow) > 0) return "fill";
         if (!main && near(now, auto) && auto > fit + 0.5) return "fill";
         return near(now, fit) ? "hug" : "fixed";
@@ -1211,6 +1358,13 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
 const EMPTY_TEXT = ':where([data-bk-empty])::after { content: "\\200b"; }\n'
   + ":where(span, a, label, b, strong, i, em, u, s, small, sup, sub, mark, code, abbr, cite, q, time):where([data-bk-empty]) { display: inline-block; min-width: 1em; }";
 
+// A screen's own scroll bars are hidden in its frame, as a phone hides them, so a scrollable layer keeps its whole width, and it
+// still scrolls by wheel and trackpad (owner, 2026-12-21: “the layer show scroll bar on the canvas, this should be hidden because
+// the bar create unwanted space on the scrollable UI frame”, “Hide everywhere”: the canvas, Play and focus). Both engines:
+// scrollbar-width for Chrome and newer WebKit, ::-webkit-scrollbar for the Mac app's older WebKit. Important, so a screen's own
+// scroll bar rule doesn't bring the room back. In the frame's copy only: no save or export has it (D3, C8).
+const NO_SCROLLBARS = "* { scrollbar-width: none !important; }\n::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }";
+
 /** The markup a frame renders: the source, stamped with ids, themed, with the probe. */
 function frameMarkup(screen, theme, token) {
   const copy = screen.doc.cloneNode(true);
@@ -1253,6 +1407,7 @@ function frameMarkup(screen, theme, token) {
     copy.head.append(font);
   }
   if (copy.querySelector("[data-bk-empty]")) copy.head.append(Object.assign(copy.createElement("style"), { textContent: EMPTY_TEXT }));
+  copy.head.append(Object.assign(copy.createElement("style"), { textContent: NO_SCROLLBARS })); // last in the head: no scroll bar takes room
   return `<!doctype html>\n${root.outerHTML}`;
 }
 
@@ -1373,7 +1528,7 @@ function heard(frame, type, source) {
 // but no drawing's: neither a stray load nor a document to check or read (createFrame, drawingUntilLoad). Show again
 // (renderFrame) draws the screen once more.
 const PARKED = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'">`;
-function park(frame) { frame.parked = true; unport(frame); frame.iframe.srcdoc = PARKED; }
+function park(frame) { frame.parked = true; unport(frame); frame.iframe.setAttribute("data-probe-wait", ""); frame.iframe.srcdoc = PARKED; } // a parked page has no probe: no pointer
 // The bridge key (item BK; owner, 2026-12-17): each document the probe says "ready" for is sent one MessageChannel port, by the
 // window, with its token; the probe's first listener takes it and stops it, so no screen script sees it, and from then on the
 // bridge's traffic goes over that port both ways. A message sent to the frame before its port is there waits (outbox), and goes
@@ -1388,6 +1543,7 @@ function connect(frame, source) {
   port1.onmessage = (e) => { const from = frame.iframe.contentWindow; if (frame.port === port1 && from) dispatchEvent(new MessageEvent("message", { data: e.data, origin: "null", source: from })); };
   source.postMessage({ bk: frame.token, type: "port" }, "*", [port2]);
   for (const m of (frame.outbox || []).splice(0)) port1.postMessage(m);
+  if (frame.heldTap) sendTap(frame); // after "play", which waited in the outbox
 }
 /** Close the frame's port; its waiting messages go too, unless keep (a document of the same drawing gets them: put back, or
  *  loaded again). A question waiting is asked again by renderFrame. */
@@ -1481,6 +1637,10 @@ export function createFrame(screen, theme) {
   const watch = watchBlocks(iframe);
   iframe.addEventListener("load", () => { if (!frame.drawing && !frame.parked) watch.loaded(frame); }); // a load Baker did not cause: before drawingUntilLoad's own listener, so its drawing is still set; a parked page's is Baker's
   drawingUntilLoad(frame);
+  // Until its document's probe says "ready", a frame takes no pointer, so a drag from outside never lands on a document with no
+  // probe (the blank one before the screen's, which the page can't reach: the frame is sandboxed) and opens in Baker's window
+  // (the owner's Mac test, 2026-12-21). The pointer goes to the page meanwhile, where every outside drag is marked.
+  iframe.setAttribute("data-probe-wait", "");
   iframe.srcdoc = frameMarkup(screen, theme, token);
   return frame;
 }
@@ -1516,6 +1676,7 @@ export function renderFrame(frame) {
     byToken.set(frame.token, frame);
     frame.made = madeWith();
     drawingUntilLoad(frame);
+    frame.iframe.setAttribute("data-probe-wait", ""); // no pointer until the new document's probe says "ready" (createFrame)
     frame.iframe.srcdoc = frameMarkup(frame.screen, frame.theme, frame.token);
     // A question the previous document had not answered is asked again of this one, once it is there.
     for (const w of waiting.values()) if (w.frame === frame) w.post();
@@ -1551,6 +1712,25 @@ export function restoreElement(screen, id, html) {
   return el;
 }
 
+// A tap in focus pressed before the frame's document was ready (it takes no pointer until its probe says "ready", so the press
+// reached the page; before that it reached a document not yet playing, which dropped it in silence: F6). The latest one only is
+// kept, and given to the frame at its "ready", at the same point, however long that takes; a frame let go (focus left, or the
+// screen changed) takes it with it (destroyFrame). The coordinator's ruling, 2026-12-21; no time limit since check-all on 9daf66b,
+// where under a whole run's load "ready" can come more than a second after the tap.
+export function holdTap(frame, x, y) {
+  if (!finite(x) || !finite(y)) return;
+  frame.heldTap = { x, y }; // given at the frame's next "ready" (connect), never to the document it replaces
+}
+/** A tap the page took for a frame that is ready (its pointer reached the page, not the frame): sent now, behind "play". */
+export function tapFrame(frame, x, y) {
+  if (finite(x) && finite(y)) toFrame(frame, { bk: frame.token, type: "tap", x, y });
+}
+function sendTap(frame) {
+  const t = frame.heldTap;
+  frame.heldTap = null;
+  if (t) toFrame(frame, { bk: frame.token, type: "tap", x: t.x, y: t.y });
+}
+
 /** Make a frame playable, as a prototype: a tap on a linked layer calls onGo with what it names (a screen's file without
  *  ".html", or "back"). Asked again on every load, since a new document starts still. */
 export function play(frame, onGo, { onMiss = null, onScrolled = null, onEscape = null } = {}) {
@@ -1561,6 +1741,7 @@ export function play(frame, onGo, { onMiss = null, onScrolled = null, onEscape =
 }
 
 export function destroyFrame(frame) {
+  frame.heldTap = null; // a tap held for it is dropped with it (holdTap)
   frame.letGo = true; for (const end of [...(frame.renderWaits || [])]) end(); // a render waiting for its load ends now, uncounted (renderFrame)
   clearTimeout(checks.get(frame)?.timer); checks.delete(frame); settleCheck(frame); // its check is no longer due
   live.delete(frame.iframe.contentWindow);
@@ -1740,7 +1921,7 @@ addEventListener("message", (e) => {
   if (m.type === "ready") { // { bk, type } and nothing else; the document gets its port (not when parked, or drawn again by before())
     if (Object.keys(m).length !== 2) return;
     heard(frame, "ready", e.source);
-    if (!frame.parked && frame.token === m.bk) connect(frame, e.source);
+    if (!frame.parked && frame.token === m.bk) { frame.iframe.removeAttribute("data-probe-wait"); connect(frame, e.source); }
     return;
   }
   if (e.isTrusted) return; // posted by the frame's window: only "ready" comes that way (item BK); the rest is relayed from its port
@@ -1748,6 +1929,7 @@ addEventListener("message", (e) => {
   if (m.type === "go") { if (frame.onGo && typeof m.to === "string" && /^[a-z0-9][a-z0-9-]{0,80}$/.test(m.to)) frame.onGo(m.to); return; }
   if (m.type === "miss") { const b = cleanBoxes(m.boxes); if (frame.onMiss && b && finite(m.moved) && m.moved >= 0) frame.onMiss(b, m.moved); return; }
   if (m.type === "scrolled") { frame.onScrolled?.(); return; }
+  if (m.type === "filedrag") { const d = dragOf(m, ["bk", "type", "phase", "x", "y"], frame.iframe); if (d) fileDrag?.(frame, d.phase, d.x, d.y); return; } // { bk, type, phase, x, y } and nothing else
   if (m.type === "key") { if (m.key === "Escape" && Object.keys(m).length === 3) frame.onEscape?.(); return; } // { bk, type, key } and nothing else
   if (m.type === "text") { const t = frame.onText && m.n === frame.editN && cleanText(m); if (t) frame.onText(t); return; }
   // Keys that reached a frame with no text edited (see the probe's keep): the page places them (app.js, its hold).
@@ -1756,7 +1938,12 @@ addEventListener("message", (e) => {
   if (m.type === "finishing") { if (Object.keys(m).length === 3 && m.n === frame.editN) toFrame(frame, { bk: frame.token, type: "late", n: m.n, keys: plainKeys(finishingHook?.(frame) || []) }); return; }
   // The frame took the editing: any key that reached the page first has been passed on by now (input goes before this
   // message), so it may press what it got itself.
-  if (m.type === "took") { if (Object.keys(m).length === 2) toFrame(frame, { bk: frame.token, type: "flush" }); return; }
+  if (m.type === "took") { // its "flush" waits while a press that may end its editing is pending (pressPending)
+    if (Object.keys(m).length !== 2) return;
+    if (frame.pressing) frame.flushDue = true;
+    else toFrame(frame, { bk: frame.token, type: "flush" });
+    return;
+  }
   const w = waiting.get(m.seq);
   if (!w || w.frame !== frame) return;
   waiting.delete(m.seq);
@@ -1773,7 +1960,7 @@ addEventListener("message", (e) => {
     .map(([family, weight, style]) => [family.trim().replace(/^(["'])(.*)\1$/, "$2"), weight.trim().slice(0, 20), style.trim().slice(0, 20)])); // [family, weight, style], short strings
   else if (m.type === "tokens") w.resolve(cleanTokens(m, w.props || []));
   else if (m.type === "inherited") w.resolve(cleanInherited(m, w.props || []));
-  else if (m.type === "absbox" && Object.keys(m).length === 4 && (m.box === null || (Array.isArray(m.box) && m.box.length === 4 && m.box.every(finite)))) w.resolve(m.box && { w: m.box[0], h: m.box[1], absW: m.box[2], absH: m.box[3] }); // { bk, type, seq, box }: send() adds bk
+  else if (m.type === "absbox" && Object.keys(m).length === 4 && (m.box === null || (Array.isArray(m.box) && m.box.length === 6 && m.box.every(finite)))) w.resolve(m.box && { w: m.box[0], h: m.box[1], absW: m.box[2], absH: m.box[3], mcW: m.box[4], mcH: m.box[5] }); // { bk, type, seq, box }: send() adds bk
   else if (m.type === "shown" && Object.keys(m).length === 4 && (m.shown === true || m.shown === false || m.shown === null)) w.resolve(m.shown); // { bk, type, seq, shown }: send() adds bk
   else w.resolve(null);
 });
@@ -1841,6 +2028,20 @@ const cleanKeys = (keys) => {
   return out.length ? out : null;
 };
 let strayKeys = null, finishingHook = null;
+/** Files dragged in over a frame (the probe's "filedrag"): the page raises its catcher over the frames (app.js). */
+let fileDrag = null;
+const DRAG_PHASES = ["over", "leave", "drop", "end", "move", "key", "began"]; // began: a drag the screen began itself (its probe saw a trusted dragstart)
+/** A frame's word about a drag of files, exactly `keys` (a screen's frame: bk, type, phase, x, y; a system's preview: bkPreviewDrag,
+ *  phase, x, y), the point a finite number in the frame's pixels. → { phase, x, y } with the point in the window's (the frame
+ *  may be scaled), or null. */
+export function dragOf(m, keys, iframe) {
+  const own = Object.keys(m);
+  if (own.length !== keys.length || !keys.every((k) => own.includes(k)) || !DRAG_PHASES.includes(m.phase)) return null;
+  if (typeof m.x !== "number" || typeof m.y !== "number" || !Number.isFinite(m.x) || !Number.isFinite(m.y) || Math.abs(m.x) > 1e6 || Math.abs(m.y) > 1e6) return null;
+  const r = iframe.getBoundingClientRect(), k = r.width / (iframe.clientWidth || r.width || 1) || 1;
+  return { phase: m.phase, x: r.left + ((iframe.clientLeft || 0) + m.x) * k, y: r.top + ((iframe.clientTop || 0) + m.y) * k };
+}
+export const onFileDrag = (fn) => { fileDrag = fn; };
 /** What the page kept for the text a frame is ending (keys typed before the press that reached the page after its "finish" was
  *  sent): fn(frame) → keys, as app.js holds them; asked by the frame's "finishing". */
 export const onFinishing = (fn) => { finishingHook = fn; };
@@ -1855,7 +2056,18 @@ export const caretText = (frame, how, x, y) => toFrame(frame, { bk: frame.token,
  *  the "edit" it follows (whenDrawn keeps the order). */
 export function finishText(frame, at = null) { // at: the time of the press that ends it, when a press does (the probe's stamp)
   const n = frame.editN;
-  whenDrawn(frame, () => toFrame(frame, { bk: frame.token, type: "finish", n, ...(Number.isFinite(at) ? { at } : {}) }));
+  whenDrawn(frame, () => {
+    toFrame(frame, { bk: frame.token, type: "finish", n, ...(Number.isFinite(at) ? { at } : {}) });
+    frame.pressing = 0; frame.flushDue = false; // a flush held for the press is dropped: the finish sorts the keys by the press's time
+  });
+}
+/** A press that may end this frame's editing is pending (app.js, onPick): a "took" from the frame meanwhile holds its "flush"
+ *  until the press is done (pressDone) or the frame is sent its "finish" (finishText), which drops it. */
+export function pressPending(frame) { frame.pressing = (frame.pressing || 0) + 1; }
+export function pressDone(frame) {
+  if (!frame?.pressing || --frame.pressing > 0 || !frame.flushDue) return;
+  frame.flushDue = false;
+  toFrame(frame, { bk: frame.token, type: "flush" });
 }
 /** The editing ends on the frame's document (it is drawn again from its source after an edit). */
 export function stopText(frame) {
@@ -1884,10 +2096,13 @@ function cleanMeasure(d) {
 }
 
 // A question is posted once the frame's document can hear it (whenDrawn), and its time to answer starts then: a timeout is a
-// frame that did not answer, never one that was being drawn.
-function ask(frame, message, timeout = 1000) {
+// frame that did not answer, never one that was being drawn. until (a time, ms since the epoch): the wait for the drawing counts
+// too, so a frame never drawn ends as a timeout by then. Only a caller that holds the designer's presses meanwhile gives it
+// (app.js, Create component; coordinator, 2026-12-21: the hold is bounded).
+function ask(frame, message, timeout = 1000, { until = 0 } = {}) {
   return new Promise((resolve) => {
     const id = ++seq, w = { frame, resolve, props: message.props, timer: 0, posts: 0 };
+    if (until) setTimeout(() => { if (waiting.delete(id)) resolve(null); }, Math.max(0, until - Date.now()));
     w.post = () => {
       clearTimeout(w.timer);
       const mine = ++w.posts; // asked again (the frame drawn again meanwhile): only the latest one is sent
@@ -1996,11 +2211,11 @@ export async function tokensOf(frame, el, props, colors = false) {
 }
 /** Whether a source element is drawn in its frame: false when it or what holds it is display:none, true when drawn (of any size),
  *  null when the frame did not answer or doesn't have it. */
-export async function shownOf(frame, el) {
+export async function shownOf(frame, el, opts) { // opts: { until }, as ask takes it
   const id = frame.screen.ids.get(el);
-  return id ? ask(frame, { type: "shown", id }) : null;
+  return id ? ask(frame, { type: "shown", id }, 1000, opts) : null;
 }
-/** The box a layer would have set Absolute (see the probe's "absbox"): { w, h, absW, absH }, or null when the frame did not
+/** The box a layer would have set Absolute (see the probe's "absbox"): { w, h, absW, absH, mcW, mcH }, or null when the frame did not
  *  answer within 250 ms, doesn't have it, or it is Absolute already. Asked only by the Absolute toggle, never by inspect (C8). */
 export async function absBoxOf(frame, el) {
   const id = frame.screen.ids.get(el);
@@ -2009,16 +2224,16 @@ export async function absBoxOf(frame, el) {
 /** What a layer inherits from the elements around it in its screen, as their CSS writes it: { property: value | null }, null
  *  where the body or the page declares it (a frame's body has the same), or null if the frame did not answer. The sheets go as
  *  for tokensOf. */
-export async function inheritedOf(frame, el, props) {
+export async function inheritedOf(frame, el, props, opts) { // opts: { until }, as ask takes it
   const id = frame.screen.ids.get(el);
   if (!id) return null;
   const message = { type: "inherited", id, props };
   if (frame.sheetsFor !== frame.token && frame.sheetUrls?.length) { message.sheets = await sheetsFor(frame.sheetUrls); frame.sheetsFor = frame.token; }
-  let r = await ask(frame, message);
+  let r = await ask(frame, message, 1000, opts);
   if (r && !r.values && r.need.length && frame.sheetsFor !== frame.token + "|asked") {
     frame.sheetUrls = r.need;
     const token = frame.token;
-    r = await ask(frame, { ...message, sheets: await sheetsFor(r.need) });
+    r = await ask(frame, { ...message, sheets: await sheetsFor(r.need) }, 1000, opts);
     frame.sheetsFor = r?.values ? token : token + "|asked";
   }
   return r && r.values ? r.values : null;
@@ -2043,12 +2258,13 @@ export async function rectsOf(frame, els) {
 }
 
 /** Where a source element is drawn in the frame: { x, y, width, height } in frame px, or null. */
-export async function rectOf(frame, el) {
+export async function rectOf(frame, el, opts) { // opts: { until }, as ask takes it
   const id = frame.screen.ids.get(el);
-  const rects = id && (await ask(frame, { type: "rects", ids: [id] }));
+  const rects = id && (await ask(frame, { type: "rects", ids: [id] }, 1000, opts));
   const r = rects && rects[0];
   return r ? { x: r[0], y: r[1], width: r[2], height: r[3] } : null;
 }
 
 // The page a parked frame is given, for the design system page's previews too (system-editor.js readyOf): one parked page.
 export { PARKED };
+export { NO_SCROLLBARS }; // the design system page's previews hide theirs by the same rule (system-editor.js, previewDoc)

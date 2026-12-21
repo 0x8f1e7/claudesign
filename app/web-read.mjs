@@ -162,73 +162,45 @@ const SIGN_IN_HOST = /^(?:login|signin|sso|auth|accounts?|idp)\./i;
 const toSignIn = (u) => SIGN_IN_HOST.test(u.hostname) || SIGN_IN_PATH.test(decodeURIComponentSafe(u.pathname));
 function decodeURIComponentSafe(s) { try { return decodeURIComponent(s); } catch { return s; } }
 const HTML_TYPES = new Set(["text/html", "application/xhtml+xml"]), TEXT_TYPES = new Set(["text/plain", "text/markdown", "text/x-markdown"]);
-const RAW_TYPES = new Set(["text/xml", "application/xml"]); // readRaw's too: a sitemap
 const fail = (reason) => Object.assign(new Error(reason), { webReason: reason });
 
 /** Read one page. address: from webAddress. Answers { address, host, title, text, chars, cut: false | "chars" | "bytes" },
  *  with hidden: true only when hiddenFlag holds (left out otherwise), or { address, host, reason } with one of WEB_REASONS:
  *  `hidden` when nothing is visible and the hidden text holds a word, even past the 1 MB cut; then `too-large` (cut at 1 MB)
  *  or `no-words`. Never throws.
- *  opts (the checks only, in this process): lookup, a stand-in for dns.lookup; connected(ip, port), told before each connection.
- *  opts for a whole-site read (web-site.mjs; none of them changes a phase 1 read): signal, an AbortSignal that ends the read
- *  as `stopped`; host, the site's host (hostOf): a redirect to any other is `off-site`, with `other`, its host; site: a 429 or
- *  503 is `slow-down`; ms, a shorter time limit; before(hop), awaited before each redirect is followed (the site's request
- *  count and its turn; it throws to refuse); gate(), awaited just before every connection, first and redirects alike, with
- *  nothing awaited between it and the request going out (the site's floor between sends, measured when they leave); raw: the answer also carries `html`, the markup read (its links), and `url`, where the
- *  redirects ended. */
-export function readPage(address, opts = {}) {
-  return guarded(address, opts, (got, host) => {
-    const read = got.kind === "html" ? pageText(got.body) : { title: "", text: plainText(got.body), hiddenChars: 0, hiddenWords: false };
-    const raw = opts.raw ? { url: got.url, ...(got.kind === "html" ? { html: got.body } : {}) } : {};
-    if (!read.text) return { address, host, reason: read.hiddenWords ? "hidden" : got.cutBytes ? "too-large" : "no-words", ...raw };
-    let text = read.text, cut = got.cutBytes ? "bytes" : false;
-    if (text.length > WEB.chars) { text = cutAt(text, WEB.chars); cut = "chars"; }
-    return { address, host, title: read.title, text, chars: text.length, cut, ...(hiddenFlag(read.text.length, read.hiddenChars) ? { hidden: true } : {}), ...raw };
-  });
-}
-/** A file that is not a page, read as text through the same guard, limits and options (a site's rules and sitemaps,
- *  web-site.mjs): { address, host, body, url } (the body to 1 MB, its type text, XML or unsaid; anything else `not-a-page`), or
- *  { address, host, reason }. Never throws. */
-export function readRaw(address, opts = {}) {
-  return guarded(address, { ...opts, rawTypes: true }, (got, host) => ({ address, host, body: got.body, url: got.url }));
-}
-/** The guard and the time limit around one read; `use` makes the answer from what was fetched. */
-async function guarded(address, opts, use) {
-  const host = hostOf(address), started = Date.now(), ms = opts.ms ?? (TEST?.ms || WEB.ms);
+ *  opts (the checks only, in this process): lookup, a stand-in for dns.lookup; connected(ip, port), told before each connection. */
+export async function readPage(address, opts = {}) {
+  const host = hostOf(address), started = Date.now(), ms = TEST?.ms || WEB.ms;
   const lookup = opts.lookup || ((name) => dns.promises.lookup(name, { all: true, verbatim: true }));
-  let timer, live = null, onAbort = null;
+  let timer, live = null;
   // Once the read has ended (its answer, or the time is up), nothing more is asked: a name still resolving connects nowhere.
   const gate = { over: false, hold: (r) => { if (gate.over) r.destroy(); else live = r; } };
-  const deadline = new Promise((_, reject) => {
-    const end = (why) => { gate.over = true; live?.destroy(); reject(fail(why)); };
-    timer = setTimeout(() => end("timeout"), ms);
-    if (opts.signal) { if (opts.signal.aborted) end("stopped"); else opts.signal.addEventListener("abort", (onAbort = () => end("stopped")), { once: true }); }
-  });
-  deadline.catch(() => {});
+  const deadline = new Promise((_, reject) => { timer = setTimeout(() => { gate.over = true; live?.destroy(); reject(fail("timeout")); }, ms); });
   try {
     if (readsOff(new URL(address))) throw fail("off"); // before offline: the reason is that this Baker reads nothing (F6)
     if (!hasOutsideAddress()) throw fail("offline"); // known here without sending anything
-    const got = await Promise.race([fetchPage(address, lookup, opts.connected, gate, opts), deadline]);
-    return { ...use(got, host), ms: Date.now() - started };
+    const got = await Promise.race([fetchPage(address, lookup, opts.connected, gate), deadline]);
+    const read = got.kind === "html" ? pageText(got.body) : { title: "", text: plainText(got.body), hiddenChars: 0, hiddenWords: false };
+    if (!read.text) return { address, host, reason: read.hiddenWords ? "hidden" : got.cutBytes ? "too-large" : "no-words", ms: Date.now() - started };
+    let text = read.text, cut = got.cutBytes ? "bytes" : false;
+    if (text.length > WEB.chars) { text = cutAt(text, WEB.chars); cut = "chars"; }
+    return { address, host, title: read.title, text, chars: text.length, cut, ...(hiddenFlag(read.text.length, read.hiddenChars) ? { hidden: true } : {}), ms: Date.now() - started };
   } catch (e) {
-    return { address, host, reason: e?.webReason || "unreachable", ...(e?.other ? { other: e.other } : {}), ms: Date.now() - started };
+    return { address, host, reason: e?.webReason || "unreachable", ms: Date.now() - started };
   } finally {
     gate.over = true;
     clearTimeout(timer);
-    if (onAbort) opts.signal.removeEventListener("abort", onAbort);
     live?.destroy();
   }
 }
 /** Text cut at n code units, never in the middle of a surrogate pair. */
-export const cutAt = (s, n) => { let t = s.slice(0, n); if (/[\ud800-\udbff]$/.test(t)) t = t.slice(0, -1); return t.trimEnd(); };
+const cutAt = (s, n) => { let t = s.slice(0, n); if (/[\ud800-\udbff]$/.test(t)) t = t.slice(0, -1); return t.trimEnd(); };
 
-async function fetchPage(address, lookup, connected, gate, how = {}) {
+async function fetchPage(address, lookup, connected, gate) {
   let url = new URL(address);
   for (let hop = 0; ; hop++) {
     const port = Number(url.port) || (url.protocol === "https:" ? 443 : 80);
     const name = url.hostname.replace(/^\[|\]$/g, "");
-    if (hop > 0 && how.before) await how.before(hop); // a site's pace and count, for each redirect followed
-    if (gate.over) throw fail("timeout");
     if (readsOff(url)) throw fail("off"); // each redirect too, before its name is resolved
     // Every address the name resolves to is checked; the connection goes to the first, and only to it.
     let found;
@@ -240,7 +212,6 @@ async function fetchPage(address, lookup, connected, gate, how = {}) {
     if (found.some((a) => !net.isIP(a?.address) || (blockedAddress(a.address) && !testAllows(a.address, port)))) throw fail("private");
     if (gate.over) throw fail("timeout");
     const ip = found[0].address, family = net.isIP(ip);
-    if (how.gate) { await how.gate(); if (gate.over) throw fail("timeout"); } // a site's floor between sends: nothing awaits between it and the send
     connected?.(ip, port);
     const res = await new Promise((resolve, reject) => {
       const lib = url.protocol === "https:" ? https : http;
@@ -262,16 +233,14 @@ async function fetchPage(address, lookup, connected, gate, how = {}) {
       if (next.protocol !== "http:" && next.protocol !== "https:") throw fail("unreachable");
       if (next.username || next.password || toSignIn(next)) throw fail("sign-in");
       next.hash = "";
-      if (how.host && hostOf(next.href) !== how.host) throw Object.assign(fail("off-site"), { other: hostOf(next.href) }); // a site's read never leaves its host
       url = next;
       continue;
     }
     if (status === 401 || status === 403 || status === 407) { res.destroy(); throw fail("sign-in"); }
     if (status === 404 || status === 410) { res.destroy(); throw fail("not-found"); }
-    if (how.site && (status === 429 || status === 503)) { res.destroy(); throw fail("slow-down"); } // the site asks Baker to slow down
     if (status < 200 || status >= 300) { res.destroy(); throw fail("unreachable"); }
     const type = String(res.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
-    const kind = HTML_TYPES.has(type) ? "html" : TEXT_TYPES.has(type) || (how.rawTypes && RAW_TYPES.has(type)) ? "text" : type ? null : "sniff";
+    const kind = HTML_TYPES.has(type) ? "html" : TEXT_TYPES.has(type) ? "text" : type ? null : "sniff";
     if (!kind) { res.destroy(); throw fail("not-a-page"); }
     const { bytes, cutBytes } = await readBody(res);
     if (kind === "sniff" && bytes.subarray(0, 4096).includes(0)) throw fail("not-a-page");
@@ -284,7 +253,7 @@ async function fetchPage(address, lookup, connected, gate, how = {}) {
       if (lt >= 0 && lt > body.lastIndexOf(">")) body = body.slice(0, lt);
     }
     const looksHtml = kind === "html" || (kind === "sniff" && /<(?:!doctype|html|head|body|p|div|title)\b/i.test(body.slice(0, 4096)));
-    return { kind: looksHtml ? "html" : "text", body, cutBytes, url: url.href };
+    return { kind: looksHtml ? "html" : "text", body, cutBytes };
   }
 }
 /** The body, decompressed, up to WEB.bytes: what is past that is not read (cutBytes). */
@@ -384,7 +353,7 @@ const SEEN = Object.freeze({ name: "", sem: false, gone: false, vis: false, tiny
 
 /** A start tag's attributes as HTML reads them (s: the tag after its name, before its ">"): lower-case names, the first of a
  *  name kept, values as written. */
-export function attrsOf(s) {
+function attrsOf(s) {
   const a = new Map(), n = s.length, space = (c) => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f";
   let i = 0;
   while (i < n) {

@@ -43,6 +43,10 @@ export const OVERRIDES = "data-bk-overrides";
 // file's own structure, in D3's list): its value's name; none is the default. Part of the tie, so every write-out keeps it, it is
 // never an override (data-bk-*), and Detach takes it away.
 export const VARIANT = "data-bk-variant";
+// The instance is of the file's design system, not of a frame of the file (canvas-ds-library-contract.md §2, 3C; owner, 2026-12-20,
+// "yes to all, take the recommendations"): "system" fills and follows it only from the file's copy of that component. Part of the
+// tie as data-bk-variant is: never an override, carried by every write-out, right after data-bk-instance; Detach takes it away.
+export const SRC = "data-bk-src";
 const LAYER = "data-layer";
 export const COMPONENT_NAME = /^[A-Z][A-Za-z0-9]{0,39}$/;
 
@@ -171,7 +175,7 @@ export function formOf(el, body = null) {
 /** The tie an instance carries (its id in the screen, its component, its overrides, and its key when it has one) moved to the
  *  element that replaces it. */
 const carry = (from, to, key) => {
-  for (const name of [LAYER, INSTANCE, VARIANT, OVERRIDES]) if (from.hasAttribute(name)) to.setAttribute(name, from.getAttribute(name)); else to.removeAttribute(name);
+  for (const name of [LAYER, INSTANCE, SRC, VARIANT, OVERRIDES]) if (from.hasAttribute(name)) to.setAttribute(name, from.getAttribute(name)); else to.removeAttribute(name);
   if (key == null) to.removeAttribute(OF); else to.setAttribute(OF, key);
 };
 
@@ -319,7 +323,7 @@ export function detach(wrap, bodyOf = () => null) {
   });
   for (const el of [wrap, ...wrap.querySelectorAll(`[${OF}]`)]) if (el === wrap || ownerOf(el) === wrap) { el.removeAttribute(OF); }
   for (const { el, key } of inner) if (key != null) el.setAttribute(OF, key);
-  wrap.removeAttribute(INSTANCE); wrap.removeAttribute(VARIANT); wrap.removeAttribute(OVERRIDES);
+  wrap.removeAttribute(INSTANCE); wrap.removeAttribute(SRC); wrap.removeAttribute(VARIANT); wrap.removeAttribute(OVERRIDES);
 }
 
 /** Figma's keep rule for a variant made in the file, chosen over an instance's own changes (canvas-free-variants-spec.md §3.4,

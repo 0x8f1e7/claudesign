@@ -1,0 +1,131 @@
+// A file's own pictures (C9 step 1; PLAN.md, “Dropping files on the canvas (owner, 2026-12-21)”, and “Fills: gradient, image,
+// video”, decisions 1 and 4). One rule for whoever takes a picture in: the store's route (/api/file/asset), the HTML export
+// (⌘E, which carries them inline) and Shell's zip v2 on import. Pure: no I/O, nothing of dev-server's.
+//
+// A picture lives in its file's folder as assets/<name>, one copy however many screens and revisions use it, and a screen names
+// it as /_asset/<name>, with no host and never as data: (decision 1; the address, the coordinator's contract of 2026-12-21, as
+// /_blob/ names a design system's). <name> is <slug>-<hash>.<ext>:
+//   slug  the original file's name, lower case, accents dropped, [a-z0-9] runs joined by "-", 1–40 characters; "picture" if none
+//   hash  the first 16 hex characters of the SHA-256 of the bytes: the same picture is kept once
+//   ext   what the bytes are, never what the name says: png, jpg, gif, webp or svg
+// An SVG is taken only when nothing in it runs or reaches out (svgRuns): the server's own gate (strip-code.mjs runsCode), read
+// the way the round check reads a screen, and the few things an SVG document adds.
+
+import crypto from "node:crypto";
+import { runsCode, readRefs, readCss } from "./renderer/src/strip-code.mjs";
+
+/** A picture's largest size: 10 MB (decision 4). */
+export const PICTURE_MAX = 10 * 1024 * 1024;
+const NAME_SOURCE = String.raw`[a-z0-9]+(?:-[a-z0-9]+)*-[a-f0-9]{16}\.(?:png|jpg|gif|webp|svg)`;
+/** A stored picture's name: flat, [a-z0-9.-], at most 62 characters. */
+export const PICTURE_NAME = new RegExp(`^${NAME_SOURCE}$`);
+/** What each kind is served as. */
+export const PICTURE_TYPES = { png: "image/png", jpg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml" };
+
+/** A file's name as the designer is told it: no control or direction characters, cut between characters at 80. */
+export function shownName(original) {
+  const clean = [...String(original ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim()];
+  return clean.length ? clean.slice(0, 80).join("") : "This file";
+}
+const megabytes = (bytes) => String(Math.ceil((bytes / (1024 * 1024)) * 10) / 10);
+/** The words for each refusal, with the file's name (W1, W4). */
+export const PICTURE_SAID = {
+  type: (name) => `${shownName(name)} isn’t a picture Claudesign can add. Pictures can be PNG, JPG, GIF, WebP or SVG.`,
+  size: (name, bytes) => `${shownName(name)} is ${megabytes(bytes)} MB. A picture can be up to 10 MB.`,
+  code: (name) => `${shownName(name)} has code in it, so it can’t be added.`,
+};
+
+const starts = (b, bytes, at = 0) => bytes.every((x, i) => b[at + i] === x);
+const ascii = (b, text, at = 0) => starts(b, [...text].map((c) => c.charCodeAt(0)), at);
+/** The start of an SVG document: an optional byte-order mark, XML declaration, comments and a doctype with no internal subset, then <svg. */
+const SVG_START = /^\uFEFF?\s*(?:<\?xml\s[^?>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*|<!DOCTYPE\s+svg\b[^>[]*>\s*)*<svg[\s>]/;
+/** An address an SVG may hold: a part of itself, or a raster picture inside it. Anything else reaches out of the picture. */
+const INSIDE = /^(?:#|data:image\/(?:png|jpeg|gif|webp)[;,])/i;
+
+/** True when an SVG's text runs anything or reaches outside itself: today's gate (scripts, handlers, script addresses, a style's
+ *  code), a foreignObject, an entity or an internal doctype subset, a stylesheet instruction, an animation of an address or a
+ *  handler, an address that is not a fragment or a raster data picture, a url() that is not one, @import and image-set().
+ *  It fails closed: it reads the text, not a tree, so "href=" in words is refused too. */
+export function svgRuns(text) {
+  const t = String(text);
+  if (runsCode(t)) return true;
+  if (/<foreignObject[\s/>]/i.test(t) || /<!ENTITY/i.test(t) || /<!DOCTYPE[^>]*\[/i.test(t) || /<\?xml-stylesheet/i.test(t)) return true;
+  const plain = readRefs(t);
+  if (/attributeName\s*=\s*["']?\s*(?:[\w.-]+:)?(?:href|src|on)/i.test(plain)) return true;
+  for (const m of plain.matchAll(/(?:^|[^\w.-])(?:[\w.-]+:)?(?:href|src)\s*=\s*(["']?)\s*/gi)) {
+    const rest = plain.slice(m.index + m[0].length);
+    if (m[1] && rest.startsWith(m[1])) continue; // an empty address
+    if (!INSIDE.test(rest)) return true;
+  }
+  const css = readCss(t);
+  for (const m of css.matchAll(/url\s*\(\s*["']?\s*/gi)) if (!INSIDE.test(css.slice(m.index + m[0].length))) return true;
+  return /@import|image-set\s*\(/i.test(css);
+}
+
+/** What the bytes are: { kind } (png, jpg, gif, webp, svg), or { refuse } ("type", "size" or "code"). By the bytes, never a name. */
+export function checkPicture(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : null;
+  if (!b || !b.length) return { refuse: "type" };
+  if (b.length > PICTURE_MAX) return { refuse: "size" };
+  if (starts(b, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return { kind: "png" };
+  if (starts(b, [0xff, 0xd8, 0xff])) return { kind: "jpg" };
+  if (ascii(b, "GIF87a") || ascii(b, "GIF89a")) return { kind: "gif" };
+  if (b.length >= 12 && ascii(b, "RIFF") && ascii(b, "WEBP", 8)) return { kind: "webp" };
+  let text;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(b); } catch { return { refuse: "type" }; }
+  if (!/<svg[\s>]/.test(text)) return { refuse: "type" };
+  if (svgRuns(text)) return { refuse: "code" }; // an SVG that runs is told so, whatever stands before its <svg>
+  return SVG_START.test(text) ? { kind: "svg" } : { refuse: "type" };
+}
+
+/** The slug of a file's name: its last part without its extension, accents dropped, lower case [a-z0-9] runs joined by "-". */
+export function pictureSlug(original) {
+  const base = String(original ?? "").split(/[\\/]/).pop().replace(/\.[A-Za-z0-9]{1,5}$/, "");
+  const slug = base.replace(/[đĐ]/g, "d").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 40).replace(/-+$/, "");
+  return slug || "picture";
+}
+
+/** The name a picture is kept by: { name, kind, hash }, or { refuse, why } with the refusal's words (PICTURE_SAID). */
+export function pictureName(bytes, originalName) {
+  const checked = checkPicture(bytes);
+  if (checked.refuse) return { refuse: checked.refuse, why: PICTURE_SAID[checked.refuse](originalName, bytes?.length || 0) };
+  const hash = crypto.createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+  return { name: `${pictureSlug(originalName)}-${hash}.${checked.kind}`, kind: checked.kind, hash };
+}
+
+// ── References in a screen ──
+// A screen names a picture by /_asset/<name>: root-relative, with no host, as a design system's pictures are named by /_blob/<id>
+// (folder.mjs). It works wherever the screen is drawn (a frame's <base> is Baker's root), and it doesn't name the file, so a move,
+// a rename and a duplicate keep it. A reference is the whole address, wherever it stands (src, srcset, url(), words): the same
+// anchored reading as /_blob/ in the export. Never with a host before it, and only a name of the store's form.
+/** Where the server serves a picture, and how a screen names it: PICTURE_PATH + name. */
+export const PICTURE_PATH = "/_asset/";
+const ASSET_REF = /(?<![\w.~:/%-])\/_asset\/([a-z0-9.-]+)/g;
+/** The address a screen uses for a stored picture. */
+export const pictureSrc = (name) => PICTURE_PATH + name;
+
+/** html with each picture's whole address (/_asset/<name>) replaced by to(name) (a string), or kept where to(name) gives nothing.
+ *  Only names of the store's form (PICTURE_NAME) are offered. */
+export function replacePictureRefs(html, to) {
+  return String(html).replace(ASSET_REF, (all, name) => { const by = PICTURE_NAME.test(name) ? to(name) : null; return typeof by === "string" && by ? by : all; });
+}
+/** Every picture a screen names, each once, in the order first named: the names of the store's form. */
+export function pictureRefs(html) {
+  const seen = new Set();
+  replacePictureRefs(html, (name) => { seen.add(name); return null; });
+  return [...seen];
+}
+
+/** How the designer knows a picture a screen names: the alt of the first <img> whose address it is, as shownName cleans it, or
+ *  null when there is none (a background, a srcset only, an empty alt). For the page's words about a picture that is missing. */
+export function pictureShown(html, name) {
+  for (const tag of String(html).match(/<img\b[^>]*>/gi) || []) {
+    if (!replacePictureRefs(tag, (n) => (n === name ? "\u0000" : null)).includes("\u0000")) continue;
+    const m = tag.match(/[\s"'/]alt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
+    const alt = m ? readRefs(m[1] ?? m[2] ?? m[3] ?? "") : "";
+    const shown = shownName(alt);
+    if (alt.trim() && shown !== "This file") return shown;
+    return null;
+  }
+  return null;
+}

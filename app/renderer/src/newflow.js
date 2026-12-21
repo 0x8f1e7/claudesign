@@ -216,7 +216,7 @@ export function initNewFlow(dialog, deps) {
       const away = !r.stop && row.again !== undefined && !!deps.away?.(ref);
       if (r.stop || away) {
         if (row.why === "code-left") deps.log?.("build left out for code", `${row.file}: not built again, ${away ? "another file was opened" : "the build was stopped"}`);
-        row.status = "skipped"; row.why = ""; row.note = away ? AWAY : ""; continue;
+        row.status = "skipped"; row.why = ""; row.note = away ? (deps.awayWhy?.(ref) || AWAY) : ""; continue; // why the file in front changed, from Canvas's awayWords; AWAY until that lands
       }
       row.status = "building"; row.why = ""; render(false); // this call's reason replaces the flow call's, "" included
       try {

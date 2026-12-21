@@ -77,6 +77,37 @@ const REMOTE_URL = /url\(\s*["']?(?:https?:)?\/\//i;
 // it changes at every start and is never written to a file, a save, an export or a sync (D3).
 const FONT_KEY = crypto.randomBytes(16).toString("hex");
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\\/]/g, "\\$&");
+/** baker.json's text as a system's own: the object, or an Error saying what is wrong with it (readSystem's checks, one rule
+ *  with a publish to the system's artifact and its read-back). A component's rootClass is checked where the component is read. */
+export function bakerOf(raw) {
+  const need = (ok, why) => { if (!ok) throw new Error(why); return ok; };
+  let baker;
+  try { baker = JSON.parse(raw); } catch { throw new Error("baker.json is not valid JSON"); }
+  need(baker && typeof baker === "object" && !Array.isArray(baker), "baker.json is not an object");
+  need(baker.devices === undefined || (Array.isArray(baker.devices) && baker.devices.length && baker.devices.length <= LIMITS.devices), "baker.json: devices must be a short list");
+  for (const d of baker.devices || []) need(d && typeof d === "object" && /^[a-z0-9][a-z0-9-]{0,19}$/.test(d.id) && str(d.name, 40) && Number.isInteger(d.width) && Number.isInteger(d.height) && d.width >= 200 && d.width <= 4000 && d.height >= 200 && d.height <= 4000,
+    "baker.json: a device needs an id, a name and a whole width and height between 200 and 4000");
+  need(new Set((baker.devices || []).map((d) => d.id)).size === (baker.devices || []).length, "baker.json: two devices share an id");
+  need(baker.layerPrefix === undefined || /^[A-Za-z_][A-Za-z0-9_-]{0,30}$/.test(baker.layerPrefix), "baker.json: layerPrefix must be the start of a class name");
+  need(baker.standIn === undefined || /^data-[a-z][a-z0-9-]{0,30}$/.test(baker.standIn), "baker.json: standIn must be a data-… attribute");
+  const frameVars = baker.frameVars === undefined ? {} : baker.frameVars;
+  need(frameVars && typeof frameVars === "object" && !Array.isArray(frameVars) && Object.keys(frameVars).length <= 8
+    && Object.entries(frameVars).every(([k, v]) => /^--[a-z][a-z0-9-]{0,40}$/.test(k) && typeof v === "string" && /^\d{1,3}px$/.test(v)), "baker.json: frameVars must be a few custom properties with a length in px, like { \"--safe-top\": \"54px\" }");
+  const previewNotes = baker.previewNotes === undefined ? "" : baker.previewNotes;
+  need(typeof previewNotes === "string" && previewNotes.length <= 400 && /^[A-Za-z0-9 .,#>_-]*$/.test(previewNotes), "baker.json: previewNotes must be a short list of plain selectors, like \"p.cap, figcaption, thead\"");
+  need(baker.rules === undefined || (typeof baker.rules === "string" && RULES.name.test(baker.rules)), "baker.json: rules must be a .md or .txt file beside it");
+  return baker;
+}
+/** The rules file a baker.json names, beside it: its name, and the most of it a publish carries (what a model reads of it is
+ *  LIMITS.text; the cap is a document's). */
+export const RULES = Object.freeze({ name: /^[A-Za-z0-9_][A-Za-z0-9._-]*\.(md|txt)$/, max: LIMITS.doc });
+/** A system's property schemas (props/<Component>.props.json beside project/): the one rule for what is one, read here and by
+ *  a publish to the system's artifact and its read-back (dev-server.mjs, CARRIED): its folder, a file's name, how many are
+ *  taken (the first, by name), and whether a file's text is one (JSON with a nodes list, within the size cap). */
+export const PROPS = Object.freeze({
+  folder: "props", name: /^[A-Za-z][A-Za-z0-9]{0,59}\.props\.json$/, max: LIMITS.components,
+  ok(raw) { if (typeof raw !== "string" || raw.length > LIMITS.json) return false; try { const j = JSON.parse(raw); return !!j && Array.isArray(j.nodes); } catch { return false; } },
+});
 
 /** Read one design-system folder: { profile, notes }, or an Error saying what is wrong with it. Also used to check a folder before it is taken in. */
 export async function readSystem(dir, id, { types, under }) {
@@ -154,34 +185,18 @@ export async function readSystem(dir, id, { types, under }) {
 
   // ── What only Baker needs.
   const bakerRaw = await fs.readFile(path.join(dir, "baker.json"), "utf8").catch(() => null);
-  let baker = {};
-  if (bakerRaw != null) { try { baker = JSON.parse(bakerRaw); } catch { throw new Error("baker.json is not valid JSON"); } }
-  need(baker && typeof baker === "object" && !Array.isArray(baker), "baker.json is not an object");
-  need(baker.devices === undefined || (Array.isArray(baker.devices) && baker.devices.length && baker.devices.length <= LIMITS.devices), "baker.json: devices must be a short list");
-  const devices = baker.devices === undefined ? DEVICES : baker.devices.map((d) => {
-    need(d && typeof d === "object" && /^[a-z0-9][a-z0-9-]{0,19}$/.test(d.id) && str(d.name, 40) && Number.isInteger(d.width) && Number.isInteger(d.height) && d.width >= 200 && d.width <= 4000 && d.height >= 200 && d.height <= 4000,
-      "baker.json: a device needs an id, a name and a whole width and height between 200 and 4000");
-    return { id: d.id, name: d.name.trim(), width: d.width, height: d.height, rootStyle: {} };
-  });
-  need(new Set(devices.map((d) => d.id)).size === devices.length, "baker.json: two devices share an id");
-  need(baker.layerPrefix === undefined || /^[A-Za-z_][A-Za-z0-9_-]{0,30}$/.test(baker.layerPrefix), "baker.json: layerPrefix must be the start of a class name");
-  need(baker.standIn === undefined || /^data-[a-z][a-z0-9-]{0,30}$/.test(baker.standIn), "baker.json: standIn must be a data-… attribute");
+  const baker = bakerRaw != null ? bakerOf(bakerRaw) : {};
+  const devices = baker.devices === undefined ? DEVICES : baker.devices.map((d) => ({ id: d.id, name: d.name.trim(), width: d.width, height: d.height, rootStyle: {} }));
   // What a screen's frame sets for the system's own variables: a frame is a picture of a device, with no real status bar
   // or home indicator, so the space the system keeps for them (its safe areas) is said here, once, for every screen.
   const frameVars = baker.frameVars === undefined ? {} : baker.frameVars;
-  need(frameVars && typeof frameVars === "object" && !Array.isArray(frameVars) && Object.keys(frameVars).length <= 8
-    && Object.entries(frameVars).every(([k, v]) => /^--[a-z][a-z0-9-]{0,40}$/.test(k) && typeof v === "string" && /^\d{1,3}px$/.test(v)), "baker.json: frameVars must be a few custom properties with a length in px, like { \"--safe-top\": \"54px\" }");
   const frameStyle = Object.entries(frameVars).map(([k, v]) => `;${k}:${v}`).join("");
   // What in a component's preview is a note about it, not the component (a caption, a table's headings, a remark): as
   // selectors. Baker leaves these out when it shows a preview, so the page is the components alone. The files are not
   // touched: the notes stay for whoever reads them, the model among them.
   const previewNotes = baker.previewNotes === undefined ? "" : baker.previewNotes;
-  need(typeof previewNotes === "string" && previewNotes.length <= 400 && /^[A-Za-z0-9 .,#>_-]*$/.test(previewNotes), "baker.json: previewNotes must be a short list of plain selectors, like \"p.cap, figcaption, thead\"");
   let rules = "";
-  if (baker.rules !== undefined) {
-    need(typeof baker.rules === "string" && /^[A-Za-z0-9_][A-Za-z0-9._-]*\.(md|txt)$/.test(baker.rules), "baker.json: rules must be a .md or .txt file beside it");
-    rules = (await fs.readFile(path.join(dir, baker.rules), "utf8").catch(() => need(false, `baker.json: ${baker.rules} can't be read`))).slice(0, LIMITS.text).trim();
-  }
+  if (baker.rules !== undefined) rules = (await fs.readFile(path.join(dir, baker.rules), "utf8").catch(() => need(false, `baker.json: ${baker.rules} can't be read`))).slice(0, LIMITS.text).trim();
   const declared = baker.components && typeof baker.components === "object" && !Array.isArray(baker.components) ? baker.components : {};
 
   // ── Components: a folder each, with guidelines and a live preview. The Cover is the system's own front page, not a component.
@@ -197,7 +212,7 @@ export async function readSystem(dir, id, { types, under }) {
     const prefix = baker.layerPrefix, find = prefix && new RegExp(`(?:^|[\\s"'\`.])(${escapeRe(prefix)}[A-Za-z0-9_-]*)`);
     const rootClass = said || (find && ((doc.match(find) || [])[1] || ((preview || "").replace(/<!--[\s\S]*?-->/g, "").match(find) || [])[1])) || null;
     // doc, summary, example and markup are only ever read by a model: each as quietReference gives it (owner, 2026-12-17).
-    components.push({ name: d.name, rootClass, doc: quietReference(doc), preview: preview != null ? `${base}components/${d.name}/preview.html` : null, summary: quietReference(summaryOf(doc)), example: quietReference(exampleOf(preview, rootClass)), markup: quietReference(exampleOf(preview, rootClass, LIMITS.markup)) });
+    components.push({ name: d.name, rootClass, blurb: summaryOf(doc), doc: quietReference(doc), preview: preview != null ? `${base}components/${d.name}/preview.html` : null, summary: quietReference(summaryOf(doc)), example: quietReference(exampleOf(preview, rootClass)), markup: quietReference(exampleOf(preview, rootClass, LIMITS.markup)) });
   }
 
   // ── What a model is told: the system's name and components, Baker's rules for screens if given, else the start of the brand book.
@@ -247,11 +262,10 @@ ${scripts.map((f) => `<script src="${base}${f}"></script>`).join("\n")}
   // states and texts are, as the system's own authors wrote them down. Baker derives none; a system without them
   // gets the generic properties only. A schema is data: read as JSON, served as JSON, never run.
   const schemaNames = [];
-  for (const e of (await fs.readdir(path.join(dir, "props"), { withFileTypes: true }).catch(() => [])).sort((x, y) => (x.name < y.name ? -1 : 1))) {
-    if (!e.isFile() || !/^[A-Za-z][A-Za-z0-9]{0,59}\.props\.json$/.test(e.name) || schemaNames.length >= LIMITS.components) continue;
-    const raw = await fs.readFile(path.join(dir, "props", e.name), "utf8").catch(() => null);
-    let ok = false; try { const j = JSON.parse(raw); ok = !!j && Array.isArray(j.nodes) && raw.length <= LIMITS.json; } catch {}
-    if (ok) schemaNames.push(e.name); else notes.push(`props/${e.name} is not a property schema; left out`);
+  for (const e of (await fs.readdir(path.join(dir, PROPS.folder), { withFileTypes: true }).catch(() => [])).sort((x, y) => (x.name < y.name ? -1 : 1))) {
+    if (!e.isFile() || !PROPS.name.test(e.name) || schemaNames.length >= PROPS.max) continue;
+    const raw = await fs.readFile(path.join(dir, PROPS.folder, e.name), "utf8").catch(() => null);
+    if (PROPS.ok(raw)) schemaNames.push(e.name); else notes.push(`props/${e.name} is not a property schema; left out`);
   }
   const schemaBase = `/profiles/${id}/props/`;
   // A font's keyed address, and a served stylesheet with each url(…) that names one of the system's fonts put there: tokens.json's
@@ -294,7 +308,8 @@ ${scripts.map((f) => `<script src="${base}${f}"></script>`).join("\n")}
         if (previews.has(rel)) { const body = await text(rel, LIMITS.preview); return body == null ? null : { body, type: "text/plain; charset=utf-8" }; }
         return scripts.includes(rel) || fonts.has(rel) ? under(project, rel) : null;
       },
-      info: async () => ({ release, components: components.map((c) => ({ name: c.name, rootClass: c.rootClass, starter: null, preview: c.preview })), tokens, tokenUsage, tokenFamilies,
+      // A component's summary: its README's first sentence in the system's words, for Insert's hover (never a model's text).
+      info: async () => ({ release, components: components.map((c) => ({ name: c.name, rootClass: c.rootClass, starter: null, preview: c.preview, summary: c.blurb })), tokens, tokenUsage, tokenFamilies,
         from: { layout: "design-system artifact", lastChange: index.lastChange && typeof index.lastChange === "object" ? { by: str(String(index.lastChange.by ?? ""), 200), at: str(String(index.lastChange.at ?? ""), 40), via: str(String(index.lastChange.via ?? ""), 120), note: str(String(index.lastChange.note ?? ""), 280) } : null } }),
       // For the file editor's picker: an icon group's SVGs as markup to put in a screen, every other picture by its address.
       async assets() {

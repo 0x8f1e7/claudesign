@@ -14,6 +14,7 @@ import { ACTION_TARGET, wordsFor, sayFor } from "./model-words.mjs";
 import { initSettings, keepCut, homePath } from "./settings.js";
 import { initFirstRun } from "./first-run.js";
 import { chatgptSite } from "./settings-models.js";
+import { cut28, nameList, pictureShown, pictureEntry } from "./missing-words.mjs";
 
 /** "3 minutes ago", for a card. */
 function ago(iso) {
@@ -26,8 +27,82 @@ function ago(iso) {
   return "just now";
 }
 
+// Pictures an import of a file's zip left out, and pictures a duplicate couldn't copy (ux, shell-zip-v2-words-ux.md, 2026-12-21;
+// the server's leftOut.pictures and missingPictures, [{ screen, name?, src, shown?, reason }], shell df4c6c5). The list rule and
+// the words both sides use are missing-words.mjs's, shared with Canvas's save and ⌘E lines (app.js, MISSING_WORDS); the
+// sentences here are Shell's own. A picture is named by its alt (`shown`), else it is “A picture” and never named in the cut
+// list; a screen by its label (`name`), else its stem made readable, never empty quotes (W3). Counts are entries, so one picture on two screens
+// is 2; a name is listed once. The text cuts names at 28 with “…” and names two at most; the tooltip has every entry whole (V2).
+/** A refused picture's reason, as one and as several (ux §0). */
+const PICTURE_WHY = {
+  code: ["it has code in it", "they have code in them"],
+  size: ["it is larger than 10 MB", "they are larger than 10 MB"],
+  type: ["it isn’t a PNG, JPG, GIF, WebP or SVG", "they aren’t PNG, JPG, GIF, WebP or SVG pictures"],
+  unread: ["Claudesign could not read it", "Claudesign could not read them"],
+};
+const pictureReadable = (s) => { const t = s.replace(/^[-_]+/, "").replace(/[-_]+/g, " ").trim(); return t ? t[0].toUpperCase() + t.slice(1) : ""; };
+/** The screen an entry is on, as the designer reads it: its label, else its stem made readable (“Slug · State” for a state). */
+function pictureScreen(m) {
+  if (typeof m?.name === "string" && m.name.trim()) return m.name.trim();
+  const stem = String(m?.screen ?? "").split("/").pop().replace(/\.html$/, ""), at = stem.indexOf("--");
+  return (at > 0 ? [pictureReadable(stem.slice(0, at)), pictureReadable(stem.slice(at + 2))].filter(Boolean).join(" · ") : pictureReadable(stem)) || stem || "Screen";
+}
+/** One group's sentence. words: { one(pic, screen) with pic "" when unnamed, several(n, list) }. The text lists the names (each
+ *  once); the tooltip (cut false) lists every entry: “{shown}” on “{screen}”, or A picture on “{screen}”. */
+function pictureGroupSaid(list, words, cut) {
+  if (list.length === 1) return words.one(cut28(pictureShown(list[0]), cut), cut28(pictureScreen(list[0]), cut));
+  if (!cut) return words.several(list.length, list.map((m) => pictureEntry(m, pictureScreen(m))).join(", "));
+  const names = [...new Set(list.map(pictureShown).filter(Boolean))], unnamed = list.filter((m) => !pictureShown(m)).length;
+  return words.several(list.length, nameList(names, { cut: true, total: names.length + unnamed }));
+}
+const listed = (list) => (list ? `: ${list}` : "");
+const thePicture = (pic) => (pic ? `The picture “${pic}”` : "A picture");
+/** What an import left out of the pictures (ux §1): refused by reason, then those whose name couldn't be read, then those not in
+ *  the zip. → sentences. */
+function picturesLeftSaid(pictures, cut = true) {
+  const list = Array.isArray(pictures) ? pictures.filter((m) => m && typeof m === "object") : [], said = [];
+  for (const reason of ["code", "size", "type", "unread"]) {
+    const these = list.filter((m) => m.reason === reason), [one, several] = PICTURE_WHY[reason];
+    if (these.length) said.push(pictureGroupSaid(these, { one: (pic, screen) => `${pic ? `The picture “${pic}” on “${screen}”` : `A picture on “${screen}”`} was left out because ${one}.`, several: (n, l) => `${n} pictures were left out because ${several}${listed(l)}.` }, cut));
+  }
+  const unnamed = list.filter((m) => m.reason === "name").length; // it has no screen: counted, never named
+  if (unnamed) said.push(unnamed === 1 ? "1 picture was left out because Claudesign could not read its name." : `${unnamed} pictures were left out because Claudesign could not read their names.`);
+  const missing = list.filter((m) => m.reason === "missing");
+  if (missing.length) said.push(pictureGroupSaid(missing, { one: (pic, screen) => `${pic ? `The picture “${pic}” on “${screen}”` : `A picture on “${screen}”`} wasn’t in the zip, so it won’t show.`, several: (n, l) => `${n} pictures weren’t in the zip, so they won’t show${listed(l)}.` }, cut));
+  return said;
+}
+/** A duplicate's pictures it couldn't copy, for one file (ux §2): those its original doesn't keep, then those refused, by reason.
+ *  original: the original's title. → { text, full }, "" when there are none. */
+function copyPicturesSaid(missing, original) {
+  const list = Array.isArray(missing) ? missing.filter((m) => m && typeof m === "object") : [];
+  const say = (cut) => {
+    const said = [], gone = list.filter((m) => m.reason === "missing");
+    if (gone.length) said.push(pictureGroupSaid(gone, { one: (pic, screen) => `${thePicture(pic)} on “${screen}” isn’t kept in “${original}”, so it won’t show in either file.`, several: (n, l) => `${n} pictures aren’t kept in “${original}”, so they won’t show in either file${listed(l)}.` }, cut));
+    for (const reason of ["code", "size", "type", "unread"]) {
+      const these = list.filter((m) => m.reason === reason), [one, several] = PICTURE_WHY[reason];
+      if (these.length) said.push(pictureGroupSaid(these, { one: (pic, screen) => `${thePicture(pic)} on “${screen}” wasn’t copied because ${one}, so it won’t show in the copy.`, several: (n, l) => `${n} pictures weren’t copied because ${several}, so they won’t show in the copy${listed(l)}.` }, cut));
+    }
+    return said.join(" ");
+  };
+  return { text: say(true), full: say(false) };
+}
+/** Several files duplicated (ux §2): one sentence for every picture the copies couldn't take, listing the copies by name; the
+ *  tooltip has every entry, “{shown}” on “{screen}” in “{copy}”. made: the server's [{ name, missingPictures? }]. */
+function copiesPicturesSaid(made) {
+  const all = (made || []).flatMap((m) => (Array.isArray(m?.missingPictures) ? m.missingPictures.filter((p) => p && typeof p === "object").map((p) => ({ p, copy: String(m.name ?? "") })) : []));
+  const n = all.length;
+  if (!n) return { text: "", full: "" };
+  const head = `${n} ${n === 1 ? "picture" : "pictures"} couldn’t be copied, so ${n === 1 ? "it" : "they"} won’t show in the copies`;
+  const copies = [...new Set(all.map((e) => e.copy).filter(Boolean))];
+  return {
+    text: `${head}${listed(nameList(copies, { cut: true }))}.`,
+    full: `${head}: ${all.map(({ p, copy }) => `${pictureEntry(p, pictureScreen(p))}${copy ? ` in “${copy}”` : ""}`).join(", ")}.`,
+  };
+}
+
 /** deps: { h, projects(), recents(), thumbnail(ref) → { iframe, width, height, dispose } | null, open(ref), newFile(projectId), newFolder(),
- *    dialog, post, getJson, refusal, notify, refresh(), busy(test) → true if an open file it matches has unsaved edits (and says so),
+ *    dialog, post, getJson, refusal, notify, refresh(), busy(test) → true if a file it matches has unsaved edits or a model request
+ *    at work (and says so), busyWhy(test) → "unsaved", "request" or null (app.js's busyOf: which, so a row or a dialog says it),
  *    moved(from, to), gone(test), drafts() and saveFiles() (app.js's systemDrafts and saveOpenFiles: Settings saves first, 3.4),
  *    withReason(lead, why) (app.js: a failure's lead and its reason as its own sentence, the one join rule),
  *    asSentence(why) (app.js: a reason as a sentence, the rule withReason joins by; failedSentences groups by it) } */
@@ -327,7 +402,7 @@ export function initDashboard(root, deps) {
       const [kind, id] = [where.value.slice(0, where.value.indexOf(":")), where.value.slice(where.value.indexOf(":") + 1)];
       const label = options.find((o) => o.value === where.value).label;
       if (kind === "project") {
-        if (deps.busy(within(t))) return "It is open with unsaved edits. Save or undo them first.";
+        if (deps.busy(within(t))) return deps.busyWhy?.(within(t)) === "request" ? "It has a request in progress. Wait for it or stop it in its chat, then move it." : "It is open with unsaved edits. Save or undo them first.";
         const [project, sub] = id.split(":");
         const r = await call("/api/flow/move", { flow: t.ref, project });
         if (r.why) return withReason("It wasn’t moved.", r.why);
@@ -660,6 +735,7 @@ export function initDashboard(root, deps) {
   /** The plural of each reason that says “it” and reads the same for several: Shell's own, and the server's known ones (§2.2). */
   const PLURAL = new Map([
     ["It’s open with unsaved edits.", "They’re open with unsaved edits."],
+    ["It has a request in progress.", "They have requests in progress."],
     ["It’s read-only.", "They’re read-only."],
     ["It isn’t empty.", "They aren’t empty."],
     ["It’s in a folder you can only view.", "They’re in a folder you can only view."],
@@ -707,7 +783,7 @@ export function initDashboard(root, deps) {
         if (r.why) no(r.why); else done++;
         continue;
       }
-      if (deps.busy(within(t))) { no("It’s open with unsaved edits."); continue; }
+      if (deps.busy(within(t))) { no(deps.busyWhy?.(within(t)) === "request" ? "It has a request in progress." : "It’s open with unsaved edits."); continue; }
       const r = await call(...(t.kind === "file" ? ["/api/flow/delete", { flow: t.ref }] : ["/api/project/delete", { project: t.project.id }]));
       if (r.why) { no(r.why); continue; }
       deps.gone(within(t)); done++; trashed.push([r.data?.trashed, t.title]);
@@ -738,7 +814,7 @@ export function initDashboard(root, deps) {
       for (const t of all) {
         const no = (why) => failed.push({ title: t.title, why }); // each item left, said in one capped toast (failedSentences)
         if (kind === "project") {
-          if (deps.busy(within(t))) { no("It’s open with unsaved edits."); continue; }
+          if (deps.busy(within(t))) { no(deps.busyWhy?.(within(t)) === "request" ? "It has a request in progress." : "It’s open with unsaved edits."); continue; }
           const r = await call("/api/flow/move", { flow: t.ref, project: id });
           if (r.why) { no(r.why); continue; }
           deps.moved(t.ref, r.data.moved); done++;
@@ -767,7 +843,7 @@ export function initDashboard(root, deps) {
     for (const t of items) {
       if (t.kind !== "file") { no(t.title, "Only files can be duplicated."); continue; }
       if (t.project.readOnly) { no(t.title, "It’s in a folder you can only view."); continue; }
-      if (deps.busy(within(t))) { if (one) return; no(t.title, "It’s open with unsaved edits."); continue; } // a copy of the disk would leave those edits out (F6); one file: busy says so
+      if (deps.busy(within(t))) { if (one) return; no(t.title, deps.busyWhy?.(within(t)) === "request" ? "It has a request in progress." : "It’s open with unsaved edits."); continue; } // a copy of the disk would leave those edits out, or miss what a request is writing (F6); one file: busy says so
       go.push(t);
     }
     let made = [], refused = [];
@@ -802,14 +878,20 @@ export function initDashboard(root, deps) {
       const m = made[0], r = refused[0];
       if (m) {
         const t = items[0], place = [t.project.name, ...pathOf(t.project, t.place).map((x) => x.name)].join(" / ");
-        return notify(`“${m.name}” is a copy of “${m.title || t.title}”${shown.length ? "" : `, in ${place}`}.`);
+        const lead = `“${m.name}” is a copy of “${m.title || t.title}”${shown.length ? "" : `, in ${place}`}.`;
+        if (!m.missingPictures?.length) return notify(lead);
+        const lost = copyPicturesSaid(m.missingPictures, m.title || t.title); // the pictures it couldn't copy (ux §2)
+        return notify([lead, lost.text].filter(Boolean).join(" "), null, null, lost.full !== lost.text ? [lead, lost.full].filter(Boolean).join(" ") : "");
       }
       if (r) return notify(r.reason === "held" ? `“${r.title || items[0].title}” wasn’t duplicated. ${r.why}` : withReason(`“${r.title || items[0].title}” wasn’t duplicated.`, r.why));
       if (failed.length) return notify(withReason(`“${failed[0].title}” wasn’t duplicated.`, failed[0].why));
       return;
     }
-    const said = failedSentences("duplicated", failed, made.length ? `${made.length} ${made.length === 1 ? "file" : "files"} duplicated.` : "No files duplicated.");
-    notify(said.text, null, null, said.full !== said.text ? said.full : "");
+    const lead = made.length ? `${made.length} ${made.length === 1 ? "file" : "files"} duplicated.` : "No files duplicated.";
+    const lost = made.some((m) => m?.missingPictures?.length) ? copiesPicturesSaid(made) : null; // the pictures the copies couldn't take (ux §2)
+    const head = lost?.text ? `${lead} ${lost.text}` : lead, said = failedSentences("duplicated", failed, head);
+    const full = lost?.full ? `${lead} ${lost.full}${said.full.slice(head.length)}` : said.full; // the tooltip's lead lists every picture (full starts with head)
+    notify(said.text, null, null, full !== said.text ? full : "");
   }
   root.addEventListener("keydown", (e) => {
     if (e.target.closest("input, select, textarea") || e.altKey) return;
@@ -983,6 +1065,9 @@ export function initDashboard(root, deps) {
   /** Details (§2.3): what a system holds, where it came from, and the files that use it, each opened by a press. */
   function showSystem(s) {
     const line = (label, value) => value && h("tr", {}, h("th", {}, label), h("td", {}, value));
+    // What its import left out, kept beside “Came from” (shell-followups-spec.md §3.4; owner, 2026-12-20, "ok"): the toast's own
+    // words, uncut; the cell wraps (dialog td). No record, or one that isn't plain data, is no row (W3).
+    const left = leftOutOf(s.origin?.leftOut);
     const lc = s.lastChange, when = lc?.at ? new Date(lc.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
     const last = lc && [when, lc.by && `by ${lc.by}`, lc.via && lc.via !== lc.by && `via ${lc.via}`].filter(Boolean).join(" ");
     const used = s.usedBy || 0;
@@ -996,7 +1081,7 @@ export function initDashboard(root, deps) {
       more > 0 && h("p", { class: "more", role: "listitem" }, `and ${more} more`), hidden > 0 && h("p", { class: "more", role: "listitem" }, `and ${hidden} more you can’t open`));
     dialog.replaceChildren(h("form", { method: "dialog", class: "system-details" }, h("h2", {}, s.name),
       h("table", {}, h("tbody", {},
-        line("Release", s.release), line("Came from", cameFrom(s)), line("Last change", last), line("What changed", lc?.note),
+        line("Release", s.release), line("Came from", cameFrom(s)), line("When added", left && leftOutWords(left, false)), line("Last change", last), line("What changed", lc?.note),
         line("Themes", (s.themes || []).join(", ")), line("Screen sizes", (s.devices || []).join(", ")), line("Tokens", String(s.tokens || 0)),
         line("Components", (s.components || []).length ? `${s.components.length}: ${s.components.join(", ")}` : "None yet"),
         line("Used in", used === 1 ? "1 file" : used ? `${used} files` : "No file uses it yet."))),
@@ -1016,7 +1101,7 @@ export function initDashboard(root, deps) {
   let checklist = null; // the first-run list (4b.2, checklist.js), where it was loaded
   let shapeNow = { empty: false, key: "" }; // the view as last drawn, for the checklist's form (draw)
   const settings = initSettings({ h, dialog, post, refusal, notify, getJson: deps.getJson, me: deps.me, byPointer: () => byPointer, place: () => view.place, loadPlace, modelsChanged: deps.modelsChanged,
-    drafts: deps.drafts, saveFiles: deps.saveFiles, unsavedFiles: deps.unsavedFiles, restarted: deps.restarted, checklist: () => checklist });
+    drafts: deps.drafts, saveFiles: deps.saveFiles, hush: deps.hush, unsavedFiles: deps.unsavedFiles, restarted: deps.restarted, checklist: () => checklist });
   settings.onFoot((text) => { const el = root.querySelector("#claude-account span"); if (el && el.textContent !== text) el.textContent = text; });
   /** Where a model's action leads (S3 step 3.3, spec §4), read from ACTION_TARGET: Settings ▸ Accounts at the account's row, or
    *  Settings ▸ Models at the model (else the first ChatGPT-account model for sign-in-chatgpt, else the head and Add model).
@@ -1114,8 +1199,9 @@ export function initDashboard(root, deps) {
     const keys = Object.keys(byReason).filter((k) => byReason[k].length).sort((a, b) => byReason[b].length - byReason[a].length || LEFT_KEYS.indexOf(a) - LEFT_KEYS.indexOf(b));
     return [...keys.map((k) => byReason[k][0]), ...keys.flatMap((k) => byReason[k].slice(1))].slice(0, max);
   }
-  /** The server's leftOut and the page's own skips as one ({ count, reasons, names }), or null when nothing was left out or what
-   *  came isn't plain data (W3). Counts add; names are the server's first, up to 3, each the file's name only (W1). */
+  /** The server's leftOut (merged with the page's own skips there since shell-followups-spec.md §3.2), or what Details keeps,
+   *  as { count, reasons, names }; null when nothing was left out or what came isn't plain data (W3). Several parts: counts add;
+   *  names are the first part's first, up to 3, each the file's name only (W1). */
   function leftOutOf(...parts) {
     const got = parts.filter((p) => p && typeof p === "object" && Number.isInteger(p.count) && p.count > 0);
     if (!got.length) return null;
@@ -1191,11 +1277,11 @@ export function initDashboard(root, deps) {
       for (const el of dialog.querySelectorAll('[aria-describedby="system-status"]')) el.removeAttribute("aria-describedby");
       if (text && kind !== "wait" && by) { by.setAttribute("aria-describedby", "system-status"); by.focus(); }
     };
-    /** mine: what the page itself left out of a folder (folderFiles), merged with the server's leftOut (§4). */
-    const added = async (data, mine = null) => {
+    /** data.leftOut: what was left out, the page's own folder skips merged in by the server (shell-followups-spec.md §3.2). */
+    const added = async (data) => {
       dialog.close();
       await deps.systemsChanged(); await loadSystems();
-      const left = leftOutOf(data.leftOut, mine), notes = data.notes?.length ? count(data.notes.length, "note") + ": " + data.notes[0] : "";
+      const left = leftOutOf(data.leftOut), notes = data.notes?.length ? count(data.notes.length, "note") + ": " + data.notes[0] : "";
       if (!left) notify(`“${data.name}” was added. ${notes || "New files can use it now."}`); // nothing left out: as before (W3)
       else {
         // The add, what was left out, then the notes (§2); the message's tooltip is the whole of it with every name uncut (V2).
@@ -1292,9 +1378,10 @@ export function initDashboard(root, deps) {
       // Too many files, or too large together: a refusal, nothing added (§7); anything else thrown is the shared sentence.
       try { files = await folderFiles(folder.files); } catch (e) { return withReason(lead, e?.why === "count" ? "It has over 4,200 files, more than a design system can hold." : e?.why === "size" ? "Its files come to over 30 MB, more than a design system can hold." : ELSE); } finally { folder.value = ""; }
       if (!files.files.length) return "The folder has no files Claudesign can read.";
-      const r = await addRequest("/api/system/import", { files: files.files });
+      // What the page left behind goes with the files, so the server keeps the whole record (§3.2); none, and the body is as before.
+      const r = await addRequest("/api/system/import", files.left.count ? { files: files.files, left: files.left } : { files: files.files });
       if (r.why) return `${lead} ${r.why}`;
-      await added(r.data, files.left);
+      await added(r.data);
     }));
     zipFile.addEventListener("change", () => {
       const file = zipFile.files[0];
@@ -1482,10 +1569,11 @@ export function initDashboard(root, deps) {
     const r = sys.state === "matched" && sys.release?.file && sys.release?.here ? sys.release : null; // said only when the release differs
     return opened(made, r ? [`${quoted(made.name)} was last saved with ${sys.name} ${r.file}. This Claudesign has ${r.here}, so it shows with ${r.here}.`] : []);
   }
-  /** What was left out of the zip, in the designer's words (N3, N4): which screens and why, then how many other items. */
-  function leftOutSaid(left = {}) {
+  /** What was left out of the zip, in the designer's words (N3, N4): which screens and why, then which pictures (zip v2, ux §1),
+   *  then how many other items. cut false: the pictures named whole and every one listed, for the toast's tooltip (V2). */
+  function leftOutSaid(left = {}, cut = true) {
     const said = [], screens = Array.isArray(left.screens) ? left.screens : [];
-    const why = { code: ["it could run code", "they could run code"], size: ["it is larger than 2 MB", "they are larger than 2 MB"], page: ["it is on none of the file's pages", "they are on none of the file's pages"], unread: ["Claudesign could not read it", "Claudesign could not read them"] };
+    const why = { code: ["it could run code", "they could run code"], size: ["it is larger than 2 MB", "they are larger than 2 MB"], page: ["it is on none of the file’s pages", "they are on none of the file’s pages"], unread: ["Claudesign could not read it", "Claudesign could not read them"] };
     for (const reason of ["code", "size", "page", "unread", "name"]) {
       const these = screens.filter((s) => s?.reason === reason), n = these.length;
       if (!n) continue;
@@ -1494,15 +1582,17 @@ export function initDashboard(root, deps) {
       const names = these.map((s) => s.name).filter(Boolean), shown = names.slice(0, 3), more = n - shown.length;
       said.push(`${head} ${why[reason][n === 1 ? 0 : 1]}${shown.length ? `: ${shown.join(", ")}${more ? ` and ${more} more` : ""}` : ""}.`);
     }
+    said.push(...picturesLeftSaid(left.pictures, cut));
+    // Other items count the pictures no screen uses too, so they are what the file doesn't use, not what isn't part of a Baker file.
     const other = Number(left.other) || 0;
-    if (other) said.push(other === 1 ? "1 other item in the zip is not part of a Claudesign file and was left out." : `${other} other items in the zip are not part of a Claudesign file and were left out.`);
+    if (other) said.push(other === 1 ? "1 other item in the zip isn’t used by the file and was left out." : `${other} other items in the zip aren’t used by the file and were left out.`);
     return said;
   }
   /** The file is in the list: open it in a tab, then say what there is to say (nothing, when it all came in as it was). */
   async function opened(made, before = []) {
     await deps.open(made.created);
-    const said = [...before, ...leftOutSaid(made.leftOut)];
-    if (said.length) notify(said.join(" "));
+    const text = [...before, ...leftOutSaid(made.leftOut)].join(" "), full = [...before, ...leftOutSaid(made.leftOut, false)].join(" ");
+    if (text) notify(text, null, null, full !== text ? full : "");
   }
   /** No design system of this Baker matches the file's: leave it for now (checked: Baker never guesses), or use one of this
    *  Baker's. The file is already in its place, so the one button is Open; Esc or the backdrop leave it in the list, unopened. */
@@ -1544,7 +1634,8 @@ export function initDashboard(root, deps) {
     dialog.addEventListener("close", () => {
       dialog.removeEventListener("cancel", cancel); dialog.removeEventListener("keydown", keyed); dialog.removeEventListener("pointerdown", pressed); dialog.removeAttribute("aria-labelledby"); delete dialog.dataset.ring;
       if (done) return;
-      notify([n2, ...leftOutSaid(made.leftOut)].join(" ")); // left for now, in the list and not opened
+      const text = [n2, ...leftOutSaid(made.leftOut)].join(" "), full = [n2, ...leftOutSaid(made.leftOut, false)].join(" ");
+      notify(text, null, null, full !== text ? full : ""); // left for now, in the list and not opened
       root.querySelector("#import-file")?.focus();
     }, { once: true });
     dialog.showModal();
@@ -1554,12 +1645,42 @@ export function initDashboard(root, deps) {
   // The drop. Only a drag from outside the page (Files); a card's own drag is the pointer's, not HTML drag-and-drop. The ring
   // and the pill are one fixed layer over the main column: they take no room, and nothing under them moves (L1). Anywhere a
   // zip is not taken (the editor included), the pointer says so and the drop is held, so the window never opens what was dropped.
+  // Over the editor's own places (its bar and tabs, the Layers panel, the property panel, the tools, the view box, the zoom) the
+  // same layer, with no ring, is centred on the place and says where pictures go (canvas-image-drop-ux.md §0, §1.3, §3.2; owner,
+  // 2026-12-21). The canvas and the editor's chat are Canvas's, and the prompts take their own drop: whoever takes a drop calls
+  // preventDefault first, and this listener, in the bubble phase only, steps aside when it finds it done.
   const ring = h("span", { class: "ring" }), pill = h("span", { class: "pill" });
   const dropLayer = h("div", { class: "import-drop", "aria-hidden": "true" }, ring, pill);
-  let dropDepth = 0, dropMark = null;
-  /** What a drag over this element would do: null (not taken here), { readOnly }, or { project, sub, el? }. */
+  let dropDepth = 0, dropMark = null, dropBox = null; // dropBox: the editor's place the layer is over, or null for the Files column
+  /** Over Baker's own places beside the canvas: { refuse, region } (the pill's words, and the place it is centred on), or null
+   *  where Canvas or a prompt answers (the canvas, the editor's chat, a system's page, a prompt) or nothing is Shell's. */
+  function placeAt(target, view) {
+    const body = document.body.dataset;
+    if (view === "system") {
+      // A design system's tab. Its prompt takes files while the system can be changed (a running request included) and then
+      // takes the drag itself; a system that can only be viewed takes none (system-editor.js), and that reason comes first
+      // everywhere on the tab. Its chat says where files go; its bars say where its pictures come from; its page is Canvas's.
+      const side = document.getElementById("sys-side"), field = side?.querySelector("#sys-prompt");
+      const viewOnly = !!field && field.disabled && !side.querySelector("#sys-send.stop");
+      const region = target.closest("#sys-side, #toolbar, #zoom, #view-box");
+      if (!region) return null;
+      if (viewOnly) return { refuse: "You can only view this design system, so nothing can be added.", region };
+      if (region !== side) return { refuse: "A design system’s pictures come from its own files.", region };
+      return target.closest(".sys-prompt") ? null : { refuse: "Drop files on the prompt to send them with a request.", region };
+    }
+    if (view !== "editor" || target.closest("#prompt, #stage")) return null;
+    const refuse = body.role === "viewer" ? "This link is view only, so nothing can be added."
+      : body.access === "viewer" ? "You can only view this file, so nothing can be added." : "Drop pictures on the canvas to add them.";
+    if (target.closest("#left, #chat-resize")) { const left = document.getElementById("left"); return body.left === "layers" && left ? { refuse, region: left } : null; }
+    const region = target.closest("#toolbar, #side, #mode, #view-box, #zoom");
+    return region ? { refuse, region } : null;
+  }
+  /** What a drag over this element would do: null (not taken here), { readOnly }, { project, sub, el? }, or { refuse, region }. */
   function dropAt(target) {
-    if (document.body.dataset.view !== "dashboard" || !(target instanceof Element) || !root.contains(target)) return null;
+    if (!(target instanceof Element)) return null;
+    const view = document.body.dataset.view;
+    if (view === "editor" || view === "system") return placeAt(target, view);
+    if (view !== "dashboard" || !root.contains(target)) return null;
     const at = importHere();
     if (!at || !target.closest(".dash-main, .pick-bar")) return null;
     if (at.readOnly) return at;
@@ -1568,19 +1689,32 @@ export function initDashboard(root, deps) {
     return target.closest("header") ? null : at;
   }
   function placeDropLayer() {
-    const main = root.querySelector(".dash-main");
+    const main = dropBox || root.querySelector(".dash-main");
     if (!main) return;
     if (!dropLayer.isConnected) document.body.append(dropLayer);
     const r = viewRect(main), z = zoomOf(dropLayer); // the layer is drawn at the interface's zoom; the column's box is in the window's pixels
-    Object.assign(dropLayer.style, { left: `${r.left / z + 8}px`, top: `${r.top / z + 8}px`, width: `${r.width / z - 16}px`, height: `${r.height / z - 16}px` });
+    let left = r.left / z + 8, width = r.width / z - 16, top = r.top / z + 8, height = r.height / z - 16;
+    if (dropBox) {
+      // Only the part of the place inside the window counts, 8px in on every side: a place that runs past the window's edge
+      // (a panel wider than a narrow window) never takes the layer or the pill out of it.
+      const right = Math.min(left + width, innerWidth / z - 8), bottom = Math.min(top + height, innerHeight / z - 8);
+      left = Math.max(8, left); top = Math.max(8, top); width = Math.max(0, right - left); height = bottom - top;
+      // A place narrower than the pill's words (the zoom, the tools) widens the layer about its centre, kept 8px inside the window.
+      pill.style.maxWidth = "none";
+      const need = viewRect(pill).width / z + 32, room = innerWidth / z - 16;
+      pill.style.maxWidth = "";
+      if (width < need) { const mid = left + width / 2; width = Math.min(need, room); left = Math.min(Math.max(8, mid - width / 2), 8 + room - width); }
+    }
+    Object.assign(dropLayer.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${Math.max(0, height)}px` });
   }
   function showDrop(t) {
     const mark = t?.el || null;
     if (dropMark !== mark) { dropMark?.classList.remove("drop"); dropMark = mark; mark?.classList.add("drop"); }
     if (!t) return dropLayer.classList.remove("on");
-    if (!dropLayer.classList.contains("on")) placeDropLayer();
-    dropLayer.classList.toggle("no-ring", !!t.readOnly || !!t.el);
-    pill.textContent = t.readOnly ? "You can only view this folder, so nothing can be imported here." : `Drop to import into ${placeName(t.project, t.sub)}`;
+    dropLayer.classList.toggle("no-ring", !!t.readOnly || !!t.el || !!t.refuse);
+    pill.textContent = t.refuse || (t.readOnly ? "You can only view this folder, so nothing can be imported here." : `Drop to import into ${placeName(t.project, t.sub)}`);
+    const box = t.region || null;
+    if (!dropLayer.classList.contains("on") || box !== dropBox) { dropBox = box; placeDropLayer(); }
     dropLayer.classList.add("on");
   }
   const fileDrag = (e) => !!e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files");
@@ -1590,11 +1724,11 @@ export function initDashboard(root, deps) {
   addEventListener("resize", () => { if (dropLayer.classList.contains("on")) placeDropLayer(); });
   addEventListener("dragover", (e) => {
     if (!fileDrag(e)) return;
+    if (e.defaultPrevented) return showDrop(null); // a place with a drop of its own (a prompt's attach, Canvas's): its answer, not Shell's pill
     const t = dropAt(e.target);
     showDrop(t);
-    if (e.defaultPrevented) return; // a place with a drop of its own (the prompt's attach)
     e.preventDefault();
-    e.dataTransfer.dropEffect = t && !t.readOnly ? "copy" : "none";
+    e.dataTransfer.dropEffect = t && !t.readOnly && !t.refuse ? "copy" : "none"; // a refusal: the not-allowed pointer, and no drop fires
   });
   addEventListener("drop", (e) => {
     if (!fileDrag(e)) return;
@@ -1603,7 +1737,7 @@ export function initDashboard(root, deps) {
     showDrop(null);
     if (e.defaultPrevented) return;
     e.preventDefault();
-    if (!t || t.readOnly) return; // the pill said why
+    if (!t || t.readOnly || t.refuse) return; // the pill said why
     if (importing) return notify(`Wait for ${quoted(importing.name)} to finish importing.`);
     // In this order: one item, not a folder, then (takeZip) a .zip and not too large.
     const items = [...(e.dataTransfer.items || [])].filter((i) => i.kind === "file"), files = [...(e.dataTransfer.files || [])];
@@ -1646,6 +1780,27 @@ export function initDashboard(root, deps) {
   // animate its results (H1). A card that played its rise is still from then on, so moving or showing it again never replays it.
   let fresh = true; // the next draw makes every card anew: a view is opened
   let drawnQuery = ""; // the search the page was last drawn with
+  // The list's scroll as it was left (L5; Shell, 2026-12-20, check-reload-return case S): back from a file or a design system
+  // to the view it was opened from, the list is where it was, though show() makes the main area anew (`fresh`). It is read on
+  // each scroll while the dashboard shows (a hidden list reads 0), and put back by the draw that places the new main area, in
+  // the same task, so before the first paint and with no jump (L1); the file left is then brought into view if the list
+  // changed. A view opened from the side bar, a crumb or a card starts at the top (L5's new selection), and a scroll kept for
+  // another view is forgotten there. Not kept across a reload: no rule asks for it.
+  let leftAt = null, backTo = null; // { key, top }: the list's scroll as last read; the one the next draw of its view puts back (+ ref, the file left)
+  const placeKey = () => JSON.stringify([view.folder, view.sub, !!view.recents, !!view.trash, !!view.systems, view.query, !!view.creating]);
+  const noteScroll = (main) => { if (main?.classList?.contains("dash-main") && document.body.dataset.view === "dashboard" && main.clientHeight) leftAt = { key: placeKey(), top: main.scrollTop }; };
+  root.addEventListener("scroll", (e) => noteScroll(e.target), true);
+  /** After a draw: the scroll kept for this view, put back once its list is drawn (Design systems and Trash wait for theirs). */
+  function putBack() {
+    if (!backTo || shapeNow.loading) return;
+    const b = backTo, main = root.querySelector(":scope > .dash-main");
+    backTo = null;
+    if (!main || b.key !== placeKey()) return;
+    main.scrollTop = b.top;
+    // "nearest" moves nothing when the row is already in view.
+    const row = b.ref && main.querySelector(`button[data-ref="${CSS.escape(b.ref)}"]`);
+    row?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  }
   const sigs = new WeakMap(); // a card → its markup as it was made, to tell a card that changed from one that did not
   const cardKey = (el) => (el.dataset?.ref ? `file:${el.dataset.ref}` : el.dataset?.sub ? `sub:${el.dataset.project}/${el.dataset.sub}` : el.dataset?.folder ? `folder:${el.dataset.folder}` : el.dataset?.system ? `system:${el.dataset.system}` : "");
   root.addEventListener("animationend", (e) => { if (e.animationName === "rise" && e.target.classList?.contains("file-card")) e.target.classList.add("still"); });
@@ -1927,6 +2082,7 @@ export function initDashboard(root, deps) {
           h("div", { class: "segmented icons", role: "radiogroup", "aria-label": "Layout" }, layout("grid", "Grid"), layout("list", "List"))])),
         page ? page : items.length ? listing(items, (view.layout === "list" && !(view.systems && !q)) || (view.trash && !q), view.trash && !q) : emptyBlock(empty)));
     fresh = false; drawnQuery = view.query;
+    putBack();
     if (menu && held) { const now = held.card.isConnected && root.querySelector(".dash-main")?.contains(held.card) ? viewRect(held.card) : null; if (!now || Math.abs(now.top - held.at.top) > 0.5 || Math.abs(now.left - held.at.left) > 0.5) closeMenu(); }
     layGhosts();
     for (const box of [...drawn.keys()]) if (!box.isConnected) unpicture(box); // a card no longer shown: its thumbnail goes
@@ -2042,7 +2198,7 @@ export function initDashboard(root, deps) {
     const drop = () => { stopModel(); listening.abort(); if (startGate === drop) startGate = null; };
     startGate = drop;
     picker?.addEventListener("change", () => (form.isConnected ? paintGate() : drop()), { signal: listening.signal }); // another model chosen
-    const form = h("form", { class: "start", id: "start", autocomplete: "off", onsubmit: (e) => { e.preventDefault(); send(); }, onkeydown: (e) => { if (e.key === "Escape" && !e.defaultPrevented) { view.creating = null; render(); } } },
+    const form = h("form", { class: "start", id: "start", autocomplete: "off", onsubmit: (e) => { e.preventDefault(); send(); }, onkeydown: (e) => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); view.creating = null; render(); } } }, // handled: no beep in the Mac app
       h("p", { class: "start-top" }, h("button", { type: "button", class: "quiet", id: "start-back", title: "Back to your files (Esc)", onclick: () => { view.creating = null; render(); } }, "← Back")),
       h("h2", {}, "What do you want to design?"),
       start.error ? h("p", { class: "error", id: "start-error" }, start.error) : null,
@@ -2058,10 +2214,12 @@ export function initDashboard(root, deps) {
   }
 
   /** Show the dashboard at a folder, at the root, or on Recents. { models: true } opens Settings ▸ Models over the dashboard as
-   *  it is, as openAction("open-models") does. */
-  function show(at = {}) {
+   *  it is, as openAction("open-models") does. back (resume only): { ref }, the file left or null; the view it lands on gets
+   *  its kept scroll back when it is the one that scroll was read in. */
+  function show(at = {}, back = null) {
     if (at.models) { openAction("open-models"); const { models, ...rest } = at; if (!Object.keys(rest).length) return; at = rest; }
     landed = true; fresh = true;
+    const kept = leftAt; leftAt = backTo = null;
     picked.clear(); anchor = null;
     view.creating = at.creating || null;
     view.folder = at.folder ?? null;
@@ -2072,6 +2230,7 @@ export function initDashboard(root, deps) {
     if (view.systems) { view.systemList = null; loadSystems(); } else clearTimeout(waitTimer);
     view.query = "";
     if (view.trash) { view.trashed = null; loadTrash(); }
+    if (back && kept?.key === placeKey()) backTo = { ...kept, ref: back.ref };
     render();
   }
 
@@ -2104,7 +2263,7 @@ export function initDashboard(root, deps) {
     if (!landed && left === "system") return show({ systems: true });
     const f = !landed && left === "editor" ? deps.projects().flatMap(flowsOf).find((x) => x.ref === (mine || deps.recents()[0])) : null;
     if (f) return show({ folder: f.project.id, sub: f.folder ?? null }); // a file at the top of Files: draw() shows Files
-    show({ folder: view.folder, sub: view.sub, recents: view.recents, trash: view.trash, systems: view.systems, creating: view.creating }); // the new-file page stays open through a redraw
+    show({ folder: view.folder, sub: view.sub, recents: view.recents, trash: view.trash, systems: view.systems, creating: view.creating }, { ref: left === "editor" ? mine : null }); // the new-file page stays open through a redraw; the list's scroll as left
   };
   /** Rename a file from elsewhere in the app (its tab): the same dialog as on its card. */
   function renameFile(ref) {

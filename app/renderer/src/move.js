@@ -198,11 +198,16 @@ export function freePlan({ look, inline = {}, tokens = {} }) {
  *  the toggle is pressed (frames.js "absbox", put back as it was; never on inspect, C8). An axis is written only when that box would move by more
  *  than 0.5 px: a width a flex row shrank, a %, a min or max against the new containing block, a fill on either axis. A layer's own
  *  width is always written (CF1, as built). Not measured (an older probe): 6035947's rule, the width of a layer's own or of an
- *  instance that fills its parent, and no height. On an instance's own element a width or height is a size override (C24). */
-export const holdsBox = ({ instance = false, sizeW, w = 0, h = 0, bx = 0, by = 0, absW = null, absH = null } = {}) => {
+ *  instance that fills its parent, and no height. On an instance's own element a width or height is a size override (C24).
+ *  An axis that hugs its content (sizeW, sizeH "hug") keeps hugging, as Figma does (owner, 2026-12-20, Q1 “ok”): nothing is written
+ *  when its box keeps as Absolute; width "max-content" when only that keeps it (mcW, mcH: the box with it, measured in the same
+ *  trial: a layer near its parent's edge would wrap); its drawn px only when neither keeps it (it wrapped in flow). */
+export const holdsBox = ({ instance = false, sizeW, sizeH, w = 0, h = 0, bx = 0, by = 0, absW = null, absH = null, mcW = null, mcH = null } = {}) => {
   const measured = Number.isFinite(absW) && Number.isFinite(absH), moves = (a, b) => Math.abs(a - b) > 0.5, out = {};
-  if (!instance || (measured ? moves(absW, w) : sizeW === "fill")) out.width = Math.max(0, w - bx);
-  if (measured && moves(absH, h)) out.height = Math.max(0, h - by);
+  const content = measured && sizeW === "hug" && moves(absW, w) && Number.isFinite(mcW) && Number.isFinite(mcH) && !moves(mcW, w);
+  if (content) out.width = "max-content";
+  else if (measured && sizeW === "hug" ? moves(absW, w) : !instance || (measured ? moves(absW, w) : sizeW === "fill")) out.width = Math.max(0, w - bx);
+  if (measured && moves(content ? mcH : absH, h)) out.height = Math.max(0, h - by); // a hugging height that moves can't hug: px, as before
   return out;
 };
 

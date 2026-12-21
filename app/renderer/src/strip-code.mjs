@@ -25,7 +25,7 @@ const codePoint = (n) => (Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? Strin
 export const readRefs = (s) => String(s).replace(/&#x([0-9a-f]+);?/gi, (_, h) => codePoint(parseInt(h, 16))).replace(/&#(\d+);?/g, (_, d) => codePoint(parseInt(d, 10)))
   .replace(/&([a-z]+);?/gi, (m, n) => NAMED_REFS[n.toLowerCase()] ?? m).replace(/[\t\n\r\u0000]/g, "");
 /** A style as CSS reads it: comments out, escapes read, so expr/**\/ession( or \65xpression( is seen. */
-const readCss = (s) => readRefs(s).replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "").replace(/\\([0-9a-f]{1,6})\s?/gi, (_, h) => codePoint(parseInt(h, 16))).replace(/\\(.)/g, "$1");
+export const readCss = (s) => readRefs(s).replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "").replace(/\\([0-9a-f]{1,6})\s?/gi, (_, h) => codePoint(parseInt(h, 16))).replace(/\\(.)/g, "$1");
 /** True when a style (an attribute's value or a <style>'s text) holds code, as CSS reads it. */
 export const styleRuns = (css) => STYLE_CODE.test(readCss(css));
 
@@ -219,7 +219,7 @@ export function quietCode(text) {
 // design system's draft in its own chat) is not reference and does not pass here: the model writes it back.
 export const MODEL_BLOCKS = Object.freeze(["reference", "design-system-notes", "design-system", "screen", "screens", "screen-size", "measurements", "markup",
   "fragment", "instruction", "hand-edits", "scope", "alone", "conversation", "you", "model", "edit", "step", "plan", "planned", "request", "answers",
-  "file-components", "component", "components", "components-not-shown", "attachments", "attachment", "document", "web-pages", "web-page", "web-site",
+  "file-components", "component", "components", "components-not-shown", "attachments", "attachment", "document", "web-pages", "web-page",
   "web-research", "research", "question", "repair-screens", "repair-screen", "findings", "finding", "brief", "build", "built", "file", "page",
   "readme", "tokens", "guidelines", "preview", "stylesheet"]);
 const BLOCK_END = new RegExp(`<\\/(${MODEL_BLOCKS.join("|")})(?![\\w-])`, "gi");

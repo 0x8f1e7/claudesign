@@ -11,6 +11,8 @@
 import { askDeleteSystem, deletedWords } from "./delete-system.js";
 import { icon } from "./icons.js";
 import { PARKED } from "./frames.js";
+import { dragOf } from "./frames.js"; // a preview's word about a drag of files, read as a screen's frame's is
+import { NO_SCROLLBARS } from "./frames.js"; // a preview hides its scroll bars as a screen's frame does (owner, 2026-12-21, “Hide everywhere”)
 import { markdown, styles, stylesFacts } from "./reading.js";
 import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
 import { whileBusy, together, SHOW_AFTER } from "./busy.js";
@@ -94,12 +96,17 @@ export function initSystemEditor(deps) {
   const family = (key) => ((s.draft.tokens[key] ||= { tokens: [] }).tokens ||= []);
   const editable = () => !!s?.data.editable;
 
+  // A part to show once the system is read (Go to main from a file: its Components tab, the component open; ux §3).
+  let want = null;
+  /** Shows a tab, and a component in Components; while the system is being read, once it is. */
+  function show(tab, component = null) { if (s) { s.tab = tab; s.component = component; paint(); } else want = { tab, component }; }
   async function open(id) {
     const kept = s?.id === id ? { tab: s.tab, component: s.component } : null; /* read again: stay on the same part */
     s = null; node.replaceChildren(h("div", { class: "skeleton-page", "aria-label": "Loading", role: "status" }, h("i", { class: "sk title" }), h("i", { class: "sk tabs" }), h("i", { class: "sk block" }), h("i", { class: "sk block short" })));
     const data = await deps.getJson(deps.source ? deps.source(id) : `/api/system?id=${encodeURIComponent(id)}`).catch(() => null);
     if (!data) return node.replaceChildren(h("p", { class: "empty" }, "This design system could not be read."));
-    s = { id, data, draft: draftOf(data), tab: kept?.tab || "overview", dirty: false, component: kept?.component || null };
+    s = { id, data, draft: draftOf(data), tab: want?.tab || kept?.tab || "overview", dirty: false, component: want ? want.component : kept?.component || null };
+    want = null;
     // Its conversation, as it was left (owner, 2026-12-02: it was gone after Baker was reopened). Read once a run; kept on the server.
     if (ask.of !== id && !ask.busy && !deps.viewing) { // a view link has no chat
       const was = await deps.getJson(`/api/system/chat?id=${encodeURIComponent(id)}`).catch(() => null);
@@ -404,7 +411,7 @@ export function initSystemEditor(deps) {
   /** The conversation to the server, as the chat shows it: what was asked and what came back. */
   function keepChat() {
     if (!s) return;
-    post("/api/system/chat", { id: s.id, messages: ask.thread.filter((m) => !m.pending).map((m) => (m.kind === "research" ? web.kept(m) : m.role === "you" ? { role: "you", text: m.text, files: m.files || [], ...(m.pages?.length ? { pages: m.pages } : {}), ...(m.research?.length ? { research: m.research } : {}), ...(m.site ? { site: m.site } : {}), ...(m.unsent === true ? { unsent: true } : {}) } : { role: "model", summary: m.summary || "", did: m.did || [], missed: m.missed || [], questions: m.questions || [], meta: m.meta || "", ...(m.reads?.length ? { reads: m.reads } : {}), ...(m.steps?.length ? { steps: m.steps } : {}), ...(Number.isFinite(m.worked) ? { worked: m.worked } : {}), ...(m.error ? { error: m.error } : {}), ...(typeof m.warning === "string" && m.warning ? { warning: m.warning } : {}), ...(m.unsent === true ? { unsent: true } : {}) })), open: ask.open }).catch(() => {});
+    post("/api/system/chat", { id: s.id, messages: ask.thread.filter((m) => !m.pending).map((m) => (m.kind === "research" ? web.kept(m) : m.role === "you" ? { role: "you", text: m.text, files: m.files || [], ...(m.pages?.length ? { pages: m.pages } : {}), ...(m.research?.length ? { research: m.research } : {}), ...(m.unsent === true ? { unsent: true } : {}) } : { role: "model", summary: m.summary || "", did: m.did || [], missed: m.missed || [], questions: m.questions || [], meta: m.meta || "", ...(m.reads?.length ? { reads: m.reads } : {}), ...(m.steps?.length ? { steps: m.steps } : {}), ...(Number.isFinite(m.worked) ? { worked: m.worked } : {}), ...(m.error ? { error: m.error } : {}), ...(typeof m.warning === "string" && m.warning ? { warning: m.warning } : {}), ...(m.unsent === true ? { unsent: true } : {}) })), open: ask.open }).catch(() => {});
   }
   // ── Works offline (C3 §1): the reason a request can't go, in the spacer's place under the text box, with Model's way on after
   // it, and Send off (aria-disabled, never disabled: it keeps the keyboard and its tooltip). The text box and Attach stay on: a
@@ -442,7 +449,7 @@ export function initSystemEditor(deps) {
     const last = ask.thread.findLast((m) => m.role === "model");
     const list = h("div", { class: "sys-thread chat-scroll" }, ...(ask.thread.length ? ask.thread.map((m) => {
       if (m.kind === "research") return web ? web.message(m) : null; // a web search: its block, its card (spec-web-research.md §7)
-      if (m.role === "you") return h("div", { class: "msg you" }, (m.files?.length > 0 || m.pages?.length > 0 || m.research?.length > 0 || !!m.site) && h("div", { class: "ctx" }, ...(m.files || []).map((n) => h("span", { class: "file" }, icon("doc"), h("span", { class: "name" }, n))), ...(m.pages?.length && web ? web.pills(m.pages) : []), ...(web ? web.sitePills(m.site) : []), ...(web ? web.researchPills(m.research) : [])), h("div", { class: "bubble" }, h("p", {}, m.text)), m.text && kit.copyRow(m.text, notify, true));
+      if (m.role === "you") return h("div", { class: "msg you" }, (m.files?.length > 0 || m.pages?.length > 0 || m.research?.length > 0) && h("div", { class: "ctx" }, ...(m.files || []).map((n) => h("span", { class: "file" }, icon("doc"), h("span", { class: "name" }, n))), ...(m.pages?.length && web ? web.pills(m.pages) : []), ...(web ? web.researchPills(m.research) : [])), h("div", { class: "bubble" }, h("p", {}, m.text)), m.text && kit.copyRow(m.text, notify, true));
       // At work: as in the file's chat. The send button stops it.
       if (m.pending) return h("div", { class: "msg model pending", id: "sys-working" }, kit.block(m, "Working…"));
       const warning = typeof m.warning === "string" && m.warning && h("p", { class: "meta note" }, m.warning); // M-1 (F6): the model may have read only part of this request; once, under its answer
@@ -484,8 +491,9 @@ export function initSystemEditor(deps) {
     web?.bindText(field); // a paste of nothing but links becomes page chips (review-links-in-chat.md (c)), on each box drawn
     field.addEventListener("paste", (e) => { const got = [...(e.clipboardData?.files || [])]; if (got.length) { e.preventDefault(); take(got); } });
     const form = h("form", { class: "sys-prompt", autocomplete: "off", onsubmit: (e) => { e.preventDefault(); send(); },
-      ondragover: (e) => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); form.classList.add("drop"); } }, ondragleave: () => form.classList.remove("drop"),
-      ondrop: (e) => { e.preventDefault(); form.classList.remove("drop"); take([...(e.dataTransfer?.files || [])]); } },
+      // A system that can only be viewed leaves the drag alone: the window's listener (dashboard.js) says why, with the not-allowed pointer.
+      ondragover: (e) => { if (e.dataTransfer?.types.includes("Files") && editable()) { e.preventDefault(); form.classList.add("drop"); } }, ondragleave: () => form.classList.remove("drop"),
+      ondrop: (e) => { if (!editable()) return; e.preventDefault(); form.classList.remove("drop"); take([...(e.dataTransfer?.files || [])]); } },
       h("div", { class: "bar" }, chips || "", field, h("div", { class: "under" }, attachButton, chooser, pick,
         h("span", { class: "spacer", id: "sys-ready" }), // the reason's line, in the spacer's place: empty, it is the spacer, so Send keeps its x (C3 §1.1, §5)
         h("button", { type: "button", class: "quiet", id: "sys-act", hidden: true, onclick: (e) => { const b = e.currentTarget, a = b.dataset.action; if (a && b.getAttribute("aria-busy") !== "true") whileBusy(b, async () => { await deps.openAction?.(a); }); } }),
@@ -1034,6 +1042,11 @@ export function initSystemEditor(deps) {
   // Only a number is taken, from the frame on show, and held between a floor and a ceiling. The page tells it in its own
   // pixels, which its zoom makes UI() times larger; the frame, out of the page's zoom, is sized in those.
   addEventListener("message", (e) => {
+    if (e.data && e.data.bkPreviewDrag === 1) { // files dragged over a preview (CATCH_DRAG): { bkPreviewDrag, phase, x, y } and nothing else
+      const from = [...node.querySelectorAll("iframe")].find((f) => f.contentWindow === e.source), d = from && dragOf(e.data, ["bkPreviewDrag", "phase", "x", "y"], from);
+      if (d) dispatchEvent(new CustomEvent("baker:previewdrag", { detail: d }));
+      return;
+    }
     if (e.data && Number.isInteger(e.data.bkPreviewReady) && Object.keys(e.data).length === 1) {
       const from = [...node.querySelectorAll("iframe")].find((f) => f.contentWindow === e.source);
       if (from) readyOf(from, e.source, e.data.bkPreviewReady);
@@ -1053,6 +1066,14 @@ export function initSystemEditor(deps) {
   const STOP_BACK = "addEventListener('keydown', (e) => { const t = e.target, text = !!(t && t.closest && t.closest('textarea, [contenteditable]:not([contenteditable=\"false\"])')) || (t && t.localName === 'input' && !t.readOnly && !/^(button|checkbox|radio|range|color|file|submit|reset|image|hidden)$/.test(t.type)); if (e.key === 'Backspace' && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.altKey && !text) e.preventDefault(); });";
   // First in a preview's head, before the system's script: its page says it is ready, with its drawing's number, once per load
   // (readyOf).
+  // Files dragged in from Finder over a preview (ux, 2026-12-21, (a); D2's sub-line): first in its head, before the system's
+  // script, so the system's page never sees the drag. It is stopped there, marked not allowed, and its course told to Baker's page
+  // (over, at most once each 100 ms; leave, out of the preview; drop; end), with the point and never the files: in Chrome the drag
+  // stays with the preview even under the page's catcher, so the page says “A design system’s pictures come from its own files.”
+  // and lowers its catcher from these (app.js, frameDrag). What it uses is held at the start, so the system's script can't change it after.
+  // Every drag from outside the preview is taken, whatever its types say (a real drag may not say Files; a link would open in Baker's
+  // window: the owner's Mac test, 2026-12-21); one begun in the preview (a real dragstart: a script's isn't trusted) is the system's own.
+  const CATCH_DRAG = "(() => { const get = (C, k) => { const d = C && Object.getOwnPropertyDescriptor(C.prototype, k); return d && d.get; }, apply = Reflect.apply, up = parent, now = Date.now, dt = get(typeof DragEvent === 'function' ? DragEvent : null, 'dataTransfer') || get(MouseEvent, 'dataTransfer'), types = get(typeof DataTransfer === 'function' ? DataTransfer : null, 'types'), effect = typeof DataTransfer === 'function' && Object.getOwnPropertyDescriptor(DataTransfer.prototype, 'dropEffect'), cx = get(MouseEvent, 'clientX'), cy = get(MouseEvent, 'clientY'), stop = Event.prototype.stopImmediatePropagation, prevent = Event.prototype.preventDefault, has = Array.prototype.indexOf, tell = (phase, x, y) => up.postMessage({ bkPreviewDrag: 1, phase, x, y }, '*'); let at = 0, inside = false; addEventListener('dragstart', (e) => { if (e.isTrusted) inside = true; }, true); for (const type of ['dragenter', 'dragover', 'dragleave', 'drop', 'dragend']) addEventListener(type, (e) => { const t = dt && apply(dt, e, []); if (inside) return; apply(stop, e, []); const x = Number(cx ? apply(cx, e, []) : 0) || 0, y = Number(cy ? apply(cy, e, []) : 0) || 0; if (type === 'dragleave') { if (x <= 0 || y <= 0 || x >= innerWidth || y >= innerHeight) tell('leave', x, y); return; } if (type === 'dragend') return tell('end', x, y); apply(prevent, e, []); if (effect && effect.set) apply(effect.set, t, ['none']); if (type === 'drop') return tell('drop', x, y); if (now() - at >= 100) { at = now(); tell('over', x, y); } }, true); for (const type of ['dragend', 'pointerdown', 'pointerup', 'mousedown', 'mouseup']) addEventListener(type, () => { inside = false; }, true); })();";
   const PREVIEW_READY = (draw) => `parent.postMessage({ bkPreviewReady: ${Number.isInteger(draw) ? draw : 0} }, "*");`;
   function previewDoc(markup, tall = false, draw = 0) {
     const here = location.origin, parsed = new DOMParser().parseFromString(markup, "text/html");
@@ -1065,8 +1086,8 @@ export function initSystemEditor(deps) {
     const from = s.data.sheets, stamp = encodeURIComponent(s.data.stamps["project/tokens.json"] || "");
     // The stylesheet as drafted, while it can be changed; as the system serves it, when it can only be looked at.
     const sheet = editable() || !from ? Object.assign(doc.createElement("style"), { textContent: s.draft.bundleCss }) : link(`${from}/components/bundle.css`);
-    const ready = Object.assign(doc.createElement("script"), { textContent: PREVIEW_READY(draw) });
-    doc.head.append(policy, base, ready, ...(from ? [link(`${from}/tokens.css?at=${stamp}`)] : []), ...(editable() ? [Object.assign(doc.createElement("style"), { textContent: draftTokensCss() })] : []), sheet);
+    const ready = Object.assign(doc.createElement("script"), { textContent: PREVIEW_READY(draw) }), catchDrag = Object.assign(doc.createElement("script"), { textContent: CATCH_DRAG });
+    doc.head.append(policy, base, ready, catchDrag, ...(from ? [link(`${from}/tokens.css?at=${stamp}`)] : []), ...(editable() ? [Object.assign(doc.createElement("style"), { textContent: draftTokensCss() })] : []), sheet);
     // The system’s own script, where it has one, before the page’s: a component that draws itself is drawn, as on a screen.
     if (from && s.data.script) doc.head.append(Object.assign(doc.createElement("script"), { src: `${from}/components/bundle.js` }));
     doc.documentElement.setAttribute("data-theme", shown());
@@ -1081,6 +1102,7 @@ export function initSystemEditor(deps) {
     // page is then the components alone. They are hidden by a rule, not taken out: a preview's own script may look for
     // them, and what it builds from a <template> is covered too. The file keeps them, and so does what the model reads.
     if (s.data.previewNotes && !s.showNotes) doc.head.append(Object.assign(doc.createElement("style"), { textContent: s.data.previewNotes + " { display: none !important; }" }));
+    doc.head.append(Object.assign(doc.createElement("style"), { textContent: NO_SCROLLBARS })); // last in the head, after the system's and the page's own styles: no scroll bar takes room, as on the canvas (frames.js)
     // The live preview is scaled here, as the page around it is (its frame is out of that zoom: see where it is made).
     if (tall) { doc.documentElement.style.height = "auto"; doc.documentElement.style.zoom = String(UI()); doc.body.append(Object.assign(doc.createElement("script"), { textContent: TELL_HEIGHT + "\n" + HAND_ON_WHEEL })); }
     doc.body.append(Object.assign(doc.createElement("script"), { textContent: STOP_BACK })); // every preview, the gallery's and a shared system's too
@@ -1127,7 +1149,7 @@ export function initSystemEditor(deps) {
     paintBar(); paintChat(); paintBody();
   }
 
-  return { node, side, open, save, confirmClose: async () => (s?.dirty ? !!(await askSave({ closing: true })) : true), busy: () => !!ask.busy, dirty: () => !!s?.dirty, modelMoved: paintReady,
+  return { node, side, open, show, save, confirmClose: async () => (s?.dirty ? !!(await askSave({ closing: true })) : true), busy: () => !!ask.busy, dirty: () => !!s?.dirty, modelMoved: paintReady,
     // The server started again under the page: a chat save that failed meanwhile is sent again (Shell, 2026-12-17; F16).
     keepChatAgain: () => { if (ask.thread.length) keepChat(); },
     name: () => s?.data.name || "", focusPrompt: () => side.querySelector("#sys-prompt")?.focus() };

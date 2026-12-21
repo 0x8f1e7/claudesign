@@ -19,7 +19,8 @@ import { icon } from "./icons.js";
 import { whileBusy, spinner, SHOWN_AT_LEAST } from "./busy.js";
 import { modelState, onModelState, checkNow, follow, checkPrograms } from "./model-state.js";
 import { wordsFor, sayFor } from "./model-words.mjs";
-import { initModels, sentence, chatgptSite } from "./settings-models.js";
+import { initModels, sentence, chatgptSite, isMac } from "./settings-models.js";
+import { viewRect, zoomOf } from "./view-rect.js";
 
 // ── Words agreed with Model (model-review-s3-strings.md, 2026-12-08), where they differ from the spec's §6. Everything else is
 // wordsFor / sayFor / MODEL_WORDS's tag as they are, or Shell's own (inline). "Codex" only where the designer installs it, acts
@@ -41,6 +42,8 @@ export const SAY = {
   noAnswer: "Claudesign didn’t answer. Quit Claudesign and open it again.", // §6.14
   refusedPlain: "Something went wrong. Wait a moment, then try again.", // a refusal with no words of its own: the server's own fallback (WHY.other)
   folderFixed: "Claudesign uses this folder until it’s started again. To use another folder, quit Claudesign and start it on that folder.", // brief §1, a browser
+  // A9 (shell-start-alerts-spec.md §2.2): the folder changed while Baker's server is borrowed, so it is used from the next start.
+  nextTime: (name) => `Claudesign will use “${name}” from its next start. It’s already running elsewhere on this Mac.`,
 };
 
 // ── agentRows' own words (shell-connect-agent-spec.md §2). Model's keys are shown as wordsFor gives them; these are Shell's.
@@ -115,14 +118,13 @@ function accountOf(which) {
 }
 
 /** deps: { h, dialog, post, refusal, getJson, notify, me(), byPointer(), place() → { files } | null, modelsChanged(),
- *  drafts() → app.js's systemDrafts(), saveFiles() → app.js's saveOpenFiles() }. A draft's confirmClose() is its Save dialog
+ *  drafts() → app.js's systemDrafts(), saveFiles() → app.js's saveOpenFiles(), hush() → app.js's hushRefusals() }. A draft's confirmClose() is its Save dialog
  *  with Don’t Save (the quit, shell-quit-save).
  *  checklist() → checklist.js's handle, or null where it isn't loaded.
  *  Gives { open(target), claudeFoot(), onFoot(fn), mountClaudeRow(container) → { stop() }, agentRows({ rows, onChange }) → { el, stop() },
  *  checklistChanged() → the reopen row repaints }. */
 export function initSettings(deps) {
   const { h, dialog } = deps;
-  const isMac = () => document.documentElement.dataset.shell === "mac" && !!window.webkit?.messageHandlers?.baker;
   let tab = "general"; // the tab last used on this page (L5, K2)
   const scrolls = {}; // each tab's scroll, kept while the page lives
   let account = null; // /api/claude: who Claude Code is signed in as ({ email, plan, install }), read when it matters, never polled
@@ -249,7 +251,7 @@ export function initSettings(deps) {
     ui.panels[id].scrollTop = scrolls[id] || 0;
     for (const el of ui.panels[id].querySelectorAll("[data-path]")) fitPath(el, el.dataset.path); // laid out only now
     if (id === "general") { paintFolder(); paintChecklist(); } // its status line is fitted to its two lines, laid out only now
-    if (id === "models") models.shown(); // Try it's costs are read when Models shows (§3.3)
+    if (id === "models") models.shown(); // the model list is read when Models shows, until it has one (§3.3)
     if (focus) ui.tabs[id].focus();
   }
   // ← → Home End move along the tabs and select (automatic activation); a disabled tab is passed over.
@@ -691,7 +693,9 @@ export function initSettings(deps) {
    *  can settle the promise it awaits. When it settles, the focus goes back to Change… (it is never disabled meanwhile). */
   let saving = null;
   function saveFirst() {
+    let hush = null; // the autosave says nothing of a refusal this change says (F6; shell-refusal-once-ruling.md, 2026-12-20)
     return (saving ||= (async () => {
+      hush = deps.hush?.() || null;
       const systems = deps.drafts?.() || [];
       const working = systems.find((d) => d.busy());
       if (working) return refuse((n) => `The folder wasn’t changed: “${n}” couldn’t be saved. A model is working on it. Wait or stop it, then try again.`, working.name);
@@ -702,6 +706,7 @@ export function initSettings(deps) {
       const failed = await bounded(saveOnce(), tell);
       if (!failed && told && ui) say("folder", ""); // saved: the line no longer holds
       if (failed === "late") return refuse(() => "The folder wasn’t changed: saving your changes is taking too long. Wait a moment, then try again.", "");
+      if (failed?.title) hush?.told(); // this row is the telling: the autosave's toast for that file closes, and counts it as said
       if (failed) return failed.title ? refuse((n) => `The folder wasn’t changed: “${n}” couldn’t be saved. ${sentence(failed.why)}`, failed.title)
         : refuse(() => "The folder wasn’t changed: your open files couldn’t be saved. Something went wrong. Wait a moment, then try again.", "");
       for (const d of systems) {
@@ -711,6 +716,7 @@ export function initSettings(deps) {
       return true;
     })().finally(() => {
       saving = null;
+      hush?.done();
       const change = ui?.form.querySelector("#settings-change-folder");
       if (change?.getClientRects().length) change.focus({ preventScroll: true }); // never a hidden one
     }));
@@ -833,6 +839,19 @@ export function initSettings(deps) {
       say("folder", `Opening Claudesign on “${d.name}”…`);
       if (button) whileBusy(button, () => new Promise(() => {}));
     }
+    // The new folder is used from Baker's next start (A9; shell-start-alerts-spec.md §2.2, owner, 2026-12-20, "yes to all"): the
+    // server is borrowed, so the app can't start Baker again on it. Said in Settings ▸ General's folder row, where the folder is
+    // changed; with Settings closed (Baker ▸ Files Folder…) it opens there, as the folder-changed return does. No toast and no
+    // dialog: nothing failed (F6). The keyboard stays where it is. The app is told it was shown by ack(), inside this dispatch;
+    // a line that couldn't be shown (another dialog open, no name) acks nothing, and the app says it in its own alert (F4).
+    if (d.state === "next-time") {
+      if (typeof d.name !== "string" || !d.name) return;
+      const line = { make: SAY.nextTime, name: d.name }; // a long name gives way with “…” in the row's two lines (fitSaid)
+      if (ui && dialog.open) { if (tab !== "general") switchTo("general", false); say("folder", line); }
+      else if (!document.querySelector("dialog[open]")) open({ tab: "general", byKey: true, said: { folder: line } });
+      if (ui && dialog.open && ui.said.folder === line && typeof d.ack === "function") d.ack();
+      return;
+    }
     // cancel, same: nothing changes and nothing is said (V11)
   });
 
@@ -849,7 +868,9 @@ export function initSettings(deps) {
    *  A start that fails under the kept page (shell-start-alerts-spec.md; owner, 2026-12-17, "take recommendation"): the app asks
    *  { do: "server", state: "start-failed", reason, title, body, answers, log, keep, waitUntil } with its start alert's words and
    *  buttons, and the same dialog is armed again in place with them (one is drawn if none is open). The page adds only the
-   *  unsaved sentence; Quit and Choose Folder… are plain, not red (the owner's decision 1). */
+   *  unsaved sentence; Quit and Choose Folder… are plain, not red (the owner's decision 1).
+   *  A start that fails after a folder change (A-R; the spec's 12-20 revision §2.1, owner, 2026-12-20, "yes to all") is the same
+   *  ask with `keep: false`, over Settings: every answer loads Baker again or quits, so its unsaved sentence is “will be lost”. */
   const STOPPED_ACTS = ["try-again", "quit", "show-log"]; // the sheet's order: the first is the default, drawn at the right
   // Its words, in one place (shell-keep-edits-spec.md §1, word for word; “if”, the owner's decision 3 of 2026-12-17). The labels
   // are the sheet's (F11).
@@ -870,6 +891,7 @@ export function initSettings(deps) {
   const STOPPED_LABELS = { "try-again": STOPPED_SAYS.tryAgain, "choose-folder": STOPPED_SAYS.chooseFolder, "show-log": STOPPED_SAYS.showLog, quit: STOPPED_SAYS.quit };
   /** The buttons an ask draws, in the sheet's order: each known once, Show Log only with a log (as the sheet). */
   const askActs = (answers, log) => [...new Set(Array.isArray(answers) ? answers : [])].filter((a) => Object.hasOwn(STOPPED_LABELS, a) && (a !== "show-log" || log));
+  const PIN_TOP = 48; // the stopped dialog's top, at most this near the window's top once its foot is fixed (§2.3)
   let stopped = null; // { dialog, from, answered, restarting, quitting, answers, unbusy, busyEnd, keep, acts, primary, arm(ask) } while the dialog is up
   /** What holds edits not saved: the open files by app.js's rule, then the design systems. */
   const unsavedNames = () => [...(deps.unsavedFiles?.() || []), ...(deps.drafts?.() || []).filter((d) => d.unsaved()).map((d) => d.name)];
@@ -878,9 +900,11 @@ export function initSettings(deps) {
     const W = STOPPED_SAYS;
     return [W.lead, names.length === 1 ? (keep ? W.keptOne : W.one)(names[0]) : names.length > 1 ? (keep ? W.keptMany : W.many) : "", log ? W.log : ""].filter(Boolean).join(" ");
   }
-  /** A start alert's unsaved sentence under the kept page, by what its buttons do (shell-start-alerts-spec.md §2; W3: none at 0). */
-  function startUnsaved(acts) {
-    const names = unsavedNames(), W = STOPPED_SAYS, again = acts.includes("try-again"), folder = acts.includes("choose-folder");
+  /** A start alert's unsaved sentence under the kept page, by what its buttons do (shell-start-alerts-spec.md §2; W3: none at 0).
+   *  Not kept (`keep` false: A-R, a start that failed after a folder change, §2.1), Try Again loads Baker again, so the “kept if
+   *  you try again” sentences would be false: the “will be lost” ones, whatever the buttons. */
+  function startUnsaved(acts, keep) {
+    const names = unsavedNames(), W = STOPPED_SAYS, again = keep && acts.includes("try-again"), folder = acts.includes("choose-folder");
     if (!names.length) return "";
     const one = names.length === 1 ? names[0] : null;
     return again && folder ? (one ? W.keptFolderOne(one) : W.keptFolderMany) : again ? (one ? W.keptOne(one) : W.keptMany) : one ? W.one(one) : W.many;
@@ -947,10 +971,27 @@ export function initSettings(deps) {
     // keyboard where it was.
     dialog.addEventListener("cancel", (e) => e.preventDefault());
     dialog.addEventListener("mousedown", (e) => { if (e.target === dialog) e.preventDefault(); });
-    dialog.addEventListener("close", () => { answer("quit"); s.unbusy?.(); if (stopped === s) stopped = null; dialog.remove(); });
+    // The foot stays where it is when the dialog is armed again (shell-start-alerts-spec.md §2.3, decided 2026-12-20; L1): the
+    // pointer is on the buttons when new words arrive. Opened, it is centred as before; then its bottom edge is fixed there, in
+    // its own px at the UI zoom, and it grows or shrinks upward, its top never above 48 px from the window's top (the 48 of
+    // styles.css's max-height: calc(100vh − 96px)); a longer body scrolls inside. A re-arm measures nothing and moves nothing.
+    // A resize of the window centres it again and fixes it there again: that move is the window's, not a re-arm's.
+    const pin = () => {
+      const st = dialog.style;
+      for (const k of ["top", "bottom", "marginTop", "marginBottom", "maxHeight"]) st[k] = "";
+      const r = viewRect(dialog), z = zoomOf(dialog) || 1;
+      if (!r.height) return; // not laid out: left centred
+      const cs = getComputedStyle(dialog);
+      const edges = cs.boxSizing === "border-box" ? 0 : ["borderTopWidth", "borderBottomWidth", "paddingTop", "paddingBottom"].reduce((n, k) => n + (parseFloat(cs[k]) || 0), 0);
+      Object.assign(st, { top: "auto", bottom: `${(innerHeight - r.bottom) / z}px`, marginTop: "0px", marginBottom: "0px", maxHeight: `${Math.max(0, (r.bottom - PIN_TOP) / z - edges)}px` });
+    };
+    const resized = () => { if (dialog.open) pin(); };
+    dialog.addEventListener("close", () => { answer("quit"); removeEventListener("resize", resized); s.unbusy?.(); if (stopped === s) stopped = null; dialog.remove(); });
     const p = new Promise((r) => s.answers.push(r));
     document.body.append(dialog);
     dialog.showModal(); // throws when it can't be drawn: then nothing is handed to waitUntil
+    pin();
+    addEventListener("resize", resized);
     byAct(s.primary)?.focus();
     return p;
   }
@@ -978,7 +1019,7 @@ export function initSettings(deps) {
       const acts = askActs(d.answers, d.log === true);
       if (typeof d.waitUntil !== "function" || typeof d.title !== "string" || !d.title || typeof d.body !== "string" || !d.body || !acts.length) return;
       let asked;
-      try { asked = serverAsk({ title: d.title, body: [d.body, startUnsaved(acts)].filter(Boolean).join(" "), acts, keep: d.keep === true }); } catch { stopped?.dialog.remove(); stopped = null; return; }
+      try { asked = serverAsk({ title: d.title, body: [d.body, startUnsaved(acts, d.keep === true)].filter(Boolean).join(" "), acts, keep: d.keep === true }); } catch { stopped?.dialog.remove(); stopped = null; return; }
       return d.waitUntil(asked.then((v) => (acts.includes(v) ? v : "quit")));
     }
     if (d.state !== "stopped" || typeof d.waitUntil !== "function") return;

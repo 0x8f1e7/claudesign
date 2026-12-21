@@ -4,8 +4,9 @@
 
 const el = (tag, cls, ...kids) => { const n = document.createElement(tag); if (cls) n.className = cls; n.append(...kids.filter((k) => k != null)); return n; };
 
-/** A line's own marks: `code`, **strong**, *emphasis*, [text](address). */
-function inline(text) {
+/** A line's own marks: `code`, **strong**, *emphasis*, [text](address). links false: a link is its words only, never an element
+ *  that opens anything (the research card, D10). */
+function inlineOf(text, links = true) {
   const out = [], re = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*\s][^*]*)\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
   let at = 0, m;
   while ((m = re.exec(text))) {
@@ -13,7 +14,7 @@ function inline(text) {
     if (m[1] != null) out.push(el("code", "", m[1]));
     else if (m[2] != null) out.push(el("strong", "", m[2]));
     else if (m[3] != null) out.push(el("em", "", m[3]));
-    else if (/^https?:\/\//i.test(m[5])) { const a = el("a", "", m[4]); a.href = m[5]; a.target = "_blank"; a.rel = "noopener noreferrer"; out.push(a); }
+    else if (links && /^https?:\/\//i.test(m[5])) { const a = el("a", "", m[4]); a.href = m[5]; a.target = "_blank"; a.rel = "noopener noreferrer"; out.push(a); }
     else out.push(m[4]);
     at = re.lastIndex;
   }
@@ -21,8 +22,9 @@ function inline(text) {
   return out;
 }
 
-/** A Markdown document as elements: headings, paragraphs, lists, quotes, tables, rules and code blocks. */
-export function markdown(source) {
+/** A Markdown document as elements: headings, paragraphs, lists, quotes, tables, rules and code blocks. links: as inline's. */
+export function markdown(source, { links = true } = {}) {
+  const inline = (text) => inlineOf(text, links);
   const root = el("div", "md"), lines = String(source || "").replace(/\r\n?/g, "\n").split("\n");
   let i = 0;
   const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());

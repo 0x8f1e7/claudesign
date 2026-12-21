@@ -1,6 +1,5 @@
 // The words for a file whose design system isn't in this Baker (ux, 2026-12-21): the toast on open (app.js, tellSystemGone) and
-// a shared link's line (app.js, sharedGoneLine). A module of its own that imports nothing, so any page module can use the words
-// with no circle through app.js.
+// the library's missing system (part 2 §5.2). A module of its own, so library.js can import it with no circle through app.js.
 // With the system's recorded name, or without one when none was recorded (W3).
 export const SYSTEM_GONE = {
   named: (system) => `${system} isn’t in this Claudesign, so this file shows without its look. Add it from Design systems, and it comes back.`,

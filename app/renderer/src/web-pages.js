@@ -6,7 +6,7 @@
 // What it holds: the “+” button’s menu (“Attach files…”, “Add a web page…”), the address field in the chips row with its line
 // under it, the page chips (reading, read, failed), the preview card, and the words. Nothing is read out of typed chat text
 // (M3): only an address typed in the field and confirmed with Enter, or a paste of nothing but links (owner, 2026-12-17, “ok”;
-// bindText below), is read, by POST /api/web/read. A website is one entry of the same list, drawn and read by web-site.js. Nothing of a page is kept
+// bindText below), is read, by POST /api/web/read. Nothing of a page is kept
 // anywhere but in this page’s memory (D3, D6): the chips go with the request they were sent with.
 //
 // Web research (phase 2, spec-web-research.md) lives beside it in web-research.js, one per composer, made here: this module keeps
@@ -25,7 +25,6 @@ import { modelState } from "./model-state.js";
 import { wordsFor } from "./model-words.mjs";
 import { viewRect } from "./view-rect.js";
 import { webResearch, LIMIT, ROW } from "./web-research.js";
-import { webSite, sitesOn, SITE_WORDS, SITE_READING_WORDS, siteSend, siteShown, chipFitter } from "./web-site.js"; // “Add a website…” (spec-add-website.md)
 
 /** Pages go with a request. While false, the “+” is the Attach button it was (its icon, words and a press that opens the file
  *  chooser), there is no menu and no page can be added; the rest of this module stays built, and check-web-pages-node reads it.
@@ -35,9 +34,8 @@ export const SENDS = true; // true with the send hunks, after Canvas's progress 
 /** The “+” as it is drawn while SENDS is on, else the Attach button as it was (index.html’s words, the paperclip): the same
  *  28 px button either way, so the composer does not move (L1). Its off reason replaces its title (F7). */
 export const BUTTON = Object.freeze(SENDS
-  ? { icon: "plus", label: "Add files or something from the web", files: "Files and web pages", sysLabel: "Add files or something from the web", // spec-web-research.md §1
-    // The tooltip names a site only while the site row shows (spec-add-website.md §1; the server’s webSites); its name stays (F11).
-    get title() { return sitesOn() ? SITE_WORDS.button : "Attach files, add a web page or search the web"; }, get sysTitle() { return this.title; } }
+  ? { icon: "plus", title: "Attach files, add a web page or search the web", label: "Add files or something from the web", files: "Files and web pages",
+    sysTitle: "Attach files, add a web page or search the web", sysLabel: "Add files or something from the web" } // spec-web-research.md §1
   : { icon: "attach", title: "Attach pictures, documents (PDF, Word) or code and text files", label: "Attach pictures, documents or code", files: "Attached files",
     sysTitle: "Attach documents (PDF, Word, Excel…), pictures or code for the model to study", sysLabel: "Attach documents, pictures or code" });
 
@@ -47,12 +45,7 @@ export const READING_WORDS = Object.freeze({ line: "A web page is still being re
 /** What a quick start says when it leaves out pages and answers added in another file’s chat (it starts a new file with what
  *  the dashboard gave it, as it does with files): never silently, a read still running included (F6); one notify, and "" when
  *  it left out nothing (W3). An answer is searched again, not added again: its card adds only to its own chat (§14.4). */
-export const droppedWords = (n, answers = 0, sites = 0) => {
-  if (sites) { // a site (one at most, spec-add-website.md §6), alone or with the others, in the built pattern
-    if (!n && !answers) return SITE_WORDS.dropped;
-    const what = [n ? (n === 1 ? "a web page" : `${n} web pages`) : "", answers ? (answers === 1 ? "an answer to a web search" : `${answers} answers to web searches`) : ""].filter(Boolean);
-    return `A website and ${what.join(" and ")}, added in another file’s chat, weren’t sent with this request. ${answers ? (n ? `Add the site and the ${n === 1 ? "page" : "pages"}, and search again here if you need them.` : "Add the site and search again here if you need them.") : "Add them again here if you need them."}`;
-  }
+export const droppedWords = (n, answers = 0) => {
   if (!answers) return !n ? "" : n === 1 ? "A web page added in another file’s chat wasn’t sent with this request. Add it again here if you need it."
     : `${n} web pages added in another file’s chat weren’t sent with this request. Add them again here if you need them.`;
   if (!n) return answers === 1 ? "An answer to a web search, added in another file’s chat, wasn’t sent with this request. Search again here if you need it."
@@ -60,8 +53,8 @@ export const droppedWords = (n, answers = 0, sites = 0) => {
   return `${n === 1 ? "A web page" : `${n} web pages`} and ${answers === 1 ? "an answer to a web search" : `${answers} answers to web searches`}, added in another file’s chat, weren’t sent with this request. Add the ${n === 1 ? "page" : "pages"} and search again here if you need them.`;
 };
 
-/** What a quick start says of what take() gave it: its pages, its site and its answers (spec-add-website.md §6). */
-export const droppedOf = (t) => { const back = t?.back || [], sites = back.filter((p) => p.kind === "site").length; return droppedWords(back.length - sites, t?.research?.back.length || 0, sites); };
+/** What a quick start says of what take() gave it: its pages and its answers. */
+export const droppedOf = (t) => droppedWords(t?.back?.length || 0, t?.research?.back.length || 0);
 
 /** The limits the page knows (web-read.mjs WEB): 3 pages a request (3 web items: pages and answers together, decision 3), 20,000 characters kept, 2,000 characters an address. */
 export const LIMITS = Object.freeze({ pages: 3, chars: 20000, address: 2000 });
@@ -99,7 +92,7 @@ export const SERVER_REASONS = Object.freeze(["unreachable", "not-found", "sign-i
 const NO_RETRY = new Set(["off"]);
 export const MENU_WORDS = Object.freeze({
   attach: "Attach files…", page: "Add a web page…", search: ROW,
-  limit: LIMIT, // one limit, one sentence, for pages, sites and answers (spec-web-research.md §1.2, spec-add-website.md §6)
+  limit: LIMIT, // one limit, one sentence, for pages and answers (spec-web-research.md §1.2)
   menu: "Add files, a web page or a web search",
   pageOffline: "Claudesign needs a network to read a web page.", // after C3’s offline line (model-words.mjs), its single source
 });
@@ -163,7 +156,7 @@ export function metaOf(chars, cut, hidden = false) {
   const size = n < 1000 ? `${n} chars` : `${String(Math.round(n / 100) / 10)}k chars`;
   return [size, cut && "cut", hidden === true && HIDDEN_WORDS.meta].filter(Boolean).join(" · ");
 }
-/** The page chip’s meta forms, widest first, for a narrow chat (spec-add-website.md, addendum 8): the size goes first, then
+/** The page chip’s meta forms, widest first, for a narrow chat (ux addendum 8): the size goes first, then
  *  “hidden left out”; “cut” never goes (the only sign at rest that the model gets part of the page), and a page not cut keeps its
  *  size, so the meta is never empty. “20k chars · cut · hidden left out” → “cut · hidden left out” → “cut”; “12.5k chars ·
  *  hidden left out” → “12.5k chars”. The words are metaOf’s own parts. */
@@ -174,6 +167,53 @@ export function pageMetaForms(chars, cut, hidden = false) {
 }
 /** The count in the preview’s footer: “12,480 characters”, or “20,000 characters, cut”. */
 export const countOf = (chars, cut) => `${thousands(chars)} characters${cut ? ", cut" : ""}`;
+/** The first form that fits in `room` px (widthOf measures one), else the last: the meta is never cut with “…”. */
+export function pickForm(forms, room, widthOf) {
+  if (!(room >= 0)) return forms[0]; // not laid out yet (no row): the widest, chosen again once it is
+  return forms.find((f) => widthOf(f) <= room) ?? forms[forms.length - 1];
+}
+const NAME_FLOOR = 48; // the name’s min-width in styles.css (addendum 7): about 6 characters and “…” at 11 px
+let measurer = null;
+/** A text’s width in an element’s own font, without laying it out (a canvas’s measureText); null where there is no canvas. */
+function textWidth(el, text) {
+  measurer ||= document.createElement("canvas")?.getContext?.("2d") || null; // kept once made
+  if (!measurer) return null;
+  const st = getComputedStyle(el);
+  measurer.font = `${st.fontStyle || "normal"} ${st.fontWeight || "400"} ${st.fontSize || "11px"} ${st.fontFamily || "sans-serif"}`; // the parts, not the shorthand: older WebKit leaves `font` empty
+  return Math.ceil(measurer.measureText(text).width);
+}
+const px = (v) => parseFloat(v) || 0;
+/** The meta’s form for a page chip in a narrow chat (ux addendum 8): one per composer, for every web chip in its row. A chip is
+ *  watched with watch(entry); the entry is the chip’s own record: { node, state, forms (widest first, null when not read),
+ *  parts: { ico, dot, meta, x } }, the form written in `meta`. The form is chosen again when the words change (the chip’s paint
+ *  calls fit), and when the chip or its row changes width (a ResizeObserver on both), never on hover or focus (L1). The choice
+ *  reads only the row and the parts that never change width, so writing a form never asks for another. Reading and failed are
+ *  left as they are (no forms): under a 270 px chat their meta may clip at the chip’s edge, the end button keeping its slot
+ *  (styles.css). */
+export function chipFitter() {
+  const chips = new WeakMap(), rows = new Set();
+  const ro = typeof ResizeObserver === "function" ? new ResizeObserver((entries) => {
+    for (const { target } of entries) for (const n of chips.has(target) ? [target] : target.querySelectorAll?.(".web-chip") || []) { const e = chips.get(n); if (e) fit(e); }
+  }) : null;
+  function watch(e) { chips.set(e.node, e); ro?.observe(e.node); } // laid out, or narrowed by its row: chosen again
+  /** The read meta’s form for the room its row leaves after the icon, the name’s 48 px, the dot, the end button, gaps and padding. */
+  function fit(e) {
+    if (e.state !== "read" || !e.forms) return;
+    const { ico, dot, meta, x } = e.parts, at = e.node.parentElement;
+    for (const r of rows) if (r !== at && !r.isConnected) { ro?.unobserve(r); rows.delete(r); } // a row the chat drew again
+    if (at && !rows.has(at)) { rows.add(at); ro?.observe(at); }
+    let room = NaN;
+    if (at && e.node.isConnected !== false) {
+      const r = getComputedStyle(at), c = getComputedStyle(e.node);
+      const width = at.clientWidth - px(r.paddingLeft) - px(r.paddingRight);
+      const box = px(c.paddingLeft) + px(c.paddingRight) + px(c.borderLeftWidth) + px(c.borderRightWidth) + 4 * px(c.columnGap || c.gap);
+      room = width > 0 ? width - box - ico.offsetWidth - dot.offsetWidth - x.offsetWidth - NAME_FLOOR : NaN;
+    }
+    const form = pickForm(e.forms, room, (f) => textWidth(meta, f) ?? 0);
+    if (meta.textContent !== form) meta.textContent = form;
+  }
+  return { watch, fit };
+}
 
 // ── The address (§2.2) ──────────────────────────────────────────────────────────────────────────────────────────────────
 // The server’s rule is web-read.mjs webAddress: an http or https URL with a host and no name or password, no whitespace or
@@ -235,9 +275,9 @@ export function readAnswer(a) {
  *  readPages takes (web-read.mjs). Failed and reading pages are left out. `hidden: true` goes with a page whose read left out
  *  text hidden by a style, so the model is told so in one line (owner, 2026-12-17, “ok”; until then never sent, §4); never
  *  `hidden: false` (W3). */
-export const sendOf = (list) => list.filter((p) => p.state === "read" && p.kind !== "site").map((p) => ({ address: p.address, host: p.host, title: p.title, text: p.text, chars: p.chars, cut: p.cut, ...(p.hidden === true && { hidden: true }) }));
+export const sendOf = (list) => list.filter((p) => p.state === "read").map((p) => ({ address: p.address, host: p.host, title: p.title, text: p.text, chars: p.chars, cut: p.cut, ...(p.hidden === true && { hidden: true }) }));
 /** What the chat shows of them (§8): each page that ended, read or not, with its reason when not. */
-export const shownOf = (list) => list.filter((p) => p.state !== "reading" && p.kind !== "site").map((p) => ({ address: p.address, title: p.state === "read" ? p.title || p.host : p.host, read: p.state === "read", ...(p.state === "failed" ? { reason: p.reason } : {}) }));
+export const shownOf = (list) => list.filter((p) => p.state !== "reading").map((p) => ({ address: p.address, title: p.state === "read" ? p.title || p.host : p.host, read: p.state === "read", ...(p.state === "failed" ? { reason: p.reason } : {}) }));
 /** A title as the chip shows it: text, whitespace collapsed, at most 120 characters. */
 const tidyTitle = (t) => String(t || "").replace(/[\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
 
@@ -260,20 +300,16 @@ function status() {
  *  (web-research.js host: begin, redraw, end, busy, canTake) }. */
 export function webPages(deps) {
   const { h } = deps;
-  const pages = []; // { address, host, state: "reading" | "read" | "failed", title, text, chars, cut, reason, ctrl, run, shownAt, timer, node, parts }; a site is { kind: "site", … } (web-site.js)
+  const pages = []; // { address, host, state: "reading" | "read" | "failed", title, text, chars, cut, reason, ctrl, run, shownAt, timer, node, parts }
   const talk = new Map(); // a whole-file talk’s pages, by file, as app.js’s talkFiles: in this page’s memory only (§6)
   let menu = null, card = null, cardFor = null;
-  const fitter = chipFitter(); // every web chip’s meta form in a narrow chat, page and site alike (web-site.js, addenda 7 and 8)
+  const fitter = chipFitter(); // every page chip’s meta form in a narrow chat (addendum 8)
   const say = (text) => { const sr = status(); sr.textContent = ""; setTimeout(() => { sr.textContent = text; }, 30); };
-  const total = () => pages.length + research.count(); // the web items in the composer: one limit of 3 (decision 3), a site one of them
-  const isSite = (p) => p.kind === "site";
-  const pageAddresses = () => pages.filter((p) => !isSite(p)).map((p) => p.address); // a page’s duplicate is a page (a site is its host)
+  const total = () => pages.length + research.count(); // the web items in the composer: one limit of 3 (decision 3)
+  const pageAddresses = () => pages.map((p) => p.address);
   const changed = () => { deps.changed(); research.paintCards(); }; // the chips row, and each answer card’s Add (the limit)
   const research = webResearch({ h, kit: deps.kit, post: deps.post, id: deps.id, button: () => deps.button(), focusText: () => deps.focusText(), changed: () => changed(), total: () => total(), say, notify: deps.notify, about: () => deps.about(),
     host: deps.research, card: { open: (owner, inner, first) => showCard(owner, inner, first), close: (back) => closeCard(back), owner: () => cardFor } });
-  const site = webSite({ h, fitter, id: deps.id, post: deps.post, about: () => deps.about(), say, changed: () => changed(), settled: () => deps.settled?.(), focusText: () => deps.focusText(),
-    showCard: (owner, inner, first) => showCard(owner, inner, first), closeCard: (back) => closeCard(back), cardFor: () => cardFor, entries: () => pages,
-    drop: (p, o) => remove(p, o), note: (words) => note({ line: words, title: words }), base: reasonWords, size: metaOf, count: countOf, cutBytes: CUT_WORDS.bytes });
 
   // ── The address field (§2): one block, kept while it is open, so its text, caret and focus survive a redraw of the row.
   const hintId = `${deps.id}-web-hint`;
@@ -281,26 +317,13 @@ export function webPages(deps) {
     placeholder: "Paste a web address", "aria-label": "Web page address", "aria-describedby": hintId });
   const cancel = h("button", { type: "button", class: "web-cancel", "aria-label": "Cancel", title: "Cancel (Esc)", onclick: () => closeField(true) }, icon("close", { size: 12 }));
   const box = h("div", { class: "web-box" }, icon("link"), input, cancel);
-  let mode = "page"; // "site": the same field for “Add a website…” (spec-add-website.md §2)
   const hint = h("div", { class: "web-hint", id: hintId, "aria-live": "polite" });
   const block = h("div", { class: "web-field" }, box, hint);
   let fieldOpen = false;
   function showHint(reason) {
     box.classList.toggle("invalid", !!reason);
     if (reason) { input.setAttribute("aria-invalid", "true"); hint.replaceChildren(icon("info", { size: 12 }), h("span", { class: "text" }, reason)); hint.title = reason; }
-    else if (mode === "site") { input.removeAttribute("aria-invalid"); hint.replaceChildren(h("span", { class: "text" }, SITE_WORDS.hint)); hint.title = SITE_WORDS.hintTitle; }
     else { input.removeAttribute("aria-invalid"); hint.replaceChildren(h("span", { class: "text" }, HINT)); hint.removeAttribute("title"); }
-  }
-  /** Page or site mode, switched in place (§2): the text, its selection and the focus stay; the icon, label, placeholder and hint
-   *  swap in the same frame, the block’s height doesn’t change (L1), and an invalid mark clears. The icon is put back before the
-   *  text box, never around it, so the box keeps the keyboard. */
-  function setMode(m) {
-    mode = m;
-    box.firstElementChild.remove(); box.prepend(icon(m === "site" ? "globe" : "link"));
-    input.setAttribute("aria-label", m === "site" ? SITE_WORDS.label : "Web page address");
-    input.setAttribute("placeholder", m === "site" ? SITE_WORDS.placeholder : "Paste a web address");
-    block.classList.toggle("site", m === "site");
-    showHint(null);
   }
   showHint(null);
   input.addEventListener("input", () => { if (box.classList.contains("invalid")) showHint(null); });
@@ -315,9 +338,8 @@ export function webPages(deps) {
   input.addEventListener("blur", () => setTimeout(() => { if (fieldOpen && !input.value.trim() && !block.contains(document.activeElement)) closeField(false); }, 0));
   cancel.addEventListener("blur", () => setTimeout(() => { if (fieldOpen && !input.value.trim() && !block.contains(document.activeElement)) closeField(false); }, 0));
 
-  function openField(m = "page") {
+  function openField() {
     closeCard();
-    if (mode !== m) setMode(m);
     if (!fieldOpen) { fieldOpen = true; input.value = ""; showHint(null); changed(); }
     input.focus();
   }
@@ -328,7 +350,6 @@ export function webPages(deps) {
     if (back) deps.button()?.focus();
   }
   function add() {
-    if (mode === "site") return addSite();
     const got = checkAddress(input.value, pageAddresses());
     if (!got) return; // empty: nothing happens
     if (got.refused) { showHint(ENTRY_WORDS[got.refused]); input.select(); return; } // the field keeps its text, selected, and the focus
@@ -340,23 +361,6 @@ export function webPages(deps) {
     read(p);
     changed();
     deps.settled?.(); // Send waits while it reads (§6)
-    deps.focusText();
-  }
-
-  /** Enter in site mode (§2): phase 1’s address rule; a site whose host is already a site chip is refused in the line; one site a
-   *  request (§12 Q1, taken). The chip takes the field’s place, reading, and the focus goes to the prompt’s text. */
-  function addSite() {
-    const got = checkAddress(input.value, []);
-    if (!got) return;
-    const had = pages.find(isSite), refused = got.refused ? ENTRY_WORDS[got.refused] : had ? (had.host === got.host ? SITE_WORDS.duplicate : SITE_WORDS.oneSite) : null;
-    if (refused) { showHint(refused); input.select(); return; }
-    if (total() >= LIMITS.pages) return;
-    const p = site.make(got.address, got.host);
-    pages.push(p);
-    fieldOpen = false; input.value = ""; showHint(null);
-    site.read(p);
-    changed();
-    deps.settled?.();
     deps.focusText();
   }
 
@@ -400,7 +404,6 @@ export function webPages(deps) {
     changed();
     deps.settled?.();
     if (!focus) return;
-    if (focus === "text") return deps.focusText(); // a site stopped with nothing read (spec-add-website.md §3.2)
     const next = pages[i] || pages[i - 1];
     if (next) next.parts.name.focus(); else deps.focusText();
   }
@@ -463,10 +466,6 @@ export function webPages(deps) {
     const btn = (label, run, cls = "quiet") => h("button", { type: "button", class: cls, onclick: run }, label);
     const tryAgain = failed && !NO_RETRY.has(p.reason) ? btn("Try again", () => { closeCard(); read(p); p.parts.name.focus(); }) : null;
     const removeBtn = btn("Remove", () => remove(p));
-    // “Read the whole site” (review-links-in-chat.md (c)): only while sites are on; off with its reason (F7), the one-site limit
-    // included; the 3-item limit doesn’t apply, as the site takes this page’s place.
-    const whyWhole = sitesOn() ? wholeOff() : null, whole = sitesOn() ? btn(SITE_WORDS.wholeSite, () => { if (!whyWhole) readWhole(p); }) : null;
-    if (whyWhole) { whole.setAttribute("aria-disabled", "true"); whole.title = whyWhole; }
     const text = failed ? null : h("div", { class: "web-text", tabindex: "0", role: "region", "aria-label": `What the model gets from ${p.host}` }, p.text);
     showCard(p, h("div", { class: "web-card", role: "dialog", "aria-modal": "false", "aria-labelledby": titleId },
       h("header", {},
@@ -478,34 +477,9 @@ export function webPages(deps) {
       !failed && p.hidden && h("p", { class: "web-hidden" }, HIDDEN_WORDS.line), // right under the trust line, which gives it its 8 px (spec-hidden-text-line.md §1)
       text,
       !failed && p.cut && h("p", { class: "web-cut" }, CUT_WORDS[p.cut]),
-      h("footer", { class: "web-foot" }, failed ? h("span") : h("span", { class: "web-count" }, countOf(p.chars, p.cut)), h("span", { class: "web-acts" }, whole, tryAgain, removeBtn))),
+      h("footer", { class: "web-foot" }, failed ? h("span") : h("span", { class: "web-count" }, countOf(p.chars, p.cut)), h("span", { class: "web-acts" }, tryAgain, removeBtn))),
       text || tryAgain || removeBtn);
   }
-  /** Why “Add a website…” and “Read the whole site” are off now, ranked (spec-add-website.md §1.1): web reads off, offline, then
-   *  for the row only the 3 web items, then one site a request. */
-  function siteOff(row = false) {
-    const s = modelState();
-    if (s?.webReads === "off") return REASON_WORDS.off[1];
-    if (s?.network?.status === "offline") return `${wordsFor("offline").line} ${SITE_WORDS.offline}`;
-    if (row && total() >= LIMITS.pages) return MENU_WORDS.limit;
-    if (pages.some(isSite)) return SITE_WORDS.oneSite;
-    return null;
-  }
-  const wholeOff = () => siteOff(false);
-  /** A page’s card’s “Read the whole site”: the page’s chip becomes a site chip, in its place, reading with that page first. */
-  function readWhole(p) {
-    const i = pages.indexOf(p);
-    if (i < 0 || wholeOff()) return;
-    closeCard();
-    p.run++; clearTimeout(p.timer); p.ctrl?.abort();
-    if (armed?.chips.includes(p)) armed = null;
-    const s = site.make(p.address, p.host);
-    pages.splice(i, 1, s);
-    site.read(s);
-    changed(); deps.settled?.();
-    s.parts.name.focus();
-  }
-
   /** The preview’s surface (§4), for a page’s chip or an answer’s (web-research.js): owner has the chip (node) and its name
    *  (parts.name); first takes the focus. */
   function showCard(owner, inner, first) {
@@ -515,14 +489,14 @@ export function webPages(deps) {
     inner.addEventListener("keydown", (e) => {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); return closeCard(true); }
       if (e.key === "Tab") { // the keyboard goes round inside the card, as the token picker’s
-        const all = [...inner.querySelectorAll("button:not([tabindex='-1']), [tabindex='0']")].filter((x) => x.offsetParent); // a site’s rows rove: the list is one stop (spec-add-website.md §9)
+        const all = [...inner.querySelectorAll("button:not([tabindex='-1']), [tabindex='0']")].filter((x) => x.offsetParent);
         const i = all.indexOf(document.activeElement), next = e.shiftKey ? (i <= 0 ? all.length - 1 : i - 1) : (i === all.length - 1 ? 0 : i + 1);
         e.preventDefault(); return all[next]?.focus();
       }
       if (e.metaKey || e.ctrlKey) return; // ⌘K and the like still reach the page
       // Stopped here, a Backspace never reaches app.js's last stop (⌫ never leaves Baker), and WebKit goes Back on one nothing took,
-      // which left the file (check-web-site run 2, a site's left-out row). So ⌫ and Delete are taken here, whether a row acted on
-      // them or not; a row that removes on Delete does on ⌫ too (web-site.js). Nothing in a card types text.
+      // which left the file (check-card-keys). So ⌫ and Delete are taken here, whether a control acted on them or not. Nothing in a
+      // card types text.
       if (e.key === "Backspace" || e.key === "Delete") e.preventDefault();
       e.stopPropagation(); // no canvas key fires inside it (C5)
     });
@@ -544,7 +518,6 @@ export function webPages(deps) {
     const above = chip.top - 12, below = innerHeight - chip.bottom - 12, up = above >= 200 * scale;
     const H = Math.min(480 * scale, up ? above : below);
     inner.style.maxHeight = `${H / scale}px`;
-    inner.style.height = inner.classList.contains("site") ? inner.style.maxHeight : ""; // a site’s card takes its full height at once, so list ↔ page never moves an edge (spec-add-website.md §7)
     const h2 = Math.min(H, inner.offsetHeight * scale);
     const left = Math.max(8, Math.min(chip.left, innerWidth - W - 8));
     card.style.left = `${left}px`;
@@ -579,13 +552,11 @@ export function webPages(deps) {
     closeMenu(); closeCard();
     const off = pageOff(), full = total() >= LIMITS.pages, searchOff = research.rowOff();
     const count = () => (full ? h("span", { class: "web-count" }, `${total()} of ${LIMITS.pages}`) : null); // “3 of 3” on the web rows (§1.2)
-    const sites = sitesOn(); // “Add a website…” only while the server says so (site-api-contract.md, “The flag”)
     const row = (name, label, run, why, extra) => h("button", { type: "button", role: "menuitem", ...(why ? { "aria-disabled": "true", title: why } : {}),
       onclick: () => { if (why) return; closeMenu(); run(); } }, h("span", {}, icon(name), label), extra || null);
-    menu = h("div", { class: "menu web-menu", role: "menu", "aria-label": sites ? SITE_WORDS.menu : MENU_WORDS.menu },
+    menu = h("div", { class: "menu web-menu", role: "menu", "aria-label": MENU_WORDS.menu },
       row("attach", MENU_WORDS.attach, () => { b.focus(); deps.attach(); }),
-      row("link", MENU_WORDS.page, () => openField("page"), off, count()),
-      sites ? row("globe", SITE_WORDS.row, () => openField("site"), siteOff(true), count()) : null, // spec-add-website.md §1
+      row("link", MENU_WORDS.page, openField, off, count()),
       row("search", MENU_WORDS.search, research.openField, searchOff?.why, count())); // spec-web-research.md §1
     (b.closest("dialog[open]") || document.body).append(menu);
     // Placed as select.js places its menus: measured where it is put, in the window’s pixels, then written in its own.
@@ -598,7 +569,7 @@ export function webPages(deps) {
     menu.style.transformOrigin = up ? "bottom left" : "top left";
     menu.style.animation = "";
     b.setAttribute("aria-expanded", "true");
-    const items = [...menu.querySelectorAll("button")]; // h() leaves out the site row while sites are off
+    const items = [...menu.querySelectorAll("button")];
     menu.addEventListener("keydown", (e) => {
       const at = items.indexOf(document.activeElement), go = (i) => { e.preventDefault(); items[(i + items.length) % items.length]?.focus(); };
       if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); return closeMenu(true); }
@@ -630,7 +601,7 @@ export function webPages(deps) {
     const had = document.activeElement, mine = had && (block.contains(had) || pages.some((p) => p.node.contains(had)) || research.fieldNodes().some((n) => n.contains(had)));
     const out = [...pages.map((p) => p.node), ...research.chips(), ...(fieldOpen ? [block] : []), ...(research.field() ? [research.field()] : [])];
     if (mine) queueMicrotask(() => { if (had.isConnected && document.activeElement !== had) had.focus({ preventScroll: true }); });
-    for (const p of pages) queueMicrotask(() => fitter.fit(p)); // once the chat has put it in its row, maybe a new one (spec-add-website.md, addenda 7 and 8)
+    for (const p of pages) queueMicrotask(() => fitter.fit(p)); // once the chat has put it in its row, maybe a new one (addendum 8)
     return out;
   }
   /** The pages of a request, taken out of the composer (§6): `send`, the read ones as /api/web/read answered them (what the
@@ -644,16 +615,11 @@ export function webPages(deps) {
     if (cardFor && fresh.includes(cardFor)) closeCard();
     let list = fresh;
     if (flow != null) {
-      // A site goes with the one request it was added to and is never kept for the talk (M4: “for that one request”; Canvas’s
-      // review of 26b6091). Pages are kept, as phase 1 decided (§6), and what was just added still replaces them.
-      if (fresh.length) talk.set(flow, fresh.filter((p) => !isSite(p))); else if (!goesOn) talk.delete(flow);
+      if (fresh.length) talk.set(flow, fresh); else if (!goesOn) talk.delete(flow);
       list = fresh.length ? fresh : talk.get(flow) || [];
     }
     if (fresh.length) { changed(); deps.settled?.(); }
-    // A site (one at most): `site` what the request sends (site-api-contract.md §2), `siteShown` what the chat keeps (§3, D7).
-    // One still reading is stopped and not sent, as a reading page is.
-    const s = list.find((p) => isSite(p) && p.state !== "reading");
-    return { send: sendOf(list), shown: shownOf(list), back: fresh, research: research.take(flow, goesOn), ...(s?.state === "read" && { site: siteSend(s) }), ...(s && { siteShown: siteShown(s) }) };
+    return { send: sendOf(list), shown: shownOf(list), back: fresh, research: research.take(flow, goesOn) };
   }
   /** A request that was not sent puts its pages back in the composer, as its files are (the design system’s chat): the read and
    *  failed ones, in their order, before any added since, up to the limit; one already there again is not doubled. */
@@ -666,9 +632,9 @@ export function webPages(deps) {
   }
   /** A request body’s part: { pages } when any page was read, { research } when any answer was added, else nothing (a request with
    *  neither is byte for byte what it was). */
-  const body = (t) => { research.sent(t?.research); return { ...(t?.send?.length ? { pages: t.send } : {}), ...(t?.research?.send.length ? { research: t.research.send } : {}), ...(t?.site ? { site: t.site } : {}) }; };
+  const body = (t) => { research.sent(t?.research); return { ...(t?.send?.length ? { pages: t.send } : {}), ...(t?.research?.send.length ? { research: t.research.send } : {}) }; };
   /** The designer’s message’s part (spec-web-research.md §4.5): { research } with each answer’s question and source titles. */
-  const said = (t) => ({ ...(t?.research?.shown.length ? { research: t.research.shown } : {}), ...(t?.siteShown ? { site: t.siteShown } : {}) }); // and its site (spec-add-website.md §6)
+  const said = (t) => (t?.research?.shown.length ? { research: t.research.shown } : {});
   /** The pages in the designer’s message (§8), after its files: a read one by its title, one not read as “{host} · not read”. */
   const pills = (list) => (Array.isArray(list) ? list : []).filter((p) => p && typeof p.address === "string").map((p) => {
     const host = hostOf(p.address) || p.address;
@@ -679,9 +645,9 @@ export function webPages(deps) {
   // ── A paste of nothing but links (review-links-in-chat.md (c)): page chips, read at once, before it is text ─────────────
   // Bound to the prompt’s text box by its chat (bindText, before the chat’s own paste handler, which it stops when it takes the
   // paste). A link typed, or inside other text, stays text and is never read (M3, M4). ⌘⇧V pastes the text; ⌘Z right after the
-  // paste turns the chips back into the text, where the caret was, and stops their reads. A paste is always a page, never a site.
+  // paste turns the chips back into the text, where the caret was, and stops their reads.
   let armed = null, plain = false, said_ = null; // what ⌘Z can turn back: { chips, start, end, raw, value }; ⌘⇧V pressed; the line’s word
-  /** The composer’s line after a paste, or after a site’s Try again read nothing new ({ line, title } or null): painted by the chat
+  /** The composer’s line after a paste ({ line, title } or null): painted by the chat
    *  after its model reasons (deps.settled); it goes with the next key typed, the next paste or a send. */
   function note(n) { if (said_ === n || (!said_ && !n)) return; said_ = n; deps.settled?.(); }
   /** Puts text in the box as typing would (one native undo step where the browser keeps one), the selection replaced. */
@@ -747,10 +713,9 @@ export function webPages(deps) {
   return {
     chips, bindButton, openMenu, closeMenu, take, restore, body, said, pills, button: BUTTON,
     researchPills: research.pills, message: research.message, kept: research.kept,
-    sitePills: (s) => { const n = site.pill(s); return n ? [n] : []; }, // the designer’s message’s site (spec-add-website.md §6)
     reading: () => pages.some((p) => p.state === "reading"),
-    /** Send’s words while something is read (§6 and spec-add-website.md §3.3): the site’s when a site reads, they say more. */
-    readingWords: () => (pages.some((p) => isSite(p) && p.state === "reading") ? SITE_READING_WORDS : pages.some((p) => p.state === "reading") ? READING_WORDS : null),
+    /** Send’s words while a page is read (§6). */
+    readingWords: () => (pages.some((p) => p.state === "reading") ? READING_WORDS : null),
     note: () => said_, bindText,
     count: () => pages.length,
     menuOpen: () => !!menu,

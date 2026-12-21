@@ -8,22 +8,27 @@
 // screen's own. The server has no HTML parser; below is the least DOM instances.js asks for, read from serialized HTML (as a
 // browser writes it), keeping each untouched node's source text.
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import { ENTITIES, LEGACY } from "./html-entities.mjs";
 import path from "node:path";
+import { heldByText } from "./strip-code.mjs";
 
 // ── The page's modules, loaded as they are. They are .js files of the page (no "type" here, and a .js import would warn): each is
 // read and imported as a data: module, its relative imports of the page's other .js files loaded the same way.
-const SRC = path.join(path.dirname(new URL(import.meta.url).pathname), "renderer", "src"), urls = new Map();
+const PAGE_SRC = path.join(path.dirname(new URL(import.meta.url).pathname), "renderer", "src"), urls = new Map();
 function moduleUrl(file) {
   if (urls.has(file)) return urls.get(file);
-  const text = fs.readFileSync(path.join(SRC, file), "utf8").replace(/(\bfrom\s+")\.\/([A-Za-z0-9_-]+\.js)(")/g, (m, a, f, z) => `${a}${moduleUrl(f)}${z}`);
+  const text = fs.readFileSync(path.join(PAGE_SRC, file), "utf8").replace(/(\bfrom\s+")\.\/([A-Za-z0-9_-]+\.js)(")/g, (m, a, f, z) => `${a}${moduleUrl(f)}${z}`);
   const url = `data:text/javascript;base64,${Buffer.from(text).toString("base64")}`;
   urls.set(file, url);
   return url;
 }
 const I = await import(moduleUrl("instances.js")), L = await import(moduleUrl("layers.js"));
 const { INSTANCE, VARIANT, fillInstance, overridesOf, isPlaceholder, hasOwnContent } = I;
+/** A linked instance of the file's design system's component carries data-bk-src="system" (canvas-ds-library-contract.md §2,
+ *  owner 2026-12-20, 3C): it is filled only from the file's copy, never from a frame; one without it only from a frame. */
+export const { SRC } = I;
 
 // ── The least DOM: elements, text, and comments (kept as they are). A node read from the markup keeps its source text and is
 // written back with it until something changes it; a changed or new one is written as a browser writes it.
@@ -163,6 +168,55 @@ function bodyOf(html) {
   readInto(doc, body, html.slice(at.from, at.to) + html.slice(at.to + "</body>".length).replace(/<\/html\s*>/i, ""));
   return body;
 }
+/** Markup (a body's inner part) read into a body of its own. */
+function bodyFromMarkup(markup) {
+  const doc = docOf(), body = new Element_(doc, "body");
+  readInto(doc, body, String(markup));
+  return body;
+}
+const asPage = (markup) => `<!doctype html>\n<html><head></head><body>${markup}</body></html>`;
+
+// ── A design system's components as linked instances (canvas-ds-library-contract.md, owner 2026-12-20, "yes to all, take the
+// recommendations"). The main is the system's own markup (1A); a file keeps a copy of each it took, in design.bake (2A, D6).
+const COMPONENT_NAME = /^[A-Za-z][A-Za-z0-9]{0,39}$/; // folder.mjs's COMPONENT: a system's own names (D1)
+const COPY_MAX = 256 * 1024; // a preview's own limit (folder.mjs LIMITS.preview)
+/** A main's version: its markup's hash (a system's release can be missing, folder.mjs). Any byte changed is a new one. */
+export const versionOf = (markup) => crypto.createHash("sha256").update(String(markup), "utf8").digest("hex").slice(0, 16);
+/** What makes a main or a copy unusable, or null: Baker's own attributes in it (a preview never has them), or code (the text rule,
+ *  D11: it would hold the screen it went into). */
+const unusable = (markup) => (/\sdata-bk-/i.test(markup) ? "structure" : heldByText(asPage(markup)) ? "code" : null);
+/**
+ * A system component's main, from its preview page: the first element, in document order, whose class list holds its root class,
+ * cut whole as the preview writes it (the page's starterOf rule, app.js, kept here in one place). → { markup } or { why }:
+ * "no-element" (no root class, no preview, or no element with it), "code" or "structure" (unusable).
+ */
+export function mainOf(preview, rootClass) {
+  if (typeof preview !== "string" || typeof rootClass !== "string" || !rootClass) return { why: "no-element" };
+  const at = bodyRange(preview), body = bodyFromMarkup(at ? preview.slice(at.from, at.to) : preview);
+  let found = null;
+  const walk = (el) => { for (const c of el.children) { if (found) return; if (c.classList.includes(rootClass)) { found = c; return; } walk(c); } };
+  walk(body);
+  if (!found) return { why: "no-element" };
+  const markup = found.outerHTML, why = unusable(markup);
+  return why ? { why } : { markup };
+}
+/** A copy as the file keeps it ({ markup }), checked on every read, so no hand-edited or imported design.bake draws code: a
+ *  component name, markup of one top element within the size, nothing unusable. → its markup, or null (left out, C8). */
+function checkedCopy(name, entry) {
+  if (!COMPONENT_NAME.test(name) || !entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+  const markup = entry.markup;
+  if (typeof markup !== "string" || !markup || markup.length > COPY_MAX || unusable(markup)) return null;
+  const body = bodyFromMarkup(markup);
+  if (body.children.length !== 1 || body.childNodes.some((n) => n.nodeType === 3 && n.data.trim())) return null;
+  return markup;
+}
+/** The file's checked copies, from its design.bake (systemComponents): name → { markup, version }. */
+export function systemCopies(meta) {
+  const kept = meta && typeof meta === "object" && meta.systemComponents && typeof meta.systemComponents === "object" && !Array.isArray(meta.systemComponents) ? meta.systemComponents : {};
+  const out = {};
+  for (const [name, entry] of Object.entries(kept)) { const markup = checkedCopy(name, entry); if (markup != null) out[name] = { markup, version: versionOf(markup) }; }
+  return out;
+}
 /** An instance's markup without the white space at the edges inside it (app.js edgeless). */
 function edgeless(el) {
   const c = el.cloneNode(true), blank = (n) => n?.nodeType === 3 && !n.data.trim();
@@ -181,7 +235,7 @@ function edgeless(el) {
  * over them, D4); lost: [{ name, n }] the overrides an instance asked of a part its component doesn't have, put on no other part.
  * Said by no one here: its caller reads them (F6).
  */
-export function drawInstances(html, { file, frames = [], htmlOf, rule = {} }) {
+export function drawInstances(html, { file, frames = [], htmlOf, rule = {}, copies = {} }) {
   const at = bodyRange(html);
   if (!at || !html.includes(INSTANCE)) return { html, filled: 0, followed: 0, held: [], lost: [] };
   L.useLayerRule(rule.layers, rule.standIn); // the system's rule, for keys written before texts had ids (instances.js rekey)
@@ -190,14 +244,20 @@ export function drawInstances(html, { file, frames = [], htmlOf, rule = {} }) {
   const instancesIn = () => { const out = []; const walk = (el) => { for (const c of el.children) { if (c.hasAttribute(INSTANCE)) out.push(c); walk(c); } }; walk(body); return out; }; // in document order, as querySelectorAll
   const all = instancesIn();
   if (!all.length) return { html, filled: 0, followed: 0, held: [], lost: [] };
-  // The frame an instance is written from (app.js sourceOf): the frame of the variant it names, else its component.
+  // The frame an instance is written from (app.js sourceOf): the frame of the variant it names, else its component. A system
+  // instance (data-bk-src="system") is written from the file's copy of its main only, and a file instance never from a copy, so
+  // a file's TabBar and its system's TabBar never mix (the contract §2); any other data-bk-src is followed from nothing (D4).
   const bodies = new Map(), bodyFor = (f) => { if (!bodies.has(f)) { const t = htmlOf(f); bodies.set(f, t == null ? null : bodyOf(t)); } return bodies.get(f); };
+  const copyBodies = new Map(), copyBody = (name) => { if (!copyBodies.has(name)) { const c = Object.hasOwn(copies, name) ? copies[name] : null, m = typeof c === "string" ? c : c?.markup; copyBodies.set(name, typeof m === "string" ? bodyFromMarkup(m) : null); } return copyBodies.get(name); };
   const sourceOf = (wrap) => {
-    const name = wrap.getAttribute(INSTANCE), main = frames.find((f) => f.component === name), value = wrap.getAttribute(VARIANT);
+    const name = wrap.getAttribute(INSTANCE), src = wrap.getAttribute(SRC);
+    if (src != null) return src === "system" && copyBody(name) ? { copy: name } : null;
+    const main = frames.find((f) => f.component === name), value = wrap.getAttribute(VARIANT);
     if (!main) return null;
     const v = value != null && main.variants ? frames.find((f) => f.variant?.of === main.file && f.variant.value === value) : null;
     return v || main;
   };
+  const masterBody = (master) => (!master ? null : master.copy != null ? copyBody(master.copy) : master.file !== file ? bodyFor(master.file) : null);
   const changed = new Map(); // the element now in a drawn instance's place → its source range
   const mark = (wrap, el) => { const range = changed.get(wrap) || (wrap.from != null ? [wrap.from, wrap.to] : null); changed.delete(wrap); if (range) changed.set(el, range); };
   let filled = 0, followed = 0;
@@ -205,7 +265,7 @@ export function drawInstances(html, { file, frames = [], htmlOf, rule = {} }) {
   // app.js fillPlaceholders: an empty instance is filled from its frame as saved, in the layer form; one with its own layers inside
   // is left as written (hasOwnContent, D4).
   for (const wrap of all) {
-    const master = sourceOf(wrap), mbody = master && master.file !== file ? bodyFor(master.file) : null;
+    const master = sourceOf(wrap), mbody = masterBody(master);
     if (!mbody) continue;
     if (hasOwnContent(wrap, mbody) && !wrap.parentElement?.closest(`[${INSTANCE}]`)) { held.push({ name: wrap.getAttribute(INSTANCE) }); continue; }
     if (!isPlaceholder(wrap)) continue;
@@ -215,7 +275,7 @@ export function drawInstances(html, { file, frames = [], htmlOf, rule = {} }) {
   // app.js followComponents: every instance (not one inside another) written out again from its frame as saved, in the form it is
   // in; one whose markup comes out the same (or differs only in the white space at its edges) keeps its own nodes.
   for (const wrap of instancesIn()) {
-    const master = sourceOf(wrap), mbody = master && master.file !== file ? bodyFor(master.file) : null;
+    const master = sourceOf(wrap), mbody = masterBody(master);
     if (!mbody || isPlaceholder(wrap) || hasOwnContent(wrap, mbody) || wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
     const was = wrap.outerHTML, edges = edgeless(wrap), kids = [...wrap.childNodes];
     const filledNow = fillInstance(wrap, mbody, overridesOf(wrap, null)), put = filledNow.el; // in the form it is in: nothing is converted (C8, Q-c)

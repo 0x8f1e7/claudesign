@@ -13,6 +13,7 @@ import { DEVICE } from "./frames.js";
 import { iconPaths } from "./icons.js";
 import { HELD_SHORT } from "./save-gate.mjs"; // a held place's words (#39 §2)
 import { THRESHOLD } from "./move.js";
+import { arrowRoute } from "./arrow-route.mjs"; // where an arrow between two frames runs (the owner's “point to the center”)
 const STUCK_SHORT = "Keeps leaving"; // a stuck place's, when its card doesn't fit (frame-block Addendum 1, A2)
 const RELOAD_SHORT = "Keeps reloading"; // the same, for a screen stuck because it keeps reloading itself (frameblock-formleft-design.md, R4)
 
@@ -525,17 +526,11 @@ export class Canvas {
       const mid = from.l + from.w / 2, sy = from.t + from.h / 2;
       const g = { link, look: look(link), hb: tiny ? null : hb, measured: !!hb, P: null, head: null, node: null, tag: null, pts: null };
       if (link.target) {
-        // One cubic Bézier from the start to the arrowhead's base (8 px before the tip, on its axis); the head goes on to the
-        // frame's edge. k from the start to the base: never past the other end from 12 px up, so the curve does not knot.
-        const T = box(link.target), dst = link.target;
-        const column = dst.x < it.x + it.w && dst.x + dst.w > it.x, right = column || dst.x >= it.x + it.w, dir = right ? 1 : -1;
-        const sx = tiny ? mid : right ? from.l + from.w : from.l, ex = column || !right ? T.r : T.l, hd = column ? -1 : dir, bx = ex - hd * 8;
-        // A link to its own frame comes back in 24 px below its start (above, near the bottom), so the loop is seen.
-        const ey = dst === it ? (sy + 24 > T.b - 12 ? sy - 24 : sy + 24) : T.b - T.t < 24 ? (T.t + T.b) / 2 : Math.min(T.b - 12, Math.max(T.t + 12, sy)), dx = Math.abs(bx - sx);
-        if (column) { const k = Math.max(24, Math.min(60, 120 * z)) + Math.max(0, sx - bx); g.P = [[sx, sy], [sx + k, sy], [bx + k, ey], [bx, ey]]; }
-        else { const k = Math.max(12, Math.min(dx, 40), dx / 2); g.P = [[sx, sy], [sx + dir * k, sy], [bx - dir * k, ey], [bx, ey]]; }
-        g.head = { x: ex, y: ey, d: hd };
-        g.pts = [...Array.from({ length: 25 }, (_, i) => at(g.P, i / 24)), [ex, ey]];
+        // One cubic Bézier from the hotspot's side that faces the end to the arrowhead's base, the head square to the end frame's
+        // side at its middle; the side decided frame to frame (arrow-route.mjs, the owner's “point to the center”, 2026-12-21).
+        const r = arrowRoute(f, box(link.target), { l: from.l, t: from.t, r: from.l + from.w, b: from.t + from.h }, { tiny, self: link.target === it, z });
+        g.P = r.P; g.head = r.head;
+        g.pts = [...Array.from({ length: 25 }, (_, i) => at(g.P, i / 24)), [r.head.x, r.head.y]];
       } else {
         // The node's side, in frame px so it never changes on zoom: the hotspot's nearer side, unless a neighbour faces it and
         // none faces the other. A neighbour spans the hotspot's y, its near edge within 160 frame px (two column gaps) of the side.
@@ -795,7 +790,7 @@ export class Canvas {
    *  the line, 2 px --accent with square ends. Screen px at every zoom. Nothing is animated (§7). */
   #moveLayer(accent, tone) {
     const m = this.moving;
-    if (!m || !this.#move?.moved) return;
+    if (!m || !(this.#move?.moved || m.drop)) return; // m.drop: a row dragged from the Insert card, whose pointer the card keeps (ux §2)
     const { ctx } = this, { x, y, z } = this.view, ox = x + m.item.x * z, oy = y + m.item.y * z;
     ctx.save();
     if (m.parent) { const p = m.parent; ctx.strokeStyle = tone(m.item, m.parentEl); ctx.lineWidth = 1; ctx.strokeRect(Math.round(ox + p.x * z) + 0.5, Math.round(oy + p.y * z) + 0.5, Math.round(p.width * z), Math.round(p.height * z)); }

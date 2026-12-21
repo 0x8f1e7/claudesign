@@ -34,7 +34,6 @@ import tls from "node:tls";
 import { account as chatgptAccount, hosts as chatgptHosts, runChatGPT, strict, usedBefore as chatgptUsedBefore } from "./chatgpt.mjs";
 import { KIND_LABEL, sayFor, wordsFor } from "./renderer/src/model-words.mjs"; // the words, shared with the page (MS-3 §4)
 import { webReads } from "./web-read.mjs"; // whether this Baker reads web pages (`webReads` in the state); web-read.mjs imports realModels from here
-import { webSites } from "./web-site.mjs"; // whether “Add a website…” is on (`webSites` in the state), off until the blind test
 
 const KINDS = ["claude-cli", "codex-cli", "chatgpt", "anthropic", "openai"];
 let home = null; // the list's file: what an account's sign-in is kept beside
@@ -703,7 +702,7 @@ export async function modelState(file, { local, programs: which = null, join = f
   else if (!S.running && isStale(providers)) checkAll(file).catch(() => {});
   const entries = providers.map(entryOf);
   changed(); // a limit that has passed, or a key changed in the environment, ends as the entries are read: the version moves
-  return { version: S.version, checkedAt: iso(S.checkedAt), checking: !!S.running, network: { ...S.network }, busy: S.busy, webReads: webReads(), webSites: webSites(), ...(local ? { programs: programs() } : {}), providers: entries };
+  return { version: S.version, checkedAt: iso(S.checkedAt), checking: !!S.running, network: { ...S.network }, busy: S.busy, webReads: webReads(), ...(local ? { programs: programs() } : {}), providers: entries };
 }
 /** The one model request running, for the state (C4); null when none. */
 export function setBusy(busy) { S.busy = busy ? { kind: busy.kind || null, flow: busy.flow || null, system: busy.system || null, since: new Date().toISOString() } : null; changed(); }
@@ -1059,14 +1058,15 @@ function runClaude(provider, { system, input, schema, cwd, seconds, usd, onAbort
 }
 
 // ── Web research: Claude Code with WebSearch and nothing else (PLAN.md "Web research, phase 2"; M4, M5) ─────────────────────
-// One call per question, the designer's own act ("Search the web…"). It holds nothing from the file: the question on stdin, Baker's
-// fixed research prompt and schema in the arguments, an empty folder made for the call (the caller's), no --add-dir, no MCP, no
-// settings, and none of Baker's own environment (BAKER_*: the files folder's path, among others). The tools are checked in the
-// stream's first line, on every call: anything but these and the call is stopped and its answer never used (F6).
-/** The built-ins a research call may list (its `system/init` tools). EndConversation is always there unless the list is empty
- *  (Docs check, 2026-12-16); StructuredOutput is how --json-schema answers, if this Claude Code lists it as a tool (not seen yet:
- *  the paid test's first call shows it; named to the lead). Any other name stops the call. */
-export const RESEARCH_TOOLS = Object.freeze(["WebSearch", "EndConversation", "StructuredOutput"]);
+// One call per question, the designer's own act ("Search the web…"). It holds nothing from the file: the bare question on stdin,
+// an empty folder made for the call (the caller's), no --add-dir, no MCP, no settings, and none of Baker's own environment
+// (BAKER_*: the files folder's path, among others). It is plain Claude Code: its own default system prompt, no schema (PLAN
+// "Decision: drop the research prompt and schema", owner 2026-12-20 "Yes, drop it"); Baker adds only the tool, budget and time.
+// The tools are checked in the stream's first line, on every call: anything but these and the call is stopped and its answer
+// never used (F6).
+/** The built-ins a research call may list (its `system/init` tools). EndConversation is there unless the list is empty (Docs
+ *  check, 2026-12-16; the paid test's plain arm listed WebSearch alone). Any other name stops the call. */
+export const RESEARCH_TOOLS = Object.freeze(["WebSearch", "EndConversation"]);
 /** `--permission-prompts none` came in Claude Code 2.1.259 (Docs check): given when `claude --version` says that or later, or
  *  when it can't be read (the read mode has given it since 2026-12-01, so a Claude Code Baker already runs takes it). Asked once
  *  per program for 10 minutes. */
@@ -1081,17 +1081,19 @@ async function knowsPermissionPrompts(bin) {
   versions.set(bin, { at: Date.now(), knows });
   return knows;
 }
-/** The argument list of a research call, exactly (the checks compare it): model omitted when the provider names none (Claude
+/** The argument list of a research call, exactly (the checks compare it; the paid test's plain arm): no --system-prompt, no
+ *  --append-system-prompt, no --json-schema, no --add-dir, no --max-turns. Model omitted when the provider names none (Claude
  *  Code's own default). No --effort: the default effort, as every call since Q2. */
-export const researchArgs = ({ system, schema, model, usd, permissionPrompts }) => ["-p", "--system-prompt", system, "--tools", "WebSearch", "--allowedTools", "WebSearch", "--disallowedTools", "mcp__*",
+export const researchArgs = ({ model, usd, permissionPrompts }) => ["-p", "--tools", "WebSearch", "--allowedTools", "WebSearch", "--disallowedTools", "mcp__*",
   "--strict-mcp-config", "--setting-sources", "", ...(permissionPrompts ? ["--permission-prompts", "none"] : []), ...(model ? ["--model", model] : []), "--max-budget-usd", usd,
-  "--output-format", "stream-json", "--verbose", "--json-schema", JSON.stringify(schema)];
+  "--output-format", "stream-json", "--verbose"];
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,79}$/;
-/** Ask Claude Code one research question (runModel's guard, watchdog and learning around researchClaude). input: the
- *  <question> block only. → { output, results (every address the call's WebSearch results held), searches (WebSearch calls
- *  made), searchRequests (the stream's usage count, or null), costUsd, ms, turns, model }. A failure is thrown with `reason`:
- *  a words key, or `unavailable` (no WebSearch for this account or region) or `tools` (it listed a tool it may not have). */
-export async function runResearch(provider, { system, input, schema, cwd, seconds, usd, onAbort: giveUp, onStep = () => {} }) {
+/** Ask Claude Code one research question (runModel's guard, watchdog and learning around researchClaude). input: the bare
+ *  question, nothing else (what the paid test measured). → { text (its result's `result`: the answer, Markdown), results
+ *  (what the call's WebSearch results held: [{ url, title? }]), searches (WebSearch calls made), searchRequests (the stream's
+ *  usage count, or null), costUsd, ms, turns, model }. A failure is thrown with `reason`: a words key, or `unavailable` (no
+ *  WebSearch for this account or region) or `tools` (it listed a tool it may not have). */
+export async function runResearch(provider, { input, cwd, seconds, usd, onAbort: giveUp, onStep = () => {} }) {
   const started = Date.now();
   if (provider?.type !== "claude-cli") throw Object.assign(new Error("not claude code"), { reason: "no-model" });
   if (providerOff(provider)) throw modelsOffError(); // MS-7
@@ -1103,7 +1105,7 @@ export async function runResearch(provider, { system, input, schema, cwd, second
     const bin = process.env.BAKER_CLAUDE || "claude";
     const permissionPrompts = await knowsPermissionPrompts(bin);
     const model = typeof provider.model === "string" && MODEL_NAME.test(provider.model) ? provider.model : null;
-    const out = await researchClaude(bin, researchArgs({ system, schema, model, usd, permissionPrompts }), { input, cwd, seconds, onAbort, onStep });
+    const out = await researchClaude(bin, researchArgs({ model, usd, permissionPrompts }), { input, cwd, seconds, onAbort, onStep });
     learnAnswer(provider);
     return { ...out, ms: out.ms ?? Date.now() - started, model: model || null };
   } catch (e0) {
@@ -1117,12 +1119,23 @@ export async function runResearch(provider, { system, input, schema, cwd, second
     watch.stop();
   }
 }
-/** Every web address in a value (a search result's text or its structured form): `url` fields and http(s) addresses in strings. */
+/** Every web address in a value (a search result's text or its structured form), with its title where the result gives one:
+ *  out, address → title ("" for none). The structured form (`tool_use_result.results[].content`) and the text form's `Links:`
+ *  line both hold [{ title, url }] (seen in Claude Code 2.1.353's own WebSearch results); any other http(s) address in a
+ *  string is kept with no title. A title is the result's words, cleaned again where it is used (web-research.mjs). */
 function addressesIn(v, out, depth = 0) {
   if (depth > 8 || out.size > 2000) return;
-  if (typeof v === "string") { for (const m of v.matchAll(/https?:\/\/[^\s"'<>\\`\])}]+/g)) out.add(m[0].replace(/[.,;:!?]+$/, "")); return; }
+  const add = (url, title) => { const u = url.trim(); if (!u) return; const t = typeof title === "string" ? title.slice(0, 1000) : ""; if (!out.has(u) || (!out.get(u) && t)) out.set(u, t); };
+  if (typeof v === "string") {
+    for (const line of v.split("\n")) if (line.startsWith("Links: ")) { try { addressesIn(JSON.parse(line.slice(7)), out, depth + 1); } catch {} }
+    for (const m of v.matchAll(/https?:\/\/[^\s"'<>\\`\])}]+/g)) add(m[0].replace(/[.,;:!?]+$/, ""));
+    return;
+  }
   if (Array.isArray(v)) { for (const x of v.slice(0, 500)) addressesIn(x, out, depth + 1); return; }
-  if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) { if (k === "url" && typeof x === "string") out.add(x.trim()); else addressesIn(x, out, depth + 1); }
+  if (v && typeof v === "object") {
+    if (typeof v.url === "string") add(v.url, v.title);
+    for (const [k, x] of Object.entries(v)) if (k !== "url" && k !== "title") addressesIn(x, out, depth + 1);
+  }
 }
 /** What a WebSearch result says when search is not offered to this account or region ("only available in the US", and the like). */
 const SEARCH_UNAVAILABLE = /only available in|not available (?:in|for|on)|isn['’]t available|unavailable|not supported in|not enabled/i;
@@ -1135,7 +1148,7 @@ function researchClaude(bin, args, { input, cwd, seconds, onAbort, onStep }) {
     const fail = (e) => { if (settled) return; settled = true; clearTimeout(timer); try { child.kill(); } catch {} reject(e); };
     const timer = setTimeout(() => fail(new Error("timeout")), seconds * 1000);
     onAbort(() => child.kill());
-    const searches = new Map(), results = new Set(), refusedSearch = []; // searches: each WebSearch tool use's id → the query its line said
+    const searches = new Map(), results = new Map(), refusedSearch = []; // searches: each WebSearch tool use's id → the query its line said
     let init = null, result = null, line = "", size = 0, writing = false;
     const step = (p) => { try { onStep(p); } catch {} };
     const take = (text) => {
@@ -1159,7 +1172,7 @@ function researchClaude(bin, args, { input, cwd, seconds, onAbort, onStep }) {
             const id = TOOL_USE_ID.test(c.id) ? c.id : null;
             if (!searches.has(c.id)) { searches.set(c.id, query); step({ search: { ...(id && { id }), query } }); }
             else if (id && query && query !== searches.get(c.id)) { searches.set(c.id, query); step({ search: { id, query } }); }
-          } else if (searches.size && !writing && (c?.type === "text" || (c?.type === "tool_use" && c.name === "StructuredOutput"))) { writing = true; step({ phase: "writing" }); }
+          } else if (searches.size && !writing && c?.type === "text") { writing = true; step({ phase: "writing" }); }
         }
       } else if (m.type === "user") {
         const content = Array.isArray(m.message?.content) ? m.message.content : [];
@@ -1189,7 +1202,7 @@ function researchClaude(bin, args, { input, cwd, seconds, onAbort, onStep }) {
       settled = true; clearTimeout(timer);
       if (!result) return reject(claudeFailure(null, errText, code));
       if (!init) return reject(Object.assign(new Error("research tools"), { reason: "tools", tools: null })); // its tools were never shown: not used
-      if (result.is_error || !result.structured_output || typeof result.structured_output !== "object") {
+      if (result.is_error || typeof result.result !== "string") { // the answer is the result's own text (no schema)
         if (searches.size && refusedSearch.length === searches.size) return reject(Object.assign(new Error("no web search"), { reason: "unavailable" }));
         return reject(claudeFailure(result, errText, code));
       }
@@ -1197,7 +1210,7 @@ function researchClaude(bin, args, { input, cwd, seconds, onAbort, onStep }) {
       if (!writing && searches.size) step({ phase: "writing" });
       const u = result.usage && typeof result.usage === "object" ? result.usage : null, n = (v) => (Number.isFinite(v) ? v : 0);
       const requests = u?.server_tool_use && Number.isFinite(u.server_tool_use.web_search_requests) ? u.server_tool_use.web_search_requests : null;
-      resolve({ output: result.structured_output, results: [...results], searches: searches.size, searchRequests: requests,
+      resolve({ text: result.result, results: [...results].map(([url, title]) => (title ? { url, title } : { url })), searches: searches.size, searchRequests: requests,
         costUsd: typeof result.total_cost_usd === "number" ? result.total_cost_usd : null, ms: typeof result.duration_ms === "number" ? result.duration_ms : null,
         tokens: u ? { in: n(u.input_tokens) + n(u.cache_creation_input_tokens), cached: n(u.cache_read_input_tokens), out: n(u.output_tokens) } : null,
         turns: Number.isInteger(result.num_turns) ? result.num_turns : null });

@@ -13,7 +13,9 @@
 // (one progress block in the chat, Canvas’s chat-kit), the research card (Add to request, Dismiss, its kept form), the answer
 // chips and their preview, the pills of a sent message, and what a chat keeps (never the answer, D7). Nothing of an answer is
 // kept anywhere but in this page’s memory (decision 4). Every word of the answer and its sources is drawn as text, never as
-// markup, a link or anything loaded (D10).
+// markup, a link or anything loaded (D10). The answer is Markdown source (Model’s contract of 2026-12-20, amended at model-src
+// a8da31e): the card draws its subset (headings, lists, tables, code, emphasis) as elements built from text nodes, with no
+// innerHTML of its words; markup inside code shows as its own characters; a link is its words only.
 //
 // Importing it does nothing; the checks and the words are plain functions, so a check reads them in Node.
 
@@ -22,16 +24,17 @@ import { spinner, SHOW_AFTER, SHOWN_AT_LEAST } from "./busy.js";
 import { modelState } from "./model-state.js";
 import { wordsFor, sayFor, MODEL_WORDS } from "./model-words.mjs";
 import { heldByText } from "./strip-code.mjs";
+import { markdown } from "./reading.js";
 
 /** The limits the page knows (app/web-research.mjs RESEARCH): a question of 500 characters, its count drawn from 450; 3 web
  *  items a request, pages and answers together (decision 3). */
 /** The card’s rise (styles.css run-rise, 140 ms), with room for the frame it starts in: after it the card holds still. */
 export const RISE_MS = 200;
-export const LIMITS = Object.freeze({ question: 500, countFrom: 450, items: 3 });
+export const LIMITS = Object.freeze({ question: 500, countFrom: 450, items: 3, answer: 6000 });
 
 // ── The words (spec §1.1, §2, §3, §4, §5, §6, §8; W1, W4) ─────────────────────────────────────────────────────────────────
 /** The one limit’s sentence (§1.1 row 5, §1.2, §4.3): on both menu rows and on Add to request. */
-export const LIMIT = "Up to 3 web items can go with a request: pages, sites and answers. Remove one to add another."; // a site is one of the 3 (spec-add-website.md §6; the server’s 422 says the same)
+export const LIMIT = "Up to 3 web pages and answers can go with a request. Remove one to add another.";
 export const ROW = "Search the web…";
 export const ROW_WORDS = Object.freeze({
   offline: "Claudesign needs a network to search the web.", // after C3’s offline line (model-words.mjs), its single source
@@ -63,7 +66,7 @@ export const FAILED_WORDS = Object.freeze({
 export const CARD_WORDS = Object.freeze({
   kicker: "Web search",
   trust: "An answer’s words aren’t trusted: they’re a model’s reading of search results. Check the sources before you rely on it. If you add it, the model is told to use it only as reference.",
-  unsure: "Not sure: ", sources: "Sources",
+  sources: "Sources", noSource: "No sources were found for this answer.", // ux-next, 2026-12-21: zero is plural everywhere, as “3 sources”
   dismiss: "Dismiss", add: "Add to request",
   added: "Added to the request below.", sent: "Sent with a request.", already: "It’s already in the request below.",
   dismissed: "Dismissed. The answer isn’t kept.", reloaded: "The answer isn’t kept after Claudesign reloads. Search again to see it.",
@@ -82,7 +85,7 @@ export const LEFT_OUT_WORDS = Object.freeze({
 /** The block’s words for a search (§3.1, §3.2): a row’s label, and the header while the answer is written. */
 export const BLOCK_WORDS = Object.freeze({ writing: "Writing the answer", stoppedRow: "stopped before this search" });
 
-export const sourcesWord = (n) => `${n} ${n === 1 ? "source" : "sources"}`;
+export const sourcesWord = (n) => (n ? `${n} ${n === 1 ? "source" : "sources"}` : "No sources"); // 0: an answer with no source (noSource; ux-next, 2026-12-21)
 /** A search’s row, one form in every state (F11): Search for “{query}”. A query the stream gave empty is “Search the web”. */
 export const searchLabel = (query) => { const q = String(query ?? "").replace(/\s+/g, " ").trim(); return q ? `Search for “${q}”` : "Search the web"; }; // no query: no empty “” (W3, §14.3); its header reads “Searching the web”
 /** The question’s count at the line’s right (§2.1): from 450 characters, “468 of 500”; nothing below. */
@@ -153,12 +156,13 @@ export const leftOutLines = (leftOut) => Object.keys(LEFT_OUT_WORDS).flatMap((k)
 // ── What the server answered (§11.4): read as plain data; the page draws what it gets ────────────────────────────────────
 const str = (v, n) => (typeof v === "string" && v.length <= n ? v : null);
 const isWeb = (u) => { try { const x = new URL(u); return (x.protocol === "http:" || x.protocol === "https:") && !!x.hostname && !x.username && !x.password; } catch { return false; } };
-/** A 200 from /api/web/search: { question, answer, sources: [{ title, url, host }], unsure?, cut?, leftOut, searches }, or null
- *  when it is not that shape (a source not a web address included: nothing is drawn of an answer that isn’t). */
+/** A 200 from /api/web/search: { question, answer (Markdown source, 1 to 6,000 characters), sources: 0 to 8 × { title, url, host },
+ *  cut?, noSource?, leftOut, searches }, or null when it is not that shape (a source not a web address included: nothing is
+ *  drawn of an answer that isn’t). noSource is read from the sources themselves: an empty list. */
 export function answerOf(a) {
   if (!a || typeof a !== "object" || Array.isArray(a)) return null;
-  const answer = str(a.answer, 20000), question = str(a.question, 2000);
-  if (!answer || !answer.trim() || question === null || !Array.isArray(a.sources) || !a.sources.length || a.sources.length > 8) return null;
+  const answer = str(a.answer, LIMITS.answer), question = str(a.question, 2000);
+  if (!answer || !answer.trim() || question === null || !Array.isArray(a.sources) || a.sources.length > 8) return null;
   const sources = [];
   for (const s of a.sources) {
     if (!s || typeof s !== "object" || typeof s.url !== "string" || !isWeb(s.url) || (s.title !== undefined && typeof s.title !== "string") || (s.host !== undefined && typeof s.host !== "string")) return null;
@@ -166,17 +170,10 @@ export function answerOf(a) {
     sources.push({ title: String(s.title || "").replace(/[\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 300), url: s.url, host });
   }
   const leftOut = Object.fromEntries(Object.keys(LEFT_OUT_WORDS).map((k) => [k, Number.isInteger(a.leftOut?.[k]) && a.leftOut[k] > 0 ? a.leftOut[k] : 0]));
-  const unsure = typeof a.unsure === "string" && a.unsure.trim() ? a.unsure.slice(0, 2000) : null;
-  return { question, answer, sources, ...(unsure ? { unsure } : {}), ...(a.cut === true ? { cut: true } : {}), leftOut, searches: Number.isInteger(a.searches) && a.searches >= 0 ? a.searches : 0 };
+  return { question, answer, sources, ...(a.cut === true ? { cut: true } : {}), ...(sources.length ? {} : { noSource: true }), leftOut, searches: Number.isInteger(a.searches) && a.searches >= 0 ? a.searches : 0 };
 }
-/** An answer’s text as parts: plain text, and each citation “[2]” or “[1, 3]” on its own (§4.2.3). */
-export function citeParts(text) {
-  const out = [], re = /\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]/g;
-  let at = 0, m;
-  while ((m = re.exec(text))) { if (m.index > at) out.push({ text: text.slice(at, m.index) }); out.push({ cite: m[0], n: m[1].split(",").map((x) => Number(x.trim())) }); at = m.index + m[0].length; }
-  if (at < text.length) out.push({ text: text.slice(at) });
-  return out;
-}
+/** The answer as the card draws it (D10): reading.js’s Markdown subset, every word a text node, links as their words only. */
+export const answerView = (text) => Object.assign(markdown(text, { links: false }), { className: "md rc-answer" }); // not "said": a run’s .said is its prose (chat-kit), and .msg .said’s rules are the chat’s
 
 // ── What goes with a request, and what a chat keeps (§4.5, §6; D7) ────────────────────────────────────────────────────────
 /** What a request sends of an answer (the server’s readResearch takes it): its question, answer and sources’ titles and addresses. */
@@ -332,7 +329,7 @@ export function webResearch(deps) {
     if (reason === "unavailable") unavailable = true;
     Object.assign(m, { pending: false, stop: null, stopping: false, worked: Date.now() - m.since, searches: m.steps.length, phase: undefined });
     if (out) {
-      Object.assign(m, { ended: "done", card: out, sources: out.sources.map((s) => s.title || s.host), summary: `Answer ready: ${sourcesWord(out.sources.length)}.` });
+      Object.assign(m, { ended: "done", card: out, sources: out.sources.map((s) => s.title || s.host), summary: `Answer ready: ${out.sources.length ? sourcesWord(out.sources.length) : "no sources"}.` });
     } else {
       const leftOut = reason === "no-sources" && said?.leftOut && typeof said.leftOut === "object" ? said.leftOut : null;
       Object.assign(m, { ended: reason === "stopped" ? "stopped" : "failed", reason, error: failedWords(reason), ...(leftOut && { leftOut }) });
@@ -348,13 +345,11 @@ export function webResearch(deps) {
     return host.canTake?.() || null;
   }
   const textNode = (t) => globalThis.document.createTextNode(t);
-  /** The answer as text nodes only (D10): its citations as their own spans, not pressable (§4.2.3). */
-  const answerNodes = (text) => citeParts(text).map((p) => (p.cite ? h("span", { class: "rc-cite", "aria-label": `source ${p.n.join(", ")}` }, p.cite) : textNode(p.text)));
   const copyButton = (s) => h("button", { type: "button", class: "rc-copy", "aria-label": `Copy the address of ${s.title || s.host}`, title: CARD_WORDS.copy,
     onclick: async () => { try { await navigator.clipboard.writeText(s.url); deps.notify?.(CARD_WORDS.copied); } catch { deps.notify?.(CARD_WORDS.notCopied); } } }, icon("copy"));
   /** A source’s row (§4.2.7): its number, its title and host, Copy; kept (after a reload or a Dismiss): its number and title only. */
   const sourceRow = (s, i, kept) => {
-    const title = typeof s === "string" ? s : s.title || s.host, host2 = typeof s === "string" || !s.title ? "" : s.host;
+    const title = typeof s === "string" ? s : s.title || s.host, host2 = typeof s === "string" || !s.title || s.title === s.host ? "" : s.host; // an untitled source is titled by its host (the server): once
     return h("div", { class: "rc-src", role: "listitem" }, h("span", { class: "rc-n" }, String(i + 1)),
       h("div", { class: "rc-text" }, h("span", { class: "rc-title", title }, title), !kept && host2 && h("span", { class: "rc-host" }, host2)),
       !kept && copyButton(s));
@@ -371,11 +366,10 @@ export function webResearch(deps) {
       dismiss: h("button", { type: "button", class: "quiet fix-all rc-dismiss", onclick: () => dismiss(m) }, CARD_WORDS.dismiss),
       add: h("button", { type: "button", class: "quiet fix-all rc-add", onclick: () => addToRequest(m) }, CARD_WORDS.add),
     };
-    return { parts, nodes: [...head, h("div", { class: "rc-answer" }, ...answerNodes(c.answer)),
+    return { parts, nodes: [...head, answerView(c.answer),
       line("rc-trust web-trust", CARD_WORDS.trust),
-      c.unsure && h("p", { class: "rc-unsure" }, icon("info", { size: 12 }), h("span", {}, h("strong", {}, CARD_WORDS.unsure), c.unsure)),
       ...leftOutLines(c.leftOut).map((t) => line("rc-left", t)),
-      sourcesList(c.sources, false),
+      c.sources.length ? sourcesList(c.sources, false) : line("rc-left rc-nosource", CARD_WORDS.noSource),
       h("div", { class: "fix-bar rc-acts" }, parts.status, parts.dismiss, parts.add)].filter(Boolean) };
   }
   /** The card of a message, made once for this session’s answer and painted in place after (its buttons keep the keyboard
@@ -445,7 +439,7 @@ export function webResearch(deps) {
   /** The preview (§4.5): phase 1’s card, its body what the model gets of this answer. */
   function openCard(it) {
     const titleId = `${deps.id}-research-card-title`;
-    const region = h("div", { class: "web-text", tabindex: "0", role: "region", "aria-label": "The answer the model gets" }, ...answerNodes(it.answer));
+    const region = h("div", { class: "web-text", tabindex: "0", role: "region", "aria-label": "The answer the model gets" }, textNode(it.answer)); // the Markdown source, as the model gets it
     const removeBtn = h("button", { type: "button", class: "quiet", onclick: () => remove(it) }, "Remove");
     const inner = h("div", { class: "web-card research", role: "dialog", "aria-modal": "false", "aria-labelledby": titleId },
       h("header", {},
@@ -455,7 +449,8 @@ export function webResearch(deps) {
         h("button", { type: "button", class: "web-close", "aria-label": "Close", title: "Close (Esc)", onclick: () => deps.card.close(true) }, icon("close"))),
       h("div", { class: "web-trust" }, icon("info", { size: 12 }), h("span", {}, CARD_WORDS.trust)),
       region,
-      h("div", { class: "rc-sources" }, h("div", { class: "rc-label" }, CARD_WORDS.sources), h("div", { role: "list" }, ...it.sources.map((s, i) => sourceRow(s, i, false)))),
+      it.sources.length ? h("div", { class: "rc-sources" }, h("div", { class: "rc-label" }, CARD_WORDS.sources), h("div", { role: "list" }, ...it.sources.map((s, i) => sourceRow(s, i, false))))
+        : h("div", { class: "web-trust rc-nosource" }, icon("info", { size: 12 }), h("span", {}, CARD_WORDS.noSource)),
       h("footer", { class: "web-foot" }, h("span", { class: "web-count" }, `${thousands(it.answer.length)} characters`), h("span", { class: "web-acts" }, removeBtn)));
     deps.card?.open(it, inner, region);
   }

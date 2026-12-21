@@ -103,7 +103,9 @@ if (command === "list") {
   console.log(res.ok ? (await res.json().catch(() => ({}))).said || "publish: the index is ready in out/project/design-system.json" : `stop: ${await res.text()}`);
 } else if (command === "ds-published" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(flow || "") && rest[0]) {
   // A design system was published to its artifact (or could not be: "refused"): Baker remembers the version, and the address of a new one.
-  const res = await post("/api/system/published", { id: flow, version: rest[0], url: rest[1] || "" });
+  // "without-baker" at the end: the optional call (what Baker keeps beside the system, under project/baker/) was refused.
+  const without = rest.at(-1) === "without-baker", args = without ? rest.slice(0, -1) : rest;
+  const res = await post("/api/system/published", { id: flow, version: args[0] || "", url: args[1] || "", ...(without ? { without: "baker" } : {}) });
   // "refused" is answered with { recorded: false }: Baker has noted it, so the command ends without an error.
   const o = res.ok ? await res.json().catch(() => ({})) : null;
   console.log(o ? (o.recorded === false ? "Claudesign has noted that it was not published; nothing was recorded." : "Claudesign has recorded it.") : `Not recorded: ${await res.text()}`);

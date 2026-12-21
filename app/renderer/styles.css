@@ -2435,3 +2435,8 @@ div.run-head { cursor: default; }
    text's editing waits for its frame. Nothing is drawn (L3, F2): 1 × 1 px, transparent, no ring, no caret, no pointer. */
 #ime-catch { position: fixed; left: 0; top: 0; width: 1px; height: 1px; margin: 0; padding: 0; opacity: 0; border: 0; outline: none; background: transparent; color: transparent; caret-color: transparent; pointer-events: none; resize: none; overflow: hidden; z-index: -1; font-size: 1px; }
 #ime-catch:focus, #ime-catch:focus-visible { outline: none; box-shadow: none; }
+/* A shared link's file whose design system isn't here (ux, 2026-12-21): one line in the bar after the title, cut before the title
+   is, the whole in its title (V2), never selected (L3). In the bar, so it takes no room from the screens. */
+#tabs .shared-gone { display: inline-flex; align-items: center; gap: 6px; flex: 0 1000 auto; min-width: 0; padding: 0 4px; color: var(--text-2); font-size: 12px; line-height: 18px; user-select: none; -webkit-user-select: none; }
+#tabs .shared-gone svg { flex: none; }
+#tabs .shared-gone > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -182,8 +182,21 @@ const fileProfile = (id) => (typeof id === "string" && Object.hasOwn(PROFILES, i
 /** The design system a file is written with. A file carries its own (design.bake: profile), so it keeps it wherever it
  *  is moved; a file made before files carried one uses its folder's, as it always did. */
 async function profileOfFlow(flow) {
-  const project = flow.split("/")[0];
-  return fileProfile((await flowMeta(flow)).profile) || (await importedSystem(flow)) || profileOf(project); // an imported file finds its system once it is added (Shell S1)
+  const project = flow.split("/")[0], meta = await flowMeta(flow);
+  // An imported file finds its system once it is added (Shell S1). A file whose own system is gone (removed, or never on this
+  // Baker) opens as plain, as a folder with no system does: never as its folder's system, whose stylesheets and scripts
+  // followShell would add to every screen and every save (D2).
+  return fileProfile(meta.profile) || (await importedSystem(flow)) || (goneSystem(meta) ? PROFILES[DEFAULT_PROFILE] : null) || profileOf(project);
+}
+/** The design system a file's design.bake names that this Baker doesn't have: { id, name? }, the name only as the file recorded
+ *  it (its designSystem, saved with that system); never the id in its place, a folder's slug the designer doesn't know (W1).
+ *  Null when the file names none (an older file: its folder's) or names one that is here. Read only. */
+function goneSystem(meta) {
+  const id = typeof meta?.profile === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(meta.profile) && !Object.hasOwn(PROFILES, meta.profile) ? meta.profile : null;
+  if (!id) return null;
+  const rec = meta.designSystem && typeof meta.designSystem === "object" && meta.designSystem.id === id ? meta.designSystem : {};
+  const name = typeof rec.name === "string" ? rec.name.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim().slice(0, 80) : "";
+  return { id, ...(name ? { name } : {}) };
 }
 
 // ── Screen size ─────────────────────────────────────────────────────────────
@@ -587,7 +600,9 @@ async function card(ref) {
   const title = typeof given === "string" && given.trim() ? given : own ? ((await fs.readFile(inFiles(ref, "brief.md"), "utf8").catch(() => "")).match(/^#\s+(.+)$/m) || [])[1] : null;
   const states = saved.filter((f) => f.endsWith(".html")).length;
   // The oldest release any of its screens was last saved with, from the file's own document: a file can say it is behind.
-  const with_ = meta.screens && typeof meta.screens === "object" ? [...new Set(Object.values(meta.screens).map((x) => (x && typeof x.release === "string" ? x.release : "")).filter(Boolean))].sort() : [];
+  // Only screens that are there: an entry a deleted screen left (in a file saved before deletes took theirs) says nothing. Read only (C8).
+  const there = new Set(saved.map((f) => path.basename(f)));
+  const with_ = isObj(meta.screens) ? [...new Set(Object.entries(meta.screens).filter(([f]) => there.has(f)).map(([, x]) => (x && typeof x.release === "string" ? x.release : "")).filter(Boolean))].sort() : [];
   const system = await profileOfFlow(ref); // the file's own design system: what its card says, and what it opens with
   const missing = await missingSystem(ref); // an imported file whose system is not on this Baker: the card says which it needs (Shell S1)
   return { name, title: title ? title.trim().slice(0, 120) : name, editedAt: edited, states, folder: typeof meta.folder === "string" ? meta.folder : null, savedWith: with_[0] || null, profile: system?.id || null, profileName: system?.name || "", ...(missing ? { missingSystem: missing } : {}) };
@@ -667,7 +682,8 @@ async function noteSaved(flow, file, html) {
   // `screens` is read inside the queue, from what the write before this one left, so two saves at once keep both entries.
   await writeMeta(flow, (meta) => {
     const screens = meta.screens && typeof meta.screens === "object" && !Array.isArray(meta.screens) ? meta.screens : {};
-    return { v: 1, designSystem: { id: profile.id, name: profile.name, release }, screens: { ...screens, [file]: entry } };
+    // A file whose own system is gone keeps its record of it: it was opened as plain, not written with another system.
+    return { v: 1, ...(goneSystem(meta) ? {} : { designSystem: { id: profile.id, name: profile.name, release } }), screens: { ...screens, [file]: entry } };
   });
 }
 
@@ -1850,9 +1866,17 @@ async function flowPayload(flow) {
     // Its pages, every screen on one: a screen planned but not placed yet is on the first.
     const pages = own ? await pagesOf(flow) : [], placed = new Set(pages.flatMap((p) => p.sections.flatMap((s) => s.frames.map((x) => x.file))));
     if (pages.length) (pages[0].sections[0] ||= { id: "s1", title: "", frames: [] }).frames.push(...all.filter((s) => !placed.has(s.file)).map((s) => ({ file: s.file, kind: "screen" })));
-    return { flow, profile: profile.id, device: device.id, own: !!own, pages, saved: meta.screens && typeof meta.screens === "object" && !Array.isArray(meta.screens) ? meta.screens : {}, screens: all.filter((s) => s.html != null),
+    const gone = profile.id === DEFAULT_PROFILE ? goneSystem(meta) : null; // its own system isn't here: the page says why it shows unstyled
+    return { flow, profile: profile.id, device: device.id, own: !!own, pages, ...(gone ? { goneSystem: gone.name ? { name: gone.name } : {} } : {}), saved: savedThere(meta, all), screens: all.filter((s) => s.html != null),
       pending: all.filter((s) => s.html == null).map((s) => s.file), plan: own || null, brief: own ? await fs.readFile(inFiles(flow, "brief.md"), "utf8").catch(() => "") : null };
   } catch { return null; }
+}
+/** design.bake's `screens` for the screens read (`all`: { file, html }, html null when not on disk): an entry a deleted screen
+ *  left, in a file saved before deletes took theirs, is not given. Read only: the record on disk stays (C8). */
+function savedThere(meta, all) {
+  if (!isObj(meta.screens)) return {};
+  const there = new Set(all.filter((s) => s.html != null).map((s) => s.file));
+  return Object.fromEntries(Object.entries(meta.screens).filter(([f]) => there.has(f)));
 }
 /** A design system as the canvas needs it. */
 async function profilePayload(id) {
@@ -1978,7 +2002,7 @@ async function shared(req, res, pathname, origin) {
     const payload = await flowPayload(flow);
     if (!payload) return send(res, 404, "This file can't be read.");
     // What a viewer is given: the screens as last saved, on their pages. Not the brief, the plan or what is still to be built.
-    return send(res, 200, JSON.stringify({ flow: payload.flow, title: (await card(flow)).title, profile: payload.profile, device: payload.device, sourceName: null, screens: payload.screens, pending: [], pages: payload.pages }), TYPES[".json"], quiet); // its pages too, as the editor shows them
+    return send(res, 200, JSON.stringify({ flow: payload.flow, title: (await card(flow)).title, profile: payload.profile, device: payload.device, ...(payload.goneSystem ? { goneSystem: payload.goneSystem } : {}), sourceName: null, screens: payload.screens, pending: [], pages: payload.pages }), TYPES[".json"], quiet); // its pages too, as the editor shows them
   }
   if (req.method === "GET" && rest === "me") return send(res, 200, JSON.stringify({ email: req.who.email, name: req.who.name, admin: false, signedIn: !req.who.local }), TYPES[".json"], quiet); // who the viewer is; never an administrator here
   if (req.method === "GET" && rest === "profile") return send(res, 200, JSON.stringify(await profilePayload((await profileOfFlow(flow)).id)), TYPES[".json"], quiet);
@@ -3898,11 +3922,11 @@ async function moveFlow(req, res, origin) {
   if (to.refuse) return send(res, ...to.refuse);
   if (to.project === at.project) return send(res, 400, "The file is already in this folder");
   // A file is written for one design system (its kit, its file shell, its screen sizes) and takes it along: any folder will do.
-  const mine = await profileOfFlow(at.flow);
+  const mine = await profileOfFlow(at.flow), gone = goneSystem(await flowMeta(at.flow)); // a gone system's id stays: the file still names it
   const moved = `${to.project}/${at.name}`, dest = under(FILES, moved);
   if (!dest || (await exists(dest))) return send(res, 409, "That folder already has a file with this address");
   await fs.rename(inFiles(at.flow), dest);
-  await writeMeta(moved, { folder: null, profile: mine.id });
+  await writeMeta(moved, { folder: null, profile: gone ? gone.id : mine.id });
   json(res, { moved });
 }
 
@@ -5835,7 +5859,9 @@ async function fileZip(flow) {
   // The design system the file is written with. One whose own system is not on this Baker keeps the record of it, not the
   // folder's system it falls back to here.
   // Its release is the one its screens were last saved with (the screen panel's "Last saved with"), else the system's now.
-  const wanted = fileProfile(meta.profile) ? null : await wantedSystem(flow), rec = isObj(meta.designSystem) ? meta.designSystem : {};
+  // A system that is gone and was never an import's request is named as the file recorded it, never as plain (goneSystem).
+  const rec = isObj(meta.designSystem) ? meta.designSystem : {}, gone = goneSystem(meta);
+  const wanted = fileProfile(meta.profile) ? null : (await wantedSystem(flow)) || (gone && { ...gone, ...(rec.id === gone.id && typeof rec.release === "string" && rec.release ? { release: rec.release.slice(0, 30) } : {}) });
   const profile = wanted ? null : await profileOfFlow(flow), source = profile && !BUILT_IN.has(profile.id) ? await systemSource(profile.id) : null;
   const saved = typeof rec.release === "string" && rec.id === profile?.id ? rec.release : "";
   const release = wanted ? wanted.release || "" : saved || String((await profile.info().catch(() => ({}))).release || "");

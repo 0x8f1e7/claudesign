@@ -4,6 +4,7 @@
 import { Canvas, HEADING_H } from "./canvas.js";
 import { DEVICE, useProfile, parseScreen, serialize, createFrame, destroyFrame, play, linkBoxes, linkOf, linkMap, frameCurrent, renderFrame, snapshot, restoreElement, hitTest, rectOf, rectsOf, stylesOf, inspectOf, inheritedOf, shownOf, absBoxOf, fontsOf, tokensOf, preview, measure, editText, caretText, stopText, finishText, typeText, giveKeyboard, onStrayKeys, onFinishing, watchLayout, layoutRunsWith, layoutSettled, drawnOf, onFrameDrawn, onFrameBlocked, onFrameUnloaded } from "./frames.js";
 import { screenNames, readable } from "./names.mjs";
+import { SYSTEM_GONE, SHARED_GONE } from "./system-gone-words.mjs"; // a missing design system's words
 import { canvasShown, canvasKey } from "./canvas.js"; // where the canvas takes keys: Space's test, shared by ⌫ and the tools
 import { buildLayers, findLayer, textParts, ownedMedia, useLayerRule, textOf, partOfText, allWords } from "./layers.js";
 import { Engine } from "./props/engine.mjs";
@@ -747,8 +748,19 @@ async function refreshProjects() {
   if (state.view === "dashboard") dashboard.render();
 }
 
+// A shared link's file whose design system isn't on this Baker: a standing line in its bar, after the title (ux, 2026-12-21). Not a
+// toast and not dismissable: a fact while the link is open. One line, cut first on a narrow window, the whole in its title (V2).
+// The node is kept across redraws, so a screen reader reads it once, on load.
+let goneLine = null;
+function sharedGoneLine() {
+  const gone = state.sharedGone;
+  if (!gone) return [];
+  const system = typeof gone.name === "string" ? gone.name.trim() : "", text = system ? SHARED_GONE.named(system) : SHARED_GONE.unnamed; // no name: never empty words (W3)
+  if (goneLine?.title !== text) goneLine = h("span", { class: "shared-gone", role: "status", title: text }, icon("info", { size: 14 }), h("span", {}, text));
+  return [goneLine];
+}
 function renderTabs() {
-  if (VIEW) return $("tabs").replaceChildren(h("span", { class: "shared-title" }, icon("file", { size: 14 }), state.sharedTitle || "Shared file"), h("span", { class: "shared-note" }, "View and comment"));
+  if (VIEW) return $("tabs").replaceChildren(h("span", { class: "shared-title" }, icon("file", { size: 14 }), state.sharedTitle || "Shared file"), h("span", { class: "shared-note" }, "View and comment"), ...sharedGoneLine());
   const known = new Set([...state.projects.flatMap((p) => p.flows.map((f) => `${p.id}/${f}`)), ...state.profiles.map((p) => DS + p.id)]);
   tabs = tabs.filter((r) => known.has(r));
   $("tabs").replaceChildren(
@@ -825,6 +837,7 @@ async function closeTab(ref) {
   }
   tabs = tabs.filter((r) => r !== ref);
   sessions.delete(ref);
+  goneTold.delete(ref); // its open ends: a reopen says a missing system again
   if (state.flow === ref) { state.flow = null; state.screens = []; state.sel = null; showDashboard(); } else renderTabs();
 }
 
@@ -1045,6 +1058,19 @@ function applyProfile(profile, deviceId) {
 // Fetching: the line under the bar is on while anything is being opened (it shows only after a moment: styles.css).
 let busyCount = 0;
 const busy = (on) => { busyCount = Math.max(0, busyCount + (on ? 1 : -1)); document.body.toggleAttribute("data-busy", busyCount > 0); };
+// A file whose design system isn't in this Baker opens without its look (the server adds no other system's, D2). It is said in a
+// toast with no action, once per open of the file (ux, 2026-12-21; its words, SYSTEM_GONE, are system-gone-words.mjs's). An open
+// is a read of a file that isn't open in a tab: going back to its tab is not one, and closing the tab ends the open. A shared link
+// says nothing here: its viewer can't add a system, so its bar says it instead (sharedGoneLine).
+const goneTold = new Set(); // the files told in this open of theirs (closeTab forgets one)
+/** Say once per open that `ref`'s system is missing. gone: the open's answer for it, { name } with the system's recorded name or
+ *  none (W3); absent when the system is here. */
+function tellSystemGone(ref, gone) {
+  if (VIEW || !gone || typeof gone !== "object" || goneTold.has(ref)) return;
+  goneTold.add(ref);
+  const system = typeof gone.name === "string" ? gone.name.trim() : "";
+  notify(system ? SYSTEM_GONE.named(system) : SYSTEM_GONE.unnamed);
+}
 async function openFlow(name, fresh = false, still = false, opts = {}) { busy(true); try { return await openFlowNow(name, fresh, still, opts); } finally { busy(false); } }
 async function openSystem(id) { busy(true); try { return await openSystemNow(id); } finally { busy(false); } }
 // still: the file is read again for a model's work or a pull (C6): the view and zoom stay where the designer left them.
@@ -1079,8 +1105,8 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   let loaded, same = false; // same: the open file read again (a build, a copy, a pull, a page's change), not another one opened
   if (kept && !stale) loaded = kept;
   else {
-    const { flow, profile, device, screens, pending, plan, title, role, saved: savedWith, pages } = await getJson(VIEW ? `/s/${VIEW}/flow` : `/api/flow?name=${encodeURIComponent(name)}`);
-    if (VIEW) state.sharedTitle = title || "";
+    const { flow, profile, device, screens, pending, plan, title, role, saved: savedWith, pages, goneSystem } = await getJson(VIEW ? `/s/${VIEW}/flow` : `/api/flow?name=${encodeURIComponent(name)}`);
+    if (VIEW) { state.sharedTitle = title || ""; state.sharedGone = goneSystem && typeof goneSystem === "object" ? goneSystem : null; } // its bar says why it shows plain (sharedGoneLine)
     name = flow;
     same = name === state.flow;
     roles.set(name, role || "owner");
@@ -1098,7 +1124,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
     const held = new Map();
     // Written while away (staleIfAway): this read is the one it waited for, the same keep rule as in the editor.
     if (!VIEW) staleOnDisk.delete(name);
-    loaded = { profile, device, manifest: savedWith || {}, pending: pending || [], plan: Array.isArray(plan) ? plan : [], history: [], done: 0, pages: pages || [], held, screens: screens.map((s) => {
+    loaded = { profile, device, gone: goneSystem || null, manifest: savedWith || {}, pending: pending || [], plan: Array.isArray(plan) ? plan : [], history: [], done: 0, pages: pages || [], held, screens: screens.map((s) => {
       const was = had.get(s.file);
       if (was && (s.html === was.loadedFrom || s.html === was.saved)) return Object.assign(was, { bitmaps: s.bitmaps || {} });
       if (was && !VIEW && (stillUnsaved(was) || opts.mine?.has(s.file))) {
@@ -1190,6 +1216,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   enter();
   build({ still: same && still, picks });
   placeCarry = null;
+  if (!same) tellSystemGone(name, loaded.gone); // read from disk for this open, not kept in a tab; a re-read of the file in front says nothing
   const atItem = at?.frame && canvas.items.find((it) => it.frame.screen.file === `${at.frame}.html`);
   if (atItem) { select(atItem); canvas.focus(atItem); }
   else if (at?.frame) notify("The frame this link points to is not in the file any more.");

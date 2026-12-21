@@ -143,6 +143,18 @@ export const rootOf = (body) => { const t = topOf(body); return t.length === 1 ?
 export const rootKeyOf = (body) => { const r = rootOf(body); return r ? [...keyed(body)].find(([, el]) => el === r)?.[0] ?? null : null; };
 /** An instance a model left empty: the tie and nothing else (no key of its own, no element in it). */
 export const isPlaceholder = (el) => el.hasAttribute(INSTANCE) && !el.hasAttribute(OF) && !el.firstElementChild;
+/** An instance with its own layers inside, as a model can write one: no key of its own and none inside it, but words or elements.
+ *  It isn't filled or followed from its component over what it holds (D4, F6): left as written, said once per open, and the
+ *  designer detaches it or replaces it with the component (ux, 2026-12-21). isPlaceholder stays as it is; its callers ask this.
+ *  body: its component's body, when known. A component whose body is words alone fills a wrap with words alone, which is that
+ *  component's instance, not words of its own. */
+export function hasOwnContent(el, body = null) {
+  if (!el.hasAttribute(INSTANCE) || el.hasAttribute(OF)) return false;
+  const keyedIn = (n) => [...n.children].some((c) => c.hasAttribute(OF) || keyedIn(c));
+  if (keyedIn(el)) return false;
+  if (el.firstElementChild) return true;
+  return !!el.textContent.trim() && !(body && !body.firstElementChild);
+}
 /** How an instance is written: "layer", "wrap" or "placeholder". Outside any other instance, the layer form is the one with a key
  *  of its own (Q-d); a wrap never has one. Inside one, every element has that instance's key: the wrap is the one holding the
  *  component's top element as its child, keyed as the component keys it (body given), else the plain div with no attribute of
@@ -221,6 +233,10 @@ export function overridesOf(wrap, before) {
     if (classes) o.classes = classes;
     if (Object.keys(o).length) out[id] = o;
   }
+  // An override kept for a part the component (as it was) hasn't got, and the instance shows none of: kept as written, never
+  // read away (D4, C8). It names no part, so nothing of it is applied (fillInstance) and nothing is guessed onto another one.
+  const shown = new Set([...wrap.querySelectorAll(`[${OF}]`)].filter((el) => ownerOf(el) === wrap).map((el) => el.getAttribute(OF)));
+  for (const [k, o] of Object.entries(kept)) if (!(k in out) && !(named(k) in out) && !then.has(named(k)) && !shown.has(k) && k !== rootKey) out[k] = o;
   return out;
 }
 
@@ -279,8 +295,9 @@ export function fillInstance(wrap, body, overrides = {}, { form = null } = {}) {
     putStyle(part, o.style); putClasses(part, o.classes);
   }
   if (place && Object.keys(place).length) putStyle(el, place);
-  const kept = Object.fromEntries(Object.entries(overrides).filter(([id]) => seen.has(id)));
-  if (Object.keys(kept).length) el.setAttribute(OVERRIDES, JSON.stringify(kept)); else el.removeAttribute(OVERRIDES);
+  // Every override stays in the attribute as it was given, one for a part the component no longer has included: it is applied to
+  // nothing and said (lost), never dropped by a write-out (D4, C8: a fill of what is filled writes the same bytes).
+  if (Object.keys(overrides).length) el.setAttribute(OVERRIDES, JSON.stringify(overrides)); else el.removeAttribute(OVERRIDES);
   return { el, lost: Object.keys(overrides).filter((id) => !seen.has(id)) };
 }
 

@@ -801,7 +801,7 @@ function cleanTrail(m) {
 // text's data-bk-of, once per level of instances (app.js layerIdOf). A data-bk-of is a layer id, or the nearest layer's id
 // (or none, at the component's top) and its place under it, ".0.1" (instances.js keyed). Instances nest as deep as
 // components hold each other, with no rule that stops them, so the bound is the whole name's length, 200, not a depth.
-const FINDING_LAYER = /^[a-z0-9]{1,40}(?:\/(?:[a-z0-9]{1,40}(?:\.\d{1,6})*|(?:\.\d{1,6})+))*$/;
+const FINDING_LAYER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?:\/(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?:\.\d{1,6})*|(?:\.\d{1,6})+))*$/; // a layer name as app.js stampLayers keeps it: a letter or figure, then up to 63 of letters, figures, - and _
 // A review's answer as the chat keeps it (C2 step 2). Each cap is the critique route's own for what a reviewer sends (rule 300,
 // evidence 1000, a gap 500, a praise 300), so nothing a reviewer sent is cut; the counts are twice one reviewer's (gaps 20,
 // praise 3), for a second reviewer. A value over its cap, empty or not a string is dropped, not cut: evidence is a model's
@@ -1602,7 +1602,7 @@ function canvasAnchor(html, detail, label) {
   const named = label.split("›").at(-1).trim(), one = (v, n) => v.trim().replace(/\s+/g, " ").slice(0, n);
   const at = layerAtPath(html, steps, named);
   if (!at) return { why: "no-layer" };
-  return { layer: { ...(at.id && /^[a-z0-9]{3,12}$/.test(at.id) ? { id: at.id } : {}), path: at.path, tag: /^[a-z][a-z0-9-]{0,30}$/.test(at.tag) ? at.tag : "div",
+  return { layer: { ...(at.id && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(at.id) ? { id: at.id } : {}), path: at.path, tag: /^[a-z][a-z0-9-]{0,30}$/.test(at.tag) ? at.tag : "div",
     sig: `${one(at.cls, 60)}|${one(at.text, 40)}`.replace(/[\u0000-\u001f]/g, " "), name: one((named.match(/^[a-z]+\s+"(.+)"$/i) || [])[1] || named, 80).replace(/[\u0000-\u001f]/g, " "), lx: 0.5, ly: 0.5 } };
 }
 async function mergeCanvasComments(flow, threads) {
@@ -1895,7 +1895,7 @@ async function addComment(flow, body, who, shared = false) {
   // which, from the body), what it is (tag, classes and the start of its text), and where on it the pin sits. Data only:
   // the canvas looks the layer up by it, and falls back to the point when the layer is no longer there.
   const l = body.layer ?? null, part = (v) => typeof v === "number" && v >= 0 && v <= 1;
-  if (l !== null && (x === null || typeof l !== "object" || Array.isArray(l) || !["lx,ly,name,path,sig,tag", "id,lx,ly,name,path,sig,tag"].includes(Object.keys(l).sort().join()) || ("id" in l && (typeof l.id !== "string" || !/^[a-z0-9]{3,12}$/.test(l.id))) || !part(l.lx) || !part(l.ly) || typeof l.name !== "string" || l.name.length > 80 || /[\u0000-\u001f]/.test(l.name)
+  if (l !== null && (x === null || typeof l !== "object" || Array.isArray(l) || !["lx,ly,name,path,sig,tag", "id,lx,ly,name,path,sig,tag"].includes(Object.keys(l).sort().join()) || ("id" in l && (typeof l.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(l.id))) || !part(l.lx) || !part(l.ly) || typeof l.name !== "string" || l.name.length > 80 || /[\u0000-\u001f]/.test(l.name)
     || !Array.isArray(l.path) || l.path.length > 40 || !l.path.every((i) => Number.isInteger(i) && i >= 0 && i < 2000) || typeof l.sig !== "string" || l.sig.length > 120 || /[\u0000-\u001f]/.test(l.sig) || typeof l.tag !== "string" || !/^[a-z][a-z0-9-]{0,30}$/.test(l.tag))) return { refuse: [400, "Bad request"] };
   const layer = l && { ...(l.id ? { id: l.id } : {}), path: l.path, tag: l.tag, sig: l.sig, name: l.name, lx: Math.round(l.lx * 10000) / 10000, ly: Math.round(l.ly * 10000) / 10000 };
   // Signed by who is signed in, never by what the page typed: a person signed in to this Baker by their name; on this
@@ -2645,7 +2645,7 @@ async function prompt(req, res, origin) {
     const result = await run(`${EDIT_SYSTEM}\n\n${profile.promptRules}${refs.standing && !reads ? `\n\n${refs.standing}` : ""}${readingNote(profile, !!reads)}`, input, EDIT_SCHEMA, reads ? 300 : PROMPT_LIMITS.seconds, attached.images, reads);
     const o = result.output;
     // Only the layers that changed, each named by the name Baker gave it; or the whole element, as before.
-    const changes = scope === "screen" && Array.isArray(o.changes) ? o.changes.filter((c) => c && typeof c.layer === "string" && /^[a-z0-9]{3,12}$/.test(c.layer) && typeof c.html === "string" && c.html.trim()).slice(0, 60).map((c) => ({ layer: c.layer, html: c.html })) : [];
+    const changes = scope === "screen" && Array.isArray(o.changes) ? o.changes.filter((c) => c && typeof c.layer === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(c.layer) && typeof c.html === "string" && c.html.trim()).slice(0, 60).map((c) => ({ layer: c.layer, html: c.html })) : [];
     if (!["edit", "ask"].includes(o.action) || typeof o.html !== "string" || typeof o.summary !== "string" || o.html.length + changes.reduce((n, c) => n + c.html.length, 0) > PROMPT_LIMITS.html)
       return send(res, 502, "The model returned no usable result");
     // Nothing that runs comes back (withoutCode): each change, and the whole element, as Fix all's are. Each line in `left` (the
@@ -2759,7 +2759,7 @@ async function promptMany(req, res, origin) {
       const clean = (html, what, layer) => { const s = withoutCode(html, short(x.file), what); if (s.line) leave(s.line, x.file, layer, s.why), codeLines.push(s.line); return s.html; };
       for (const c of (Array.isArray(a.changes) ? a.changes : []).slice(0, 60)) {
         if (!c || typeof c.layer !== "string" || typeof c.html !== "string" || !c.html.trim()) { leave(`${short(x.file)}: an empty change was left out`, x.file, c && c.layer, "empty"); continue; }
-        if (!/^[a-z0-9]{3,12}$/.test(c.layer) || !x.html.includes(`data-layer="${c.layer}"`)) { leave(`${short(x.file)}: the layer ${text(c.layer, 20) || "(none)"} is not on it, so that change was left out`, x.file, "", "no-layer"); continue; }
+        if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(c.layer) || !x.html.includes(`data-layer="${c.layer}"`)) { leave(`${short(x.file)}: the layer ${text(c.layer, 20) || "(none)"} is not on it, so that change was left out`, x.file, "", "no-layer"); continue; }
         const html = clean(c.html, `the change to ${c.layer}`, c.layer);
         if (html !== null) changes.push({ layer: c.layer, html });
       }
@@ -2803,7 +2803,7 @@ function repairValues(v, nullable) {
   }
   return v;
 }
-const LAYER_ID = /^[a-z0-9]{3,12}$/, SUB_PATH = /^[a-z][a-z0-9-]{0,20}:\d{1,3}(?:\/[a-z][a-z0-9-]{0,20}:\d{1,3}){0,30}$/, REPAIR_COMPONENT = /^[A-Za-z][A-Za-z0-9 _.-]{0,60}$/;
+const LAYER_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/, SUB_PATH = /^[a-z][a-z0-9-]{0,20}:\d{1,3}(?:\/[a-z][a-z0-9-]{0,20}:\d{1,3}){0,30}$/, REPAIR_COMPONENT = /^[A-Za-z][A-Za-z0-9 _.-]{0,60}$/;
 const onScreen = (html, layer) => html.includes(`data-layer="${layer}"`);
 /** One finding of one screen (§1), checked against that screen's markup: true when it is one. */
 function isFinding(f, file, html) {
@@ -5144,7 +5144,7 @@ async function askFile(req, res, origin) {
       // A name given without its ending is still that screen's name (a model often writes "02-pay--default"): the ending is put back.
       const named = (v) => (typeof v === "string" ? (/^\d\d-[a-z0-9-]+--[a-z0-9-]+$/.test(v.trim()) ? v.trim() + ".html" : v.trim()) : "");
       const kind = a && a.kind, file = named(a && a.file), from = named(a && a.from), instruction = text(a && a.instruction, 2000).trim();
-      const layer = kind === "link" && typeof a.layer === "string" && /^[a-z0-9]{3,12}$/.test(a.layer.trim()) ? a.layer.trim() : "", to = kind === "link" && typeof a.to === "string" ? a.to.trim().replace(/\.html$/, "") : "";
+      const layer = kind === "link" && typeof a.layer === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(a.layer.trim()) ? a.layer.trim() : "", to = kind === "link" && typeof a.to === "string" ? a.to.trim().replace(/\.html$/, "") : "";
       const linksTo = (t) => t === "back" || [...builtNow, ...taken].some((f) => f === `${t}.html` || f.startsWith(`${t}--`));
       const frameName = kind === "frame" ? shownName(a && a.name) : null, size = (v) => (Number.isInteger(v) && v >= 40 && v <= 4000 ? v : null), w = size(a && a.width), hgt = size(a && a.height);
       const fits = kind === "edit" ? builtNow.has(file) && !!instruction

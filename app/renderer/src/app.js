@@ -15,7 +15,7 @@ import { webPages as makeWebPages, BUTTON as ADD, droppedOf as droppedWeb } from
 import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
 import { icon, ICONS } from "./icons.js";
 import { viewRect, zoomOf } from "./view-rect.js";
-import { INSTANCE, OF, OVERRIDES, VARIANT as VARIANT_ATTR, COMPONENT_NAME, keptAcross, overridesOf, fillInstance, detach, instancesIn, keyedMarkup, onlyText, partByKey, ownerOf, isPlaceholder, formOf, isPlace, rootKeyOf, rootOf as oneTopOf } from "./instances.js";
+import { INSTANCE, OF, OVERRIDES, VARIANT as VARIANT_ATTR, COMPONENT_NAME, keptAcross, overridesOf, fillInstance, detach, instancesIn, keyedMarkup, onlyText, partByKey, ownerOf, isPlaceholder, hasOwnContent, formOf, isPlace, rootKeyOf, rootOf as oneTopOf } from "./instances.js";
 import { classesOf, partsOf, fitOf } from "./fit.js";
 import { checkLine } from "./check-words.mjs";
 import { markdown } from "./reading.js";
@@ -838,6 +838,8 @@ async function closeTab(ref) {
   tabs = tabs.filter((r) => r !== ref);
   sessions.delete(ref);
   goneTold.delete(ref); // its open ends: a reopen says a missing system again
+  openTold.delete(ref); // and its instances' notes again
+  lostTold.delete(ref);
   if (state.flow === ref) { state.flow = null; state.screens = []; state.sel = null; showDashboard(); } else renderTabs();
 }
 
@@ -953,7 +955,11 @@ function stampLayers(screen, fresh = false) {
   const seen = new Set(), flat = [];
   const walk = (list) => { for (const l of list) { if (l.drawn) continue; flat.push(l.el); if (!l.instance) walk(l.children); } }; // an instance's texts are keyed by data-bk-of; a drawn part is in no markup (C15)
   walk(layersOf(screen));
-  for (const el of flat) { const id = el.getAttribute(LAYER); if (id && /^[a-z0-9]{3,12}$/.test(id) && !seen.has(id)) seen.add(id); else el.removeAttribute(LAYER); } // a copy keeps the name only once
+  // A name already there is kept when it is well formed (a letter or figure, then up to 63 letters, figures, “-” or “_”: no quote,
+  // space, “<>”, “.” or “/”, so it is safe in a quoted attribute selector, a JSON key, an instance key and a finding's name, the
+  // server's grammar too): a hand-written or imported `a1`, `heroCard` or `Hero-card` keeps its name, so the file's own CSS, its
+  // instances' keys and overrides, and its comments still find it after a save (D4). Only a copy loses it (a duplicate's second).
+  for (const el of flat) { const id = el.getAttribute(LAYER); if (id && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id) && !seen.has(id)) seen.add(id); else el.removeAttribute(LAYER); } // a copy keeps the name only once
   for (const el of flat) {
     if (el.hasAttribute(LAYER)) continue;
     let id;
@@ -1070,6 +1076,50 @@ function tellSystemGone(ref, gone) {
   goneTold.add(ref);
   const system = typeof gone.name === "string" ? gone.name.trim() : "";
   notify(system ? SYSTEM_GONE.named(system) : SYSTEM_GONE.unnamed);
+}
+// What an open found and left (ux, 2026-12-21, D4, F6): an instance with its own layers inside (a model wrote words or elements in
+// it) is not filled or followed over them; an override on a part its component no longer has is put on no other part. One toast
+// per open of the file, the first sentence then the second when both are found; each kind once per open (F6's once-per-kind
+// rule); the whole list in its tooltip. A shared link says nothing. Nothing is written or marked unsaved by it (C8).
+const OPEN_WORDS = {
+  held: (places) => {
+    const names = [...new Set(places.map((p) => p.name))];
+    if (places.length === 1) return `“${places[0].screen}” has ${names[0]} with its own layers inside, so it wasn’t filled from ${names[0]}. Select it to see what to do.`;
+    const list = names.length <= 2 ? names.join(" and ") : `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+    return names.length === 1 ? `${list} has its own layers inside in ${places.length} places, so those weren’t filled. Select one to see what to do.` // one component in several places (ux, 2026-12-21)
+      : `${list} have their own layers inside in ${places.length} places, so they weren’t filled. Select one to see what to do.`;
+  },
+  heldTip: (places) => places.map((p) => `“${p.name}” on “${p.screen}”`).join(", "),
+  lost: (places) => {
+    const names = [...new Set(places.map((p) => p.name))], k = places.reduce((t, p) => t + p.n, 0);
+    if (names.length === 1) return `${k} ${k === 1 ? "change" : "changes"} to ${names[0]} couldn’t be kept: ${names[0]} has nothing in ${k === 1 ? "its" : "their"} place now.`;
+    const list = names.length === 2 ? names.join(" and ") : `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+    return `${k} changes to ${list} couldn’t be kept: those components have nothing in their place now.`;
+  },
+  lostTip: (places) => places.map((p) => `“${p.name}” on “${p.screen}”: ${p.n}`).join(", "),
+  resetOff: (name) => `This ${name} doesn’t follow ${name}, so there’s nothing to reset to.`, // the off Reset all changes' reason; the way out is the section's note
+  section: (name) => `This ${name} has its own layers inside, so it doesn’t follow ${name}. Detach it to keep it as it is, or use Replace with component… to make it an instance of ${name}.`,
+};
+const openTold = new Map(); // ref → the kinds told in this open of the file (closeTab forgets it)
+// A kept override that couldn't be applied (its part is gone) is said once per open of the file, by instance and key: by the open's
+// toast or by a save's (writeOutComponents), never again at each save; a key newly lost by a save's own edit is said then (F6).
+// ref → "screen|instance layer|key" told; closeTab forgets it with openTold.
+const lostTold = new Map();
+const freshLost = (ref, screen, wrap, keys) => { const told = lostTold.get(ref) || new Set(), at = `${screen.file}|${wrap.getAttribute(LAYER) || ""}|`; lostTold.set(ref, told); return keys.filter((k) => !told.has(at + k) && !!told.add(at + k)); };
+/** After an open (or a re-read) of `ref`: the instances left as written, found in its screens now, and the overrides the fill or
+ *  the follow couldn't keep (notes: [{ screen, name, n }]); each kind said once per open, in one toast. */
+function tellOpenNotes(ref, notes) {
+  if (VIEW) return;
+  const told = openTold.get(ref) || new Set(), held = [], lost = [];
+  if (!told.has("held")) for (const s of state.screens) for (const w of instancesIn(s.doc)) { const m = sourceOf(w); if (m && m !== s && hasOwnContent(w, savedBody(m))) held.push({ screen: screenLabel(s), name: w.getAttribute(INSTANCE) }); }
+  const once = new Set(); // an instance filled and then followed in the same open is counted once
+  if (!told.has("lost")) for (let x of notes) { if (x.el && once.has(x.el)) continue; if (x.el) once.add(x.el); if (x.keys && x.el) { const n = freshLost(ref, x.screen, x.el, x.keys).length; if (!n) continue; x = { ...x, n }; } const at = lost.find((p) => p.name === x.name && p.screen === screenLabel(x.screen)); if (at) at.n += x.n; else lost.push({ screen: screenLabel(x.screen), name: x.name, n: x.n }); }
+  if (!held.length && !lost.length) return;
+  if (held.length) told.add("held");
+  if (lost.length) told.add("lost");
+  openTold.set(ref, told);
+  const text = [held.length && OPEN_WORDS.held(held), lost.length && OPEN_WORDS.lost(lost)].filter(Boolean).join(" ");
+  notify(text, null, null, [held.length && OPEN_WORDS.heldTip(held), lost.length && OPEN_WORDS.lostTip(lost)].filter(Boolean).join(", "));
 }
 async function openFlow(name, fresh = false, still = false, opts = {}) { busy(true); try { return await openFlowNow(name, fresh, still, opts); } finally { busy(false); } }
 async function openSystem(id) { busy(true); try { return await openSystemNow(id); } finally { busy(false); } }
@@ -1206,7 +1256,8 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
     if (then != null && then === (m.saved ?? "")) continue;
     for (const s of state.screens) if (s !== m && stillUnsaved(s) && instancesIn(s.doc, key).some((w) => !isPlaceholder(w) && shows.shows(w)) && !s.shownFrom?.has(m.file)) (s.shownFrom ||= new Map()).set(m.file, then);
   }
-  for (const s of state.screens) if (fillPlaceholders(s) + (stillUnsaved(s) ? 0 : followComponents(s))) { s.layers = null; stampLayers(s); s.layers = null; s.touched = true; refilled.add(s); }
+  const openNotes = []; // overrides the fill or the follow couldn't keep: said once, after (tellOpenNotes)
+  for (const s of state.screens) if (fillPlaceholders(s, openNotes) + (stillUnsaved(s) ? 0 : followComponents(s, openNotes))) { s.layers = null; stampLayers(s); s.layers = null; s.touched = true; refilled.add(s); }
   state.saved = loaded.manifest || {};
   if (same) keepHistory(new Set([...before.filter((s) => !state.screens.includes(s)), ...refilled]));
   else if (stale) { state.history = kept.history; state.done = kept.done; keepHistory(new Set([...kept.screens.filter((s) => !state.screens.includes(s)), ...refilled])); } // its own history, as a re-read keeps it
@@ -1217,6 +1268,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   build({ still: same && still, picks });
   placeCarry = null;
   if (!same) tellSystemGone(name, loaded.gone); // read from disk for this open, not kept in a tab; a re-read of the file in front says nothing
+  tellOpenNotes(name, openNotes); // instances left as written, and overrides not kept: once per kind per open of the file
   const atItem = at?.frame && canvas.items.find((it) => it.frame.screen.file === `${at.frame}.html`);
   if (atItem) { select(atItem); canvas.focus(atItem); }
   else if (at?.frame) notify("The frame this link points to is not in the file any more.");
@@ -1601,7 +1653,7 @@ function savedBody(master) {
 const OLDER_FORM = (name) => `This instance is in the older form. It takes changes when ${name} is next written out.`;
 function turnsIntoLayer(wrap) {
   const body = bodyOfComponent(wrap.getAttribute(INSTANCE), wrap);
-  return !!body && !!oneTopOf(body) && formOf(wrap, body) === "wrap" && !wrap.parentElement?.closest(`[${INSTANCE}]`) && !wrap.hasAttribute("style") && !wrap.hasAttribute("class");
+  return !!body && !!oneTopOf(body) && formOf(wrap, body) === "wrap" && !hasOwnContent(wrap, body) && !wrap.parentElement?.closest(`[${INSTANCE}]`) && !wrap.hasAttribute("style") && !wrap.hasAttribute("class");
 }
 // ── Reset an instance's changes (ux's instance root ruling, 2026-12-17, 5; Figma's Reset): a button after Detach opens Baker's
 // menu: Reset all changes, then one row per changed property of the instance's own element, by the Design row's name. Each is
@@ -1679,8 +1731,9 @@ function resetTargets(list) {
   for (const m of list) {
     const name = m?.el?.getAttribute?.(INSTANCE), master = name && componentNamed(name);
     if (!master) return null;
-    const outer = partOfInstance(m.el);
+    const outer = partOfInstance(m.el), held = hasOwnContent(m.el, bodyOfComponent(name, m.el)); // held: its own layers inside, which Reset would write the component over (D4)
     if (outer && list.length > 1) return null;
+    if (held) { out.push({ screen: m.item.frame.screen, wrap: m.el, name, master, outer, held, changed: false }); continue; }
     out.push({ screen: m.item.frame.screen, wrap: m.el, name, master, outer, changed: Object.keys(overridesOf(m.el, resetBaseOf(m.item.frame.screen, m.el, master))).length > 0 });
   }
   return out.length ? out : null;
@@ -1688,6 +1741,7 @@ function resetTargets(list) {
 /** Why the row is off (F7), or "": an instance inside another is that one's structure (C17, as Detach's row); nothing changed. */
 function resetAllOff(targets) {
   if (targets.length === 1 && targets[0].outer) return PART_OF(targets[0].outer.getAttribute(INSTANCE));
+  if (targets.length === 1 && targets[0].held) return OPEN_WORDS.resetOff(targets[0].name); // off, with why (F7; ux, 2026-12-21)
   return targets.some((t) => t.changed) ? "" : targets.length > 1 ? NOTHING_CHANGED_MANY : NOTHING_CHANGED;
 }
 /** Each changed instance written again from its component, its place kept (C24); those with nothing changed are skipped. One undo
@@ -1941,24 +1995,27 @@ function sameId(screen, from, to) { if (to !== from) { const id = screen.ids.get
  *  component as saved, in the layer form (C19: the component's one top element is the instance; a component with several top
  *  elements is wrapped, Q-a). What the placeholder carried of its own (a model's class, style or attribute) becomes its top
  *  element's override, its place declarations its place (Q-e, instances.js fillInstance). Returns how many. */
-function fillPlaceholders(screen) {
+function fillPlaceholders(screen, notes = null) {
   let n = 0;
   for (const wrap of instancesIn(screen.doc)) {
     const master = sourceOf(wrap); // the frame of the variant it names (§4.5), else its component
-    if (!master || master === screen || !isPlaceholder(wrap)) continue; // placed and filled already (a layer-form text has no element in it, and has its key)
-    sameId(screen, wrap, fillInstance(wrap, savedBody(master), overridesOf(wrap, null), { form: "layer" }).el); n++;
+    if (!master || master === screen || !isPlaceholder(wrap) || hasOwnContent(wrap, savedBody(master))) continue; // placed and filled already (a layer-form text has no element in it, and has its key); or words a model wrote in it, left as written (D4)
+    const { el, lost } = fillInstance(wrap, savedBody(master), overridesOf(wrap, null), { form: "layer" });
+    sameId(screen, wrap, el); n++;
+    if (lost.length) notes?.push({ screen, name: wrap.getAttribute(INSTANCE), n: lost.length, el, keys: lost }); // nothing guessed onto another part: said (F6)
   }
   return n;
 }
 /** When a file opens, each instance is written out again from its component as saved, with its overrides: a component
  *  changed elsewhere (a pull from the Claude canvas) reaches its instances. Returns how many changed. */
-function followComponents(screen) {
+function followComponents(screen, notes = null) {
   let n = 0;
   for (const wrap of instancesIn(screen.doc)) {
     const master = sourceOf(wrap); // the frame of the variant it shows (§4.5), else its component
-    if (!master || master === screen || isPlaceholder(wrap) || wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
+    if (!master || master === screen || isPlaceholder(wrap) || hasOwnContent(wrap, savedBody(master)) || wrap.parentElement?.closest(`[${INSTANCE}]`)) continue; // its own layers inside: never written over (D4)
     const was = wrap.outerHTML, edges = edgeless(wrap), kids = [...wrap.childNodes];
-    const put = sameId(screen, wrap, fillInstance(wrap, savedBody(master), overridesOf(wrap, null)).el); // in the form it is in: opening converts nothing (C8, Q-c)
+    const filled = fillInstance(wrap, savedBody(master), overridesOf(wrap, null)), put = sameId(screen, wrap, filled.el); // in the form it is in: opening converts nothing (C8, Q-c)
+    if (filled.lost.length) notes?.push({ screen, name: wrap.getAttribute(INSTANCE), n: filled.lost.length, el: filled.el, keys: filled.lost }); // kept in its overrides, applied to no part: said (F6), whether or not anything else follows
     // Nothing follows: its own nodes go back, so the screen's layers, the session ids and a selection inside it stay on live nodes
     // (C7, C17), as a write-out does (suite43: a screen kept through a re-read had its layers on the fill's nodes, and a select of
     // an inner part climbed to the instance). So is a fill that differs only in the white space at its edges (suite38).
@@ -2007,12 +2064,13 @@ function writeOutComponents() {
     const then = new DOMParser().parseFromString(text, "text/html").body, shown = { screen: other, file, text };
     let changed = false;
     for (const wrap of instancesIn(other.doc, key).filter(shows.shows)) {
-      if (wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
+      if (wrap.parentElement?.closest(`[${INSTANCE}]`) || hasOwnContent(wrap, fromBody(master))) continue; // its own layers inside: never written over (D4)
       const was = wrap.outerHTML, edges = edgeless(wrap), id = idOf(other, wrap) || (snapshot(other, wrap), idOf(other, wrap)), snap = snapshot(other, wrap), kids = [...wrap.childNodes];
       const { el: put, lost: gone } = fillInstance(wrap, fromBody(master), overridesOf(wrap, then));
       if (put.outerHTML === was || (put === wrap && edgeless(put) === edges)) { if (put === wrap) wrap.replaceChildren(...kids); continue; }
       sameId(other, wrap, put);
-      if (gone.length) lost.push(`${nameOf(other.file).label}: ${gone.length} ${gone.length === 1 ? "change" : "changes"} to ${key} could not be kept: that layer is no longer in the component.`);
+      const told = freshLost(state.flow, other, put, gone); // once per open, by instance and key (F6)
+      if (told.length) lost.push(`${nameOf(other.file).label}: ${told.length} ${told.length === 1 ? "change" : "changes"} to ${key} could not be kept: that layer is no longer in the component.`);
       state.history.length = state.done;
       state.history.push({ screen: other, id, before: snap, after: snapshot(other, put), label: `Followed ${key}`, group: own, followed: true, shown });
       state.done++; changed = true;
@@ -2029,6 +2087,7 @@ function writeOutComponents() {
       if (other === master) continue;
       let changed = false;
       for (const wrap of instancesIn(other.doc, f.component).filter(shows)) {
+        if (hasOwnContent(wrap, master.doc.body)) continue; // its own layers inside: never written over (D4), as at the open
         const was = wrap.outerHTML, edges = edgeless(wrap), id = idOf(other, wrap) || (snapshot(other, wrap), idOf(other, wrap)), snap = snapshot(other, wrap), kids = [...wrap.childNodes];
         // An instance in the older, wrapped form becomes the layer form at this write-out when it can (Q-c, C19): its component has
         // one top element, it is not inside another instance, and its wrap has no style or class of its own. Its wrap's other
@@ -2045,7 +2104,8 @@ function writeOutComponents() {
         if (form) ({ el: put, lost: gone } = fillInstance(put, master.doc.body, over, { form }));
         if (older) keptOlder.add(`${other.file}|${wrap.getAttribute(LAYER) || idOf(other, wrap)}|${wrap.getAttribute(INSTANCE)}`);
         sameId(other, wrap, put);
-        if (gone.length) lost.push(`${nameOf(other.file).label}: ${gone.length} ${gone.length === 1 ? "change" : "changes"} to ${f.component} could not be kept: that layer is no longer in the component.`);
+        const told = freshLost(state.flow, other, put, gone); // once per open, by instance and key (F6): a key the open or an earlier save said isn't said again
+        if (told.length) lost.push(`${nameOf(other.file).label}: ${told.length} ${told.length === 1 ? "change" : "changes"} to ${f.component} could not be kept: that layer is no longer in the component.`);
         state.history.length = state.done; // undone like any edit: the instance goes back, and follows again at the next save
         state.history.push({ screen: other, id, before: snap, after: snapshot(other, put), label: `Followed ${f.component}`, group, followed: true, from });
         state.done++; changed = true; n++;
@@ -2069,7 +2129,7 @@ function writeOutComponents() {
       let changed = false;
       for (const wrap of instancesIn(other.doc, f.component)) {
         const value = wrap.getAttribute(VARIANT_ATTR);
-        if (value == null || (set && !shownOption(set, value).gone) || wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
+        if (value == null || (set && !shownOption(set, value).gone) || wrap.parentElement?.closest(`[${INSTANCE}]`) || hasOwnContent(wrap, master.doc.body)) continue;
         const id = idOf(other, wrap) || (snapshot(other, wrap), idOf(other, wrap)), snap = snapshot(other, wrap), copy = wrap.cloneNode(true);
         copy.removeAttribute(VARIANT_ATTR);
         const put = fillInstance(copy, master.doc.body, overridesOf(wrap, null)).el;
@@ -2091,7 +2151,7 @@ function writeOutComponents() {
     for (const other of state.screens) {
       if (other === master || !other.touched || serialize(other) === other.saved) continue;
       for (const wrap of instancesIn(other.doc, f.component).filter(shows)) {
-        if (wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
+        if (wrap.parentElement?.closest(`[${INSTANCE}]`) || hasOwnContent(wrap, fromBody(master))) continue; // its own data-bk-overrides kept as written
         const o = overridesOf(wrap, fromBody(master));
         if (Object.keys(o).length) wrap.setAttribute(OVERRIDES, JSON.stringify(o)); else wrap.removeAttribute(OVERRIDES);
       }
@@ -3642,7 +3702,7 @@ const fixBars = new WeakMap(), barOf = new WeakMap(); // .fix-bar → its answer
 // in 8 base-36 characters: no figure in it, so a fault that moves keeps its id; a new layer is a new fault. A hand style's property
 // and an unknown class's name follow, so each open row is one finding (ux review of part b, §14.9): margin and padding on one layer
 // are two, and its measured carries both property and value so the model can tell them apart.
-const REPAIR_LAYER = /^[a-z0-9]{3,12}$/, SUB_TAG = /^[a-z][a-z0-9-]{0,20}$/, REPAIR_COMPONENT = /^[A-Za-z][A-Za-z0-9 _.-]{0,60}$/;
+const REPAIR_LAYER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/, SUB_TAG = /^[a-z][a-z0-9-]{0,20}$/, REPAIR_COMPONENT = /^[A-Za-z][A-Za-z0-9 _.-]{0,60}$/;
 const REPAIR_WORDS = { side: ["left", "right", "both"], edge: ["top", "bottom"], axis: ["x", "y"], in: ["list", "screen"] }; // the words a value may be, as the server takes them
 const findingId = (text) => { let h = 2166136261; for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36).padStart(8, "0"); }; // hashId's FNV-1a, 8 characters
 /** Where an element is for the server: the nearest data-layer at or above it inside the screen's root ("" for the root), and the
@@ -5137,9 +5197,10 @@ function findingTarget(src) {
 /** One name for a layer that outlives this session's ids, for a finding's key, a fixed row and a saved review finding (review
  *  of step 1, fault 2): its data-layer; a text inside an instance carries none, so the instance's name, "/", and the text's
  *  data-bk-of, once for each instance it is in (as sameIn finds it in another state). "" when it has neither. */
-// The grammar the server keeps a saved finding's name in (dev-server.mjs FINDING_LAYER, a4fa8b4): a data-layer, then per level a
+// The grammar the server keeps a saved finding's name in (dev-server.mjs FINDING_LAYER, a4fa8b4): a data-layer (the layer-name grammar
+// stampLayers keeps), then per level a
 // data-bk-of as instances.js keyed() writes it (a layer id, that id and its place ".0.1", or the place alone), 200 characters at most.
-const LAYER_ID = /^[a-z0-9]{1,40}$/, KEY_OF = /^(?:[a-z0-9]{1,40}(?:\.\d{1,6})*|(?:\.\d{1,6})+)$/;
+const LAYER_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/, KEY_OF = /^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?:\.\d{1,6})*|(?:\.\d{1,6})+)$/;
 function layerIdOf(el) {
   if (!el) return "";
   const id = el.getAttribute(LAYER);
@@ -7647,12 +7708,12 @@ function anchorOf(screen, el, name) {
   const path = [];
   for (let n = el; n && n !== screen.doc.body; n = n.parentElement) path.unshift([...n.parentElement.children].indexOf(n));
   const id = el.getAttribute(LAYER);
-  return path.length <= 40 && path.every((i) => i >= 0 && i < 2000) ? { ...(id && /^[a-z0-9]{3,12}$/.test(id) ? { id } : {}), path, tag: el.localName, sig: sigOf(el), name: String(name || "").replace(/[\u0000-\u001f]/g, " ").slice(0, 80) } : null;
+  return path.length <= 40 && path.every((i) => i >= 0 && i < 2000) ? { ...(id && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id) ? { id } : {}), path, tag: el.localName, sig: sigOf(el), name: String(name || "").replace(/[\u0000-\u001f]/g, " ").slice(0, 80) } : null;
 }
 /** The layer a comment was placed on, in the screen as it is now: where it was, or wherever the same layer went. */
 function layerFor(screen, a) {
   // By its own name, if it has one: exact, wherever it went. Otherwise (an older comment, a layer whose name was lost) by where and what it is.
-  if (a.id && /^[a-z0-9]{3,12}$/.test(a.id)) {
+  if (a.id && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(a.id)) {
     const named = screen.doc.querySelector(`[${LAYER}="${a.id}"]`); if (named) return named;
     // A layer made part of a component's instance (Create component, §3.1): its id is now its key in the instance, if only one has it.
     const keyed = screen.doc.querySelectorAll(`[${OF}="${a.id}"]`); if (keyed.length === 1) return keyed[0];
@@ -10721,13 +10782,13 @@ function drawRight(right) {
   // An instance, or a text in one (D2): what it is an instance of, and the way to its component.
   const wrap = layer.instance ? el : el.parentElement?.closest(`[${INSTANCE}]`), part = isDrawn(el) ? null : partOfInstance(el); // part: a layer inside an instance, no text (Q1)
   if (wrap) {
-    const name = wrap.getAttribute(INSTANCE), master = componentNamed(name), outer = partOfInstance(wrap); // outer: an instance nested in another is that one's structure
+    const name = wrap.getAttribute(INSTANCE), master = componentNamed(name), outer = partOfInstance(wrap), own = master && hasOwnContent(wrap, bodyOfComponent(name, wrap)); // outer: an instance nested in another is that one's structure; own: its own layers inside, left as written
     out.push(h("section", { id: "instance" }, h("h2", {}, "Component"),
-      h("p", { class: "note" }, master ? `An instance of ${name}: it follows the component, and keeps what was changed on it here.` : `${name} is not a component of this file any more.`),
+      h("p", { class: "note" }, own ? OPEN_WORDS.section(name) : master ? `An instance of ${name}: it follows the component, and keeps what was changed on it here.` : `${name} is not a component of this file any more.`),
       h("div", { class: "actions" },
         master && h("button", { type: "button", id: "edit-component", onclick: () => openComponent(master) }, "Edit component"),
         h("button", { type: "button", class: "quiet", id: "detach-instance", disabled: !!outer, title: outer ? PART_OF(outer.getAttribute(INSTANCE)) : null, onclick: () => edit(screen, wrap, `Detach ${name}`, () => detach(wrap, bodyOfComponent)) }, "Detach"),
-        master && resetButton(screen, wrap, name, master, outer))));
+        master && !own && resetButton(screen, wrap, name, master, outer)))); // Reset would write the component over its own layers
   }
   // A system component's properties (its props file): for an instance, its variant chooser, right under the Component section
   // (spec §3B), its rows enums and booleans first, then texts; off with C17's words inside another instance, and with the older

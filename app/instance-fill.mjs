@@ -23,7 +23,7 @@ function moduleUrl(file) {
   return url;
 }
 const I = await import(moduleUrl("instances.js")), L = await import(moduleUrl("layers.js"));
-const { INSTANCE, VARIANT, fillInstance, overridesOf, isPlaceholder } = I;
+const { INSTANCE, VARIANT, fillInstance, overridesOf, isPlaceholder, hasOwnContent } = I;
 
 // ── The least DOM: elements, text, and comments (kept as they are). A node read from the markup keeps its source text and is
 // written back with it until something changes it; a changed or new one is written as a browser writes it.
@@ -176,17 +176,20 @@ function edgeless(el) {
  * A screen's markup with its instances drawn as Baker draws them. Nothing is written.
  * html: the screen's whole file. file: its name. frames: the file's frames ({ file, component, variants, variant }, as design.bake
  * has them). htmlOf(file): a frame's whole file as saved, or null. rule: the design system's layer rule ({ layers, standIn }).
- * → { html, filled, followed }: the markup (the same string when nothing changed) and how many instances changed.
+ * → { html, filled, followed, held, lost }: the markup (the same string when nothing changed) and how many instances changed;
+ * held: [{ name }] each instance left as written because it has its own layers inside (hasOwnContent: never filled or followed
+ * over them, D4); lost: [{ name, n }] the overrides an instance asked of a part its component doesn't have, put on no other part.
+ * Said by no one here: its caller reads them (F6).
  */
 export function drawInstances(html, { file, frames = [], htmlOf, rule = {} }) {
   const at = bodyRange(html);
-  if (!at || !html.includes(INSTANCE)) return { html, filled: 0, followed: 0 };
+  if (!at || !html.includes(INSTANCE)) return { html, filled: 0, followed: 0, held: [], lost: [] };
   L.useLayerRule(rule.layers, rule.standIn); // the system's rule, for keys written before texts had ids (instances.js rekey)
   const doc = docOf(), body = new Element_(doc, "body"), inner = html.slice(at.from, at.to);
   readInto(doc, body, inner);
   const instancesIn = () => { const out = []; const walk = (el) => { for (const c of el.children) { if (c.hasAttribute(INSTANCE)) out.push(c); walk(c); } }; walk(body); return out; }; // in document order, as querySelectorAll
   const all = instancesIn();
-  if (!all.length) return { html, filled: 0, followed: 0 };
+  if (!all.length) return { html, filled: 0, followed: 0, held: [], lost: [] };
   // The frame an instance is written from (app.js sourceOf): the frame of the variant it names, else its component.
   const bodies = new Map(), bodyFor = (f) => { if (!bodies.has(f)) { const t = htmlOf(f); bodies.set(f, t == null ? null : bodyOf(t)); } return bodies.get(f); };
   const sourceOf = (wrap) => {
@@ -198,27 +201,33 @@ export function drawInstances(html, { file, frames = [], htmlOf, rule = {} }) {
   const changed = new Map(); // the element now in a drawn instance's place → its source range
   const mark = (wrap, el) => { const range = changed.get(wrap) || (wrap.from != null ? [wrap.from, wrap.to] : null); changed.delete(wrap); if (range) changed.set(el, range); };
   let filled = 0, followed = 0;
-  // app.js fillPlaceholders: an empty instance is filled from its frame as saved, in the layer form.
+  const held = [], lost = [], noted = new Set(), lose = (wrap, n, el = wrap) => { if (n && !noted.has(el)) { noted.add(el); lost.push({ name: wrap.getAttribute(INSTANCE), n }); } }; // once per instance: a fill then its follow
+  // app.js fillPlaceholders: an empty instance is filled from its frame as saved, in the layer form; one with its own layers inside
+  // is left as written (hasOwnContent, D4).
   for (const wrap of all) {
     const master = sourceOf(wrap), mbody = master && master.file !== file ? bodyFor(master.file) : null;
-    if (!mbody || !isPlaceholder(wrap)) continue;
-    mark(wrap, fillInstance(wrap, mbody, overridesOf(wrap, null), { form: "layer" }).el); filled++;
+    if (!mbody) continue;
+    if (hasOwnContent(wrap, mbody) && !wrap.parentElement?.closest(`[${INSTANCE}]`)) { held.push({ name: wrap.getAttribute(INSTANCE) }); continue; }
+    if (!isPlaceholder(wrap)) continue;
+    const put = fillInstance(wrap, mbody, overridesOf(wrap, null), { form: "layer" });
+    mark(wrap, put.el); filled++; lose(wrap, put.lost.length, put.el);
   }
   // app.js followComponents: every instance (not one inside another) written out again from its frame as saved, in the form it is
   // in; one whose markup comes out the same (or differs only in the white space at its edges) keeps its own nodes.
   for (const wrap of instancesIn()) {
     const master = sourceOf(wrap), mbody = master && master.file !== file ? bodyFor(master.file) : null;
-    if (!mbody || isPlaceholder(wrap) || wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
+    if (!mbody || isPlaceholder(wrap) || hasOwnContent(wrap, mbody) || wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
     const was = wrap.outerHTML, edges = edgeless(wrap), kids = [...wrap.childNodes];
-    const put = fillInstance(wrap, mbody, overridesOf(wrap, null)).el; // in the form it is in: nothing is converted (C8, Q-c)
+    const filledNow = fillInstance(wrap, mbody, overridesOf(wrap, null)), put = filledNow.el; // in the form it is in: nothing is converted (C8, Q-c)
+    lose(wrap, filledNow.lost.length); // kept in its overrides, applied to no part, whether or not anything else follows
     if (put.outerHTML === was || (put === wrap && edgeless(put) === edges)) { if (put === wrap) wrap.replaceChildren(...kids); else if (changed.has(wrap)) mark(wrap, put); continue; }
     mark(wrap, put); followed++;
   }
-  if (!changed.size) return { html, filled, followed };
+  if (!changed.size) return { html, filled, followed, held, lost };
   // Each drawn instance in place of its source range; one inside another drawn one goes with it.
   const ranges = [...changed].filter(([el]) => { for (let n = el.parentNode; n && n !== body; n = n.parentNode) if (changed.has(n)) return false; return true; })
     .sort(([, a], [, b]) => b[0] - a[0]);
   let out = inner;
   for (const [el, [from, to]] of ranges) out = out.slice(0, from) + el.outerHTML + out.slice(to);
-  return { html: html.slice(0, at.from) + out + html.slice(at.to), filled, followed };
+  return { html: html.slice(0, at.from) + out + html.slice(at.to), filled, followed, held, lost };
 }

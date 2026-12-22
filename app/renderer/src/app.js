@@ -38,6 +38,7 @@ import { chooserProps, structural, variantValues, variantBase, droppedBy, REPLAC
 import { setOf, placeIn, shownOption, nextValue, frameName, valueWhy, PROPERTY, DEFAULT as DEFAULT_VARIANT, SET_WORDS } from "./variant-set.js"; // §4, a component's variants made by hand
 import { imeCatch } from "./ime-catch.js"; // an input method's word before the frame has the keyboard (ux ruling (a), 2026-12-20)
 import { useLibrary, setSystemCopies, takeSystemCopies, insertCard, placeOf as insertPlaceOf, cardRows, drewFrom, systemCopiesOf, systemMainOf, INSERT_WORDS, updateRows, updatedSaid, systemDrawnOf, setDrawn, UPDATE_WORDS, NOTICE_WORDS, REVIEW_WORDS, pendingRows, toTell, sameMarkup, REMOVED_WORDS, removedNames, drawnInForce, drawnEverywhere, MIXED_WORDS, SYSTEM_MISSING } from "./library.js"; // a system's components as linked instances: the take at save (canvas-ds-library-contract.md §5)
+import { authorIdsBefore, authorMap, writtenBody, previewText, mainIn } from "./component-host.mjs"; // a design system's component on the canvas (canvas-ds-edit-spec.md)
 import { roundCheck, takeCodeOut } from "./round-check.mjs"; // #39, the open side: a screen that fails it is held (shell-39-spec.md §1)
 
 const $ = (id) => document.getElementById(id);
@@ -524,10 +525,12 @@ async function loadMe() {
   chip.hidden = !me.signedIn;
   if (me.signedIn) { chip.textContent = (me.name || me.email)[0].toUpperCase(); chip.title = `Signed in as ${me.name ? me.name + " · " : ""}${me.email}${me.admin ? " · administrator" : ""}`; chip.setAttribute("aria-label", chip.title); }
   // A comment carries the name of who is signed in: there is nothing to type. On this computer that is the Claude account
-  // Baker works with; a guest on a shared link is Anonymous. The server decides the name: this line only says it.
+  // Baker works with; a guest on a shared link is Anonymous. The server decides the name: this line only says it. An email,
+  // or its part before the @, is never shown (D7, coordinator 2026-12-22): with no name of its own, it reads “You”, as the
+  // server words that person's comments to them; a name the sign-in set is kept.
   const as = (name) => $("comment-as").replaceChildren("Commenting as ", h("strong", {}, name));
-  as(me.signedIn ? me.name || me.email : VIEW ? "Anonymous" : "Designer");
-  if (!me.signedIn && !VIEW && !DS_VIEW) getJson("/api/claude").then((a) => { if (a?.signedIn && a.email) as(a.email.split("@")[0]); }, () => {});
+  as(me.signedIn ? (typeof me.name === "string" && me.name.trim()) || "You" : VIEW ? "Anonymous" : "Designer");
+  if (!me.signedIn && !VIEW && !DS_VIEW) getJson("/api/claude").then((a) => { if (a?.signedIn) as("You"); }, () => {});
 }
 async function start() {
   await loadMe();
@@ -768,6 +771,7 @@ function builtUnder(flow, files) {
 const inEditorOf = (flow) => state.flow === flow && state.view === "editor";
 function stash() {
   commitEdit(); // a text being edited is written first
+  if (state.host) return hostStash(); // a design system's component: kept for its return; it has nothing of its own to save or tell
   tellEdits(); // leaving the file: what was done by hand is told now
   if (autosaving() && state.view === "editor" && unsaved().length) save({ auto: true }); // leaving a file saves it
   if (state.flow) sessions.set(state.flow, { profile: state.ds.id, device: state.device.id, screens: state.screens, manifest: state.saved, pending: state.pending, plan: state.plan, history: state.history, done: state.done, pages: state.pages, held: state.held });
@@ -802,8 +806,8 @@ function renderTabs() {
       if (ref.startsWith(DS)) {
         // A design system's tab: its name, with the component icon so it is not taken for a file.
         const id = ref.slice(DS.length), name = state.profiles.find((p) => p.id === id)?.name || id;
-        return h("div", { class: "tab system", role: "tab", "data-ref": ref, title: `Design system: ${name}`, "aria-selected": String(state.view === "system" && state.system === id) },
-          h("button", { class: "open", onclick: () => pressed(() => openSystem(id)) }, icon("component", { size: 12 }), name), systemEditors.get(id)?.dirty() && h("span", { class: "dot", title: "Unsaved" }),
+        return h("div", { class: "tab system", role: "tab", "data-ref": ref, title: `Design system: ${name}`, "aria-selected": String((state.view === "system" && state.system === id) || state.host?.id === id) },
+          h("button", { class: "open", onclick: () => pressed(() => (hostLast.has(id) ? openOnCanvas(id, hostLast.get(id)) : openSystem(id))) }, icon("component", { size: 12 }), name), systemEditors.get(id)?.dirty() && h("span", { class: "dot", title: "Unsaved" }),
           h("button", { class: "close", "aria-label": `Close ${name}`, title: "Close", onclick: () => closeTab(ref) }, icon("close", { size: 12 })));
       }
       const dirty = ref === state.flow ? unsavedNow().length > 0 : sessions.has(ref) && dirtyIn(sessions.get(ref)); // a text being edited with other words counts (unsavedNow)
@@ -879,7 +883,7 @@ function keptOpen(refs) {
 
 /** A close that would change what is in front: the tab in front, or one with unsaved edits or changes, which is opened to show
  *  them. A clean tab behind closes at once, held or not. */
-const closeSwitches = (ref) => ref.startsWith(DS) ? !!systemEditors.get(ref.slice(DS.length))?.dirty() || (state.view === "system" && state.system === ref.slice(DS.length))
+const closeSwitches = (ref) => ref.startsWith(DS) ? !!systemEditors.get(ref.slice(DS.length))?.dirty() || (state.view === "system" && state.system === ref.slice(DS.length)) || state.host?.id === ref.slice(DS.length)
   : ref === state.flow || (sessions.has(ref) && dirtyIn(sessions.get(ref)));
 
 /** Close a flow's tab. A flow with unsaved edits stays open and says why. "kept": it stayed without being shown (keptOpen). */
@@ -890,13 +894,14 @@ async function closeTab(ref, { quiet = false } = {}) {
     const id = ref.slice(DS.length);
     // Unsaved changes: the Save dialog asks (save and close, close without saving, or keep it open). It is shown first, so what is at stake is seen.
     if (systemEditors.get(id)?.dirty()) {
-      if (!(state.view === "system" && state.system === id) && workingElsewhere(ref)) { told("kept"); if (!quiet) keptOpen([ref]); return "kept"; } // kept, not shown (keptOpen)
+      if (!(state.view === "system" && state.system === id) && state.host?.id !== id && workingElsewhere(ref)) { told("kept"); if (!quiet) keptOpen([ref]); return "kept"; } // kept, not shown (keptOpen)
       openSystem(id); if (!(await systemEditors.get(id).confirmClose())) return void told("stayed");
     }
     told("closed");
     tabs = tabs.filter((r) => r !== ref);
     systemEditors.delete(id);
-    if (state.view === "system" && state.system === id) { state.system = null; showDashboard(); dashboard.show({ systems: true }); } else renderTabs();
+    if ((state.view === "system" && state.system === id) || state.host?.id === id) { state.system = null; showDashboard(); dashboard.show({ systems: true }); } else renderTabs();
+    forgetHosts(id); // after the dashboard took the canvas's state, so nothing of it is left
     return;
   }
   if (ref === state.flow && state.view === "editor" && typing) await finishEdit(); // a text being edited is written first, so × answers as it does for any unsaved edit (F6, F7)
@@ -940,31 +945,42 @@ async function openSystemNow(id) {
     if (!state.profiles.some((p) => p.id === id)) { notify(GO_MAIN.noSystem(name ? cut28(name, true) : "This design system"), null, null, name.length > 28 ? GO_MAIN.noSystem(name) : ""); return false; }
   }
   stash();
-  const was = state.view;
+  const was = state.host ? null : state.view; // from the canvas on one of its components: its draft is as it was left, not read again
   state.view = "system"; state.system = id;
   document.body.dataset.view = "system";
   const url = new URL(location.href);
   url.searchParams.delete("flow"); url.searchParams.delete("page"); url.searchParams.delete("frame"); url.searchParams.set("system", id);
   history.replaceState(null, "", url);
   if (!tabs.includes(DS + id)) tabs.push(DS + id);
-  let editor = systemEditors.get(id);
-  if (!editor) {
-    // C3 §1: its chat reads the one reason (reason)
-    editor = initSystemEditor({ h, post, getJson, refusal, notify, withReason, state: renderTabs, modelPicker, takeFiles, webPages: makeWebPages, reason: offReason, openAction: (a) => dashboard.openAction(a, { model: state.model }), fitPicker: () => fitPicker(true),
-      details: (which) => dashboard.systemDetails(which), openSystem: (which) => openSystem(which),
-      gone: (which) => { tabs = tabs.filter((r) => r !== DS + which); systemEditors.delete(which); if (state.view === "system" && state.system === which) { state.system = null; showDashboard(); dashboard.show({ systems: true }); } },
-      changed: async () => { forgetProfiles(); await refreshProjects(); } });
-    systemEditors.set(id, editor);
-    editor.open(id);
-  } else if (state.system !== id || was !== "system") {
-    // Coming back to it: with nothing unsaved and no model at work, show what is on disk now.
-    if (!editor.dirty() && !editor.busy()) editor.open(id);
-  }
+  const editor = systemEditorOf(id, was);
   $("system").replaceChildren(editor.node);
   $("sys-side").replaceChildren(editor.side);
   editor.side.querySelector(".sys-prompt .under")?.prepend(modelEl, modelMore); // the picker comes along to this chat
   fitPicker(); // and is fitted to its row before it is drawn there
   renderTabs();
+}
+/** A design system's editor, made and read the first time it is asked for; coming back to it (was: the view left, null from the
+ *  canvas on one of its components), read again when nothing is unsaved and no model is at work. */
+function systemEditorOf(id, was = null) {
+  let editor = systemEditors.get(id);
+  if (!editor) {
+    // C3 §1: its chat reads the one reason (reason)
+    editor = initSystemEditor({ h, post, getJson, refusal, notify, withReason, state: renderTabs, modelPicker, takeFiles, webPages: makeWebPages, reason: offReason, openAction: (a) => dashboard.openAction(a, { model: state.model }), fitPicker: () => fitPicker(true),
+      details: (which) => dashboard.systemDetails(which), openSystem: (which) => openSystem(which),
+      gone: (which) => { const front = (state.view === "system" && state.system === which) || state.host?.id === which; tabs = tabs.filter((r) => r !== DS + which); systemEditors.delete(which); if (front) { state.system = null; showDashboard(); dashboard.show({ systems: true }); } forgetHosts(which); },
+      openCanvas: DS_VIEW ? null : (which, name) => pressed(() => openOnCanvas(which, name)), // a card's press and Edit on canvas (canvas-ds-edit-spec.md §1)
+      shownChanged: () => { if (state.host?.id === id) hostTheme(); }, // its theme pressed in the canvas's top bar: the frame drawn in it (§3.1)
+      changed: async () => { forgetProfiles(); await refreshProjects(); } });
+    systemEditors.set(id, editor);
+    editor.onDraftReset((which, by) => hostReset(which, null, by)); // a save, Discard or a re-read: its components' canvas steps end (§5)
+    editor.onPreviewChanged((which, name, by) => hostReset(which, name, by)); // Preview markup or the model changed one component
+    editor.onPreviewChanging((which, name) => hostChanging(which, name)); // just before: a text being typed on it is written first
+    editor.open(id);
+  } else if (was !== null && (state.system !== id || was !== "system")) {
+    // Coming back to it: with nothing unsaved and no model at work, show what is on disk now.
+    if (!editor.dirty() && !editor.busy()) editor.open(id);
+  }
+  return editor;
 }
 /** The open design systems' editors, in tab order, for what must save them first (Shell's change of files folder: owner,
  *  2026-12-08, "Show the dialog"). save() is the editor's own Save dialog, over whatever is in front: the dialog names the
@@ -972,8 +988,362 @@ async function openSystemNow(id) {
 export function systemDrafts() {
   return tabs.filter((r) => r.startsWith(DS) && systemEditors.has(r.slice(DS.length))).map((r) => {
     const id = r.slice(DS.length), editor = () => systemEditors.get(id); // read when asked: a tab closed meanwhile has nothing left to save
-    return { id, name: editor().name() || state.profiles.find((p) => p.id === id)?.name || id, unsaved: () => !!editor()?.dirty(), busy: () => !!editor()?.busy(), save: () => editor()?.save() ?? Promise.resolve(null), confirmClose: () => editor()?.confirmClose() ?? Promise.resolve(true) };
+    const typed = () => { if (typing && state.host?.id === id) commitEdit(); }; // a text being typed on its component's canvas: into the draft first
+    return { id, name: editor().name() || state.profiles.find((p) => p.id === id)?.name || id, unsaved: () => (typed(), !!editor()?.dirty()), busy: () => !!editor()?.busy(), save: () => (typed(), editor()?.save() ?? Promise.resolve(null)), confirmClose: () => (typed(), editor()?.confirmClose() ?? Promise.resolve(true)) };
   });
+}
+
+// ── A design system's component on the canvas (canvas-ds-edit-spec.md; PLAN.md, “Edit a design system's components on its canvas”) ──
+// The component opens in the editor view, under its system's tab: the file's own stage, frame, Layers, Design, Inspect, tools and
+// undo, on one screen made from the component's preview in the system's draft. state.host says so, and state.flow is null while it
+// is in front (the file left is stashed as the dashboard leaves it). The draft is the only copy: each edit, undo or redo writes the
+// preview back into it (hostWrite), so the canvas keeps nothing unsaved of its own, and the system's own Save is the only save.
+// Baker's layer ids stay in the canvas's copy; only ids the author wrote reach the draft (component-host.mjs; D3, D4, D5).
+const HOST = "#"; // ds:<id>#<Name>
+/** What the canvas on a component says where a file's canvas would act (§3.4, §9; W1, W4). */
+const HOST_SAYS = {
+  comment: "Comments aren’t kept on a design system.", prototype: "Prototypes are made in a file, not in a design system.",
+  play: (system) => `Play works in a file. Open a file that uses ${system} to play it.`, insert: "Components are inserted in a file, not inside a design system’s component.",
+  create: "A design system’s components are added in its Components tab.", detach: "There’s no instance to detach here.", selectAll: "There are no other screens here to select in.",
+  export: "Export works on a file.", link: "Links are made to a file’s frames, not to a design system’s component.", // link: a draft, for ux
+  size: (name) => `The frame’s size comes from ${name ? `${name}’s` : "the component’s"} preview, so it can’t be set here.`, page: "A design system’s component has no pages or frames to change.",
+};
+const hostDeleteWords = () => `${state.host.name} itself can’t be deleted here. To remove it, use Remove component in Guidelines and code.`;
+const hostKept = new Map(); // ref → what the canvas on that component was when it was left (§8): its screen, history, view, selection
+const hostLast = new Map(); // system id → the component its tab shows on the canvas, until All components or Guidelines and code (§8)
+const hostRef = (id, name) => `${DS}${id}${HOST}${name}`;
+/** The size of a component's frame (§2.1): the preview's own card note's width, else 800; its height, else 600. */
+function hostSize(text) {
+  const note = /<!--\s*@dsCard\b([^>]*?)-->/i.exec(String(text).slice(0, 400))?.[1] || "", num = (k, d) => { const m = new RegExp(`\\b${k}\\s*=\\s*"?(\\d{2,4})`).exec(note); return m ? Math.min(4000, Math.max(40, +m[1])) : d; };
+  return { width: num("width", 800), height: num("height", 600) };
+}
+/** One component's screen, read from its preview text: stamped for the canvas, with what was the author's kept aside. */
+function hostScreen(id, name, text) {
+  const editor = systemEditors.get(id), screen = parseScreen(`${name}.html`, text), pairs = authorIdsBefore(screen.doc);
+  stampLayers(screen); screen.layers = null; screen.stamped = true;
+  const map = authorMap(pairs);
+  screen.host = { id, name, original: text, map, base: writtenBody(screen.doc.body, map), text };
+  screen.frameHead = editor.frameHead(); // the system's page around it, on the frame's copy only (frames.js, frameMarkup; D2)
+  return Object.assign(screen, { bitmaps: {}, edited: true, touched: false, saved: serialize(screen) });
+}
+/** A component's place on the canvas: its screen, or, for a preview that fails the round check as Save checks it (no script of
+ *  the system's own), held as a file's screen is held (D8, canvas-ds-edit-spec.md §2: the held card's own words). Nothing of a
+ *  held preview is parsed into the page or drawn live; Take the code out writes the clean text into the draft (hostTakeOut). */
+function hostPlace(id, name, text) {
+  const check = roundCheck(text, { allowShellScript: false });
+  return check.ok ? { screen: hostScreen(id, name, text), held: null } : { screen: null, held: heldEntry(`${name}.html`, text, check.why) };
+}
+/** The right panel's place as left on a component (§8, L5): its tab's scroll for the selection, a copy (place changes in place). */
+const hostPlaceNow = () => { const c = carryPlace(); return c && { ...c, place: { ...c.place, at: Object.fromEntries(Object.entries(c.place.at).map(([t, v]) => [t, { ...v }])) } }; };
+const hostHeldNow = () => [...(state.held || new Map()).values()][0] || null; // the component's held preview, when it is held
+/** The canvas's change, written back into the draft's preview (V8): the preview's own text with only its body changed. The
+ *  screen then counts as saved, so autosave, the tab's dot and Shell's file pass see nothing of it; the system is unsaved instead. */
+function hostWrite(screen) {
+  const h = screen.host, text = previewText(h.original, writtenBody(screen.doc.body, h.map), h.base);
+  systemEditors.get(h.id)?.setPreview(h.name, text);
+  h.text = text;
+  screen.saved = serialize(screen);
+}
+/** Why the canvas can't change this layer of the component (§4), or "". */
+function hostOff(screen, el) {
+  const h = screen?.host, editor = h && systemEditors.get(h.id);
+  if (!h) return "";
+  if (!editor?.editable()) { const why = String(editor?.why() || "").trim().replace(/\.$/, ""); return why ? `This design system is read-only: ${why}.` : "This design system is read-only."; }
+  const root = editor.component(h.name)?.rootClass || "", main = root ? mainIn(screen.doc, root) : null;
+  if (!main) return `${h.name} has no root class that matches its preview, so it can’t be changed on the canvas. Set it in Guidelines and code.`;
+  // A part the system's script drew (C15) is in no markup, so it is where the layer that holds it is: inside the main it has only
+  // its own reason (DRAWN, spec §4), never also this page's (qa on 9b03408, row 16: Header's drawn title said both).
+  if (isDrawn(el)) el = screen.byId?.get(holderOf(drawnOfEl.get(el).address)) || null;
+  if (el && el !== main && !main.contains(el)) return `This is part of ${h.name}’s preview page, not ${h.name}. Change it in Preview markup.`;
+  return "";
+}
+/** The component's main in its screen (§2.1), or null. */
+const hostMain = (screen) => { const h = screen?.host, root = h && systemEditors.get(h.id)?.component(h.name)?.rootClass; return root ? mainIn(screen.doc, root) : null; };
+/** Why a structure key or a drag can't act on this layer of the component (§4): the main deleted, or what holds the layer outside
+ *  the main (it would change the preview page), or "". A file's screen: "". */
+function hostArrangeOff(screen, el, action) {
+  if (!screen?.host) return "";
+  if (action === "delete" && el && el === hostMain(screen)) return hostOff(screen, el) || hostDeleteWords();
+  return hostOff(screen, el?.parentElement);
+}
+/** Layers' first part on a component (§3.2): All components, the way out (§7), then one row per component of its system. */
+function hostComponents() {
+  const at = state.host, names = systemEditors.get(at.id)?.components() || [];
+  return h("section", { class: "pages host-components" }, h("h2", {}, "Components"),
+    h("button", { type: "button", class: "item all", id: "host-all", onclick: () => hostAll() }, icon("grid", { size: 14 }), h("span", { class: "name" }, "All components")),
+    ...names.map((n) => h("button", { type: "button", class: "item page-row", "data-component": n, "aria-current": String(n === at.name), title: n.length > 28 ? n : null, onclick: () => { if (n !== at.name) pressed(() => openOnCanvas(at.id, n)); } },
+      icon("component", { size: 14 }), h("span", { class: "name" }, n), n === at.name ? icon("check", { size: 14 }) : null)));
+}
+/** All components: the system's page, at its gallery; its tab then shows the page, not the canvas (§7, §8). */
+function hostAll() {
+  const id = state.host.id;
+  hostLast.delete(id);
+  return pressed(async () => { await openSystem(id); systemEditors.get(id)?.show("components", null); });
+}
+/** The canvas on the component in front, kept for its return (§8), and the editor left as the dashboard leaves a file. */
+function hostStash() {
+  const h = state.host;
+  hostKept.set(h.ref, { screens: state.screens, history: state.history, done: state.done, pages: state.pages, page: state.page, view: { ...canvas.view }, picks: picksNow(), text: state.screens[0]?.host?.text ?? hostHeldNow()?.text, held: state.held, tab: state.tab, place: hostPlaceNow() });
+  state.mode = h.modeWas;
+  systemEditors.get(h.id)?.side.remove(); // its system's chat goes back where its page puts it, when it is shown
+  systemEditors.get(h.id)?.barTo(null); $("edits").replaceChildren(); // and its save state back to its page
+  $("model-slot").append(modelEl, modelMore);
+  { const ct = $("mode").querySelector('[data-ui="comments"]'); ct.removeAttribute("aria-disabled"); if (ct.dataset.title) ct.title = ct.dataset.title; delete ct.dataset.title; }
+  delete document.body.dataset.host;
+  state.host = null; state.screens = []; state.history = []; state.done = 0; state.pages = []; state.page = null; state.sel = null;
+}
+// Undo on a component (canvas-ds-edit-spec.md §5): the steps are the canvas's own, kept under its ref; they end when the draft is
+// replaced (a save, Discard, a re-read) or the component's preview is changed elsewhere (Preview markup, the model), as one gap
+// marker whose ⌘Z undoes nothing and says why once (none after Discard or a re-read: the draft is the disk's again).
+const HOST_GAP = { save: () => "Changes made before the save can’t be undone on the canvas.", code: (n) => `Earlier canvas changes to ${n} can’t be undone: it was changed in Preview markup since.`, model: (n) => `Earlier canvas changes to ${n} can’t be undone: the model changed it since.` };
+const HOST_UNDO_END = "Only changes made on the canvas are undone here. Discard takes back the rest, back to the last save.";
+/** A component's history once its draft or preview changed elsewhere: one marker for all its steps, or none; with no step of its
+ *  own, the marker it had stays. */
+function hostEnded(history, by, name) {
+  const line = HOST_GAP[by]?.(name);
+  if (!line) return [];
+  return history.some((x) => !x.gap) ? [{ gap: true, files: new Set(), line }] : history;
+}
+/** The draft replaced (name null) or one component's preview changed elsewhere: the canvases of that system's components end their
+ *  steps (§5); the one in front is read anew from the draft when its text differs, its view kept and its selection where its layer
+ *  still is (§8; C6, C7). A component no longer in the draft: its system's gallery. */
+function hostReset(id, name, by) {
+  const at = hostRef(id, "");
+  for (const [ref, kept] of hostKept) {
+    const n = ref.slice(at.length);
+    if (!ref.startsWith(at) || (name && n !== name)) continue;
+    kept.history = hostEnded(kept.history, by, n); kept.done = kept.history.length; // marker only: it holds for any screen read later
+  }
+  const h = state.host, typed = hostTyped;
+  hostTyped = null;
+  if (!h || h.id !== id || (name && h.name !== name)) return;
+  const c = systemEditors.get(id)?.component(h.name), screen = state.screens[0];
+  const was = screen?.host ? screen.host.text : hostHeldNow()?.text; // a held preview is compared by its text too (D8)
+  // A text still open here: a re-read that lands while it is typed, or a press that sent no pointerdown (a press ends it first, so
+  // Discard's words are already in the draft it throws away). Ended before the steps end, so it leaves no step behind (hostEndOpen).
+  const dropped = by === "discard" && !!screen && typing?.screen === screen;
+  const open = screen && typing?.screen === screen && (dropped || !c || c.preview !== was) ? hostEndOpen(screen, by) : null, carry = typed || open;
+  if (!c) { const system = systemEditors.get(id)?.name?.() || ""; hostAll(); if (carry) hostCarry(carry, null, "gone", system); return; }
+  state.history = hostEnded(state.history, by, h.name); state.done = state.history.length;
+  let now = screen;
+  if (dropped || (was !== undefined && c.preview !== was)) { // Discard with a text open: drawn again from the draft, so its typed words leave the frame too
+    const picks = picksNow(), place = hostPlace(id, h.name, c.preview), next = place.screen, f = state.pages[0]?.sections[0]?.frames[0];
+    state.screens = next ? [next] : []; now = next;
+    state.held = place.held ? new Map([[place.held.screen.file, place.held]]) : new Map();
+    if (f) Object.assign(f, { file: `${h.name}.html` }, hostSize(c.preview));
+    build({ still: true, picks });
+    hostMeasure();
+  }
+  if (carry) hostCarry(carry, now, by);
+  renderEdits();
+}
+/** A text still open when its component's draft is replaced (hostReset). Which re-read carries and which drops (the coordinator,
+ *  2026-12-22): Discard throws the typed words away, as it promises (they are unsaved, and a press on it has already put them in
+ *  the draft it throws away), writing and saying nothing. Any other (a read, a save, an update) ends the text on the screen being
+ *  left, writes nothing of it to the draft (which is the new version's now), and keeps aside its layer and its words before and
+ *  after, as hostChanging does, so hostCarry writes them onto the new version or says them with Copy. Either way no step is left
+ *  on the replaced screen: the first ⌘Z after does what it says. */
+function hostEndOpen(screen, by) {
+  const t = typing, el = t.el, name = screen.host?.name, before = el.innerHTML, words = hostWords(t.words ?? el.textContent), text = t.nodes ? typedWords(t) : null;
+  if (by === "discard") return void commitEdit(false, true);
+  const history = state.history.slice(), done = state.done;
+  screen.host = null; // nothing of it reaches the draft (rerender's hostWrite)
+  commitEdit();
+  state.history = history; state.done = done;
+  if (!screen.doc.contains(el) || el.innerHTML === before) return null; // nothing typed in it: nothing to carry
+  return { name, id: el.getAttribute(LAYER), before, after: el.innerHTML, words, text: text ?? el.textContent };
+}
+// A text being typed on the component when the model or Preview markup changes it (F6: never dropped). It is written into the
+// draft first (hostChanging), as ⌘S and Shell's pass write it; once the new version is read, it is written again onto the same
+// text there, when that text is still as it was when typing began (hostCarry), as one step after the marker. Otherwise it is
+// said where the designer is looking, with Copy.
+let hostTyped = null;
+// {words}: the text as it was before typing, white space made single, cut at 24 characters with “…”; an empty text names none.
+// The endings: the model's change, Preview markup's, a re-read's (hostEndOpen: a read, a save, an update, “updated” is true of each),
+// or the component gone from its system (its gallery opens), named with the system, or “this design system” with no name.
+// ux, 2026-12-21; the re-read's and the gone one's, ux's ruling of 2026-12-22.
+const HOST_TYPED_LOST = (words, name, by, system = "") => `What you typed${words ? ` in “${words}”` : ""} couldn’t be kept: ${by === "gone" ? `${name} is no longer in ${system || "this design system"}.` : `${by === "code" ? `${name} was changed in Preview markup` : by === "model" ? `the model changed ${name}` : `${name} was updated`} at the same time.`}`;
+const hostWords = (v) => { const one = String(v ?? "").replace(/\s+/g, " ").trim(), ch = [...one]; return ch.length > 24 ? `${ch.slice(0, 24).join("")}…` : one; };
+function hostChanging(id, name) {
+  const h = state.host, screen = state.screens[0], t = typing;
+  if (!h || h.id !== id || h.name !== name || !t || t.screen !== screen) return;
+  const el = t.el, before = el.innerHTML, words = hostWords(t.words ?? el.textContent), text = t.nodes ? typedWords(t) : null; // text: exactly what was typed, line breaks kept
+  commitEdit(); // into the draft now, before the change (hostWrite)
+  if (!screen.doc.contains(el) || el.innerHTML === before) return; // nothing typed in it: nothing to carry
+  hostTyped = { name, id: el.getAttribute(LAYER), before, after: el.innerHTML, words, text: text ?? el.textContent };
+}
+/** The typed text carried onto the component's new version (screen: read anew; null when the component is gone, by "gone", with
+ *  its system's name, or when the new version is held), or said. */
+function hostCarry(typed, screen, by, system = "") {
+  const el = screen && typed.id && screen.doc.querySelector(`[${LAYER}="${CSS.escape(typed.id)}"]`);
+  if (el && el.innerHTML === typed.before && !hostOff(screen, el)) return void edit(screen, el, `${findLayer(layersOf(screen), el)?.name || "Text"} text`, () => { el.innerHTML = typed.after; }, null, "keep");
+  // Said where the designer is looking, until the next toast; Copy puts exactly what was typed on the clipboard and writes nothing.
+  notify(HOST_TYPED_LOST(typed.words, typed.name, by, system), null, { label: "Copy", run: async () => notify((await copyText(typed.text)) ? TEXT_LOST.copied : TEXT_LOST.notCopied) }, "", { stay: true, hold: true });
+}
+/** ⌘Z with no canvas step left while the draft holds other unsaved changes: said once per visit (§5). */
+function hostUndoEnd() {
+  const h = state.host;
+  if (h.toldEnd || !systemEditors.get(h.id)?.dirty()) return; // nothing unsaved: nothing said, as in a file and Figma
+  h.toldEnd = true;
+  notify(HOST_UNDO_END);
+}
+/** The theme the system is shown in, changed in the top bar: the component's frame drawn in it (one frame, as at open). */
+function hostTheme() {
+  const t = systemEditors.get(state.host.id)?.theme(), themes = state.ds.themes?.values || [];
+  if (themes.includes(t)) state.mode = t;
+  build({ still: true });
+  for (const it of canvas.items) if (!it.held) renderFrame(it.frame); // frameHead reads the theme shown at each draw
+  hostMeasure();
+}
+/** Design with nothing selected, or the frame selected (§3.3): the component, what can't change and why (§4), and the way to
+ *  its guidelines and code, which leaves the canvas as it is. */
+function hostSection() {
+  const at = state.host, editor = systemEditors.get(at.id), c = editor?.component(at.name), off = hostOff(state.screens[0], null), size = state.pages[0]?.sections[0]?.frames[0];
+  const prose = String(c?.readme || "").split("\n").filter((l) => l.trim() && !/^\s*(#|```|[-*]\s|\|)/.test(l)).join(" ").replace(/[*_`]/g, "").trim();
+  const summary = (/^.*?[.!?](?=\s|$)/.exec(prose)?.[0] || prose).trim();
+  return h("section", { class: "host-component" }, h("h2", {}, "Component"),
+    off ? h("p", { class: "host-off", id: "host-off" }, off) : null,
+    row("Name", at.name),
+    summary ? h("p", { class: "host-summary", title: summary }, summary) : null,
+    size ? h("div", { class: "row host-size" }, h("span", {}, "Size"), h("span", { class: "frame-wh", title: HOST_SAYS.size(at.name) }, // off, its reason in the tooltip (§4, F7)
+      h("input", { type: "number", value: String(size.width), "aria-label": "Width", id: "frame-w-field", disabled: true, title: HOST_SAYS.size(at.name) }), h("span", {}, "×"),
+      h("input", { type: "number", value: String(size.height), "aria-label": "Height", id: "frame-h-field", disabled: true, title: HOST_SAYS.size(at.name) }))) : null,
+    h("button", { type: "button", class: "quiet", id: "host-guidelines", onclick: () => hostGuidelines() }, "Guidelines and code"),
+    editor?.usedBy() ? h("p", { class: "hint", id: "host-files" }, `Files that use ${at.name} keep the version they took. Saving here doesn’t change them yet.`) : null);
+}
+/** A layer of the component the canvas can't change (§4): Design says why once, as the first line of its first section, and each
+ *  field is off with the same words as its tooltip (F7). Inspect stays as it is (C8). */
+function hostPanelOff(right) {
+  if (tabNow() !== "design" || !state.sel?.el) return;
+  const off = hostOff(state.sel.item.frame.screen, state.sel.el);
+  if (!off) return;
+  // The reason goes under the first section's title: a plain h2, or the header a Design part draws its h2 in (qa on 972c95e: the
+  // first section's title is in a header, so the line was never placed); with no title, at the section's top (F7).
+  const first = right.querySelector(":scope > section"), title = first?.querySelector(":scope > h2, :scope > header"), line = h("p", { class: "host-off", id: "host-off" }, off);
+  if (title) title.after(line); else if (first) first.prepend(line); else right.append(line);
+  for (const c of right.querySelectorAll(":scope > section :is(input, select, textarea, button)")) { c.disabled = true; c.title = off; }
+}
+/** Guidelines and code: the component's page in its system; the canvas is kept as it is, and Edit on canvas brings it back (§8). */
+function hostGuidelines() {
+  const { id, name } = state.host;
+  hostLast.delete(id);
+  return pressed(async () => { await openSystem(id); systemEditors.get(id)?.show("components", name); });
+}
+/** A system's tab closed or its system gone: what its components' canvases kept goes. */
+function forgetHosts(id) {
+  hostLast.delete(id);
+  for (const ref of [...hostKept.keys()]) if (ref.startsWith(DS + id + HOST)) hostKept.delete(ref);
+}
+async function openOnCanvas(id, name, opts = {}) { busy(true); try { return await openOnCanvasNow(id, name, opts); } finally { busy(false); } }
+/** Open a design system's component on the canvas (§1): as it was left this session, else from the draft. Opening writes nothing. */
+async function openOnCanvasNow(id, name, opts = {}) { // opts.main: Go to main's, the main selected and fitted (§1)
+  // One still not listed after the list is read again is said as openSystemNow says it (its name if known before, cut at 28
+  // characters, the whole in the tooltip), and false goes up so a caller that says its own words (goToMain) says nothing more (F6).
+  const notListed = (known) => { notify(GO_MAIN.noSystem(known ? cut28(known, true) : "This design system"), null, null, known.length > 28 ? GO_MAIN.noSystem(known) : ""); return false; };
+  if (!state.profiles.some((p) => p.id === id)) {
+    const known = systemEditors.get(id)?.name?.() || state.profiles.find((p) => p.id === id)?.name || "";
+    await refreshProjects().catch(() => {});
+    if (!state.profiles.some((p) => p.id === id)) return notListed(known);
+  }
+  const editor = systemEditorOf(id);
+  await editor.ready();
+  const c = editor.component(name), system = editor.name() || state.profiles.find((p) => p.id === id)?.name || id;
+  // No such component: the system itself may be gone since this page last read the list (qa on 972c95e: a system removed under
+  // the page said “Tile isn’t in Orbit design system any more.”). The list is read again first; gone, it is said as gone.
+  if (!c) {
+    const known = editor.name() || state.profiles.find((p) => p.id === id)?.name || "";
+    await refreshProjects().catch(() => {});
+    if (!state.profiles.some((p) => p.id === id)) return notListed(known);
+    notify(GO_MAIN.gone(name, system)); return openSystemNow(id);
+  }
+  await moveSettled();
+  commitEdit();
+  if (state.host?.ref === hostRef(id, name)) return void (opts.main && hostGoMain());
+  const from = !state.host && state.flow, back = from ? { picks: picksNow(), place: hostPlaceNow(), view: { ...canvas.view } } : null; // the file left: its selection, panel and view (L5)
+  stash(); // the file or the component in front, kept as it was
+  if (from && back && sessions.has(from)) sessions.get(from).hostBack = back; // its tab brings it back as it was left (qa on 972c95e: the selection was lost)
+  const profile = await loadProfile(id), ref = hostRef(id, name), kept = hostKept.get(ref);
+  if (state.flow) flowSwitch(state.flow, null, "a design system's component opened");
+  state.flow = null;
+  applyProfile(profile);
+  useProfile(profile, { ...state.device, rootStyle: {} }); // the component's own size, no device's (§2.1)
+  const themes = state.ds.themes?.values || [], shownTheme = editor.theme();
+  state.host = { id, name, ref, modeWas: state.mode };
+  state.mode = !themes.length ? "single" : themes.includes(shownTheme) ? shownTheme : themes[0]; // one frame, in the theme the system shows
+  state.view = "editor"; state.system = id;
+  document.body.dataset.view = "editor"; document.body.dataset.host = "component";
+  const url = new URL(location.href);
+  for (const k of ["flow", "page", "frame"]) url.searchParams.delete(k);
+  url.searchParams.set("system", id);
+  history.replaceState(null, "", url);
+  if (!tabs.includes(DS + id)) tabs.push(DS + id);
+  hostLast.set(id, name);
+  const same = kept && kept.text === c.preview; // changed elsewhere meanwhile (Preview markup, the model, a save or Discard): read anew
+  const place = same ? { screen: kept.screens[0] || null, held: [...(kept.held || new Map()).values()][0] || null } : hostPlace(id, name, c.preview), screen = place.screen, size = hostSize(c.preview);
+  state.screens = screen ? [screen] : [];
+  state.pages = same ? kept.pages : [{ id: "component", name, sections: [{ id: "s1", title: "", frames: [{ file: `${name}.html`, kind: "frame", name, ...size }] }] }];
+  state.page = "component";
+  const marked = kept && (same || kept.history.every((x) => x.gap)); // only a marker left (§5): it holds for the preview read anew
+  state.history = marked ? kept.history : []; state.done = marked ? kept.done : 0;
+  state.pending = []; state.plan = []; state.saved = {};
+  state.held = place.held ? new Map([[place.held.screen.file, place.held]]) : new Map(); // a preview that holds code: held, never drawn live (D8)
+  state.access = "owner"; document.body.dataset.access = ""; // what may change is the system's to say (hostOff)
+  comments.list = []; comments.lit = null; comments.draft = null; renderComments();
+  if (state.ui === "comments") setMode("chat");
+  state.sel = null;
+  $("chat-pane").after(editor.side); // the system's chat where a file has its own (§3.2)
+  editor.barTo($("edits")); // its save state and theme where a file shows its own (§3.1)
+  const ct = $("mode").querySelector('[data-ui="comments"]'); ct.setAttribute("aria-disabled", "true"); ct.dataset.title = ct.title; ct.title = HOST_SAYS.comment; // C is off, why in its tooltip (F7, F9)
+  editor.side.querySelector(".sys-prompt .under")?.prepend(modelEl, modelMore); // with the picker, as on the system's page
+  fitPicker();
+  // Per component (§8, L5): its Design or Inspect tab and the right panel's scroll come back with its selection, and its Layers
+  // folds as left, though the selection put back sits inside a fold (select opens what holds a new selection; this is a return).
+  const folds = same && screen?.closed ? new Set(screen.closed) : null;
+  if (same && !opts.main) { if (kept.tab) state.tab = kept.tab; placeCarry = kept.place || null; }
+  build({ still: !!same, picks: same ? kept.picks : [] });
+  if (folds) { screen.closed = folds; renderLeft(); }
+  if (same && kept.view && !opts.main) { Object.assign(canvas.view, kept.view); canvas.apply(); }
+  renderChat();
+  renderTabs();
+  hostMeasure(); // its height and its main's box, once its frame has drawn (§2.1)
+  if (opts.main) await hostGoMain();
+}
+/** The component's frame as measured (§2.1): its height is the page's own at the frame's width, the card note's (else 600) being
+ *  the first guess; and the main's box, for its outline at rest (canvas.js, item.mainBox). Measured once the frame has drawn,
+ *  and again after each change; view state only, never saved (D6). A frame that hasn't answered is measured on its next load. */
+let hostMeasuring = 0;
+// A frame asked before it is in the page and drawn has no one to answer (qa on 972c95e: never measured in either engine; its load
+// came while the question waited, and the listener was added after it). So a load while asking measures again, and a frame that
+// hasn't answered is asked again a few times, 250 ms apart, besides its next load.
+async function hostMeasure(tries = 0) {
+  const h = state.host, it = canvas.items[0], screen = it?.frame.screen;
+  if (!h || !screen?.host || it.held || it.frame.stuck) return;
+  const mine = ++hostMeasuring, main = hostMain(screen), tops = [...screen.doc.body.children].filter((c) => !/^(script|style|link|meta|template|noscript)$/.test(c.localName));
+  const frame = it.frame, again = (frame.hostAgain ||= () => setTimeout(() => hostMeasure(), 50)); // one listener a frame, however often it is asked
+  frame.iframe?.addEventListener("load", again, { once: true }); // loaded while asking: measured again once drawn
+  const rects = await rectsOf(frame, main ? [main, ...tops] : tops);
+  frame.iframe?.removeEventListener("load", again);
+  if (mine !== hostMeasuring || state.host !== h || canvas.items[0]?.frame !== frame) return; // a later measure, or the canvas left
+  if (!rects.some(Boolean)) {
+    frame.iframe?.addEventListener("load", again, { once: true });
+    if (typeof tries === "number" && tries < 8) setTimeout(() => { if (mine === hostMeasuring) hostMeasure(tries + 1); }, 250);
+    return;
+  }
+  const mainBox = main && rects[0] ? { ...rects[0], name: h.name } : null, bottoms = (main ? rects.slice(1) : rects).filter(Boolean).map((r) => r.y + r.height);
+  const f = state.pages[0]?.sections[0]?.frames[0], tall = bottoms.length ? Math.min(4000, Math.max(40, Math.ceil(Math.max(...bottoms)))) : null;
+  if (f && tall && tall !== f.height) { f.height = tall; build({ still: true }); }
+  if (canvas.items[0]) canvas.items[0].mainBox = mainBox;
+  canvas.draw();
+}
+/** Go to main's landing (§1, §8): the main selected, and fitted at most at 100%, as Figma's “Go to main component”; the frame
+ *  fitted while the main's box isn't known yet. A new selection starts Design at the top (L5). */
+async function hostGoMain() {
+  const item = canvas.items[0], el = item && hostMain(item.frame.screen);
+  if (!item) return;
+  select(item, el || null);
+  canvas.focus(item);
+  const r = el && (await rectOf(item.frame, el));
+  if (r && r.width && r.height && state.sel?.el === el) canvas.fit({ x: item.x + r.x, y: item.y + r.y, w: r.width, h: r.height });
 }
 
 /** Show the dashboard: in the given folder, else the folder of the file being left. */
@@ -1263,7 +1633,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
     if (typeof placeAway === "function") placeAway(); // pictures stored while this file wasn't shown are placed now (picturesAway); the checks run this on its own
     return;
   }
-  if (state.flow && state.flow !== name) stash();
+  if ((state.flow && state.flow !== name) || state.host) stash();
   const kept = fresh ? null : sessions.get(name), stale = !!kept && staleOnDisk.has(name) && !VIEW; // stale: its disk was written while it was away (staleIfAway)
   let loaded, same = false; // same: the open file read again (a build, a copy, a pull, a page's change), not another one opened
   if (kept && !stale) loaded = kept;
@@ -1321,8 +1691,12 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   // Read again, the file keeps the comments and the undo history (C7). Read again for a model's work or a pull (still), it also
   // keeps the selection (by layer) and the Design tab's place (C6, L5); the designer's own re-reads (a page, a section, Add
   // frame) clear the selection as before (coordinator's ruling, 2026-12-15). Taken after the last wait: a selection made meanwhile is kept.
-  const picks = same && (still || stale) ? picksNow() : null, before = state.screens; // back from the dashboard to a file written meanwhile: as it was left (L5, C6)
-  placeCarry = same && (still || stale) ? carryPlace() : null;
+  // Back from a design system's component canvas to the file it was opened from (Go to main, then the file's tab): its selection,
+  // the panel's place and its view as left (L5), as when Go to main opened the system's page and the file stayed loaded.
+  const hostBack = !same && kept && !stale ? kept.hostBack || null : null;
+  if (kept) delete kept.hostBack;
+  const picks = same && (still || stale) ? picksNow() : hostBack ? hostBack.picks : null, before = state.screens; // back from the dashboard to a file written meanwhile: as it was left (L5, C6)
+  placeCarry = same && (still || stale) ? carryPlace() : hostBack?.place || null;
   flowSwitch(state.flow, name, `an open (${opts.by || "a read"})`);
   state.flow = name; // "project/flow"
   applyAccess();
@@ -1384,6 +1758,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   fillMain(state.screens); // a main being made (createFromLayer) holds its layer before its frame is first drawn
   enter();
   build({ still: same && still, picks });
+  if (hostBack?.view) { Object.assign(canvas.view, hostBack.view); canvas.apply(); }
   placeCarry = null;
   if (!same) tellSystemGone(name, loaded.gone); // read from disk for this open, not kept in a tab; a re-read of the file in front says nothing
   tellOpenNotes(name, openNotes); // instances left as written, and overrides not kept: once per kind per open of the file
@@ -1420,7 +1795,7 @@ function keepHistory(gone) {
       else if (last?.gap) for (const f of files) last.files.add(f); // runs side by side are one gap
       else out.push({ gap: true, files: new Set(files) });
     }
-    out = out.filter((x) => !x.gap || x.files.size);
+    out = out.filter((x) => !x.gap || x.files.size || x.line);
     hist.splice(0, hist.length, ...out);
     state.done = out.length;
     for (const x of drop) { hist.moved?.delete(x); hist.told?.delete(x); } // the chat's note of what was undone never names a step that is gone (tellEdits)
@@ -1494,7 +1869,7 @@ function frameMenu(item, x, y, back = null) { // back: what has the keyboard aga
   // A layer selected (§8.2): Create component, Replace with component…, and on an instance its Component section's own two (F11).
   const edits = item && !looking() && state.view === "editor" && state.ui !== "comments", layered = edits && (state.multi?.length > 1 ? state.multi.some((m) => m.item === item && m.el) : state.sel?.item === item && !!state.sel.el);
   const one = layered && !(state.multi?.length > 1) ? state.sel.el : null, wrap = one?.hasAttribute(INSTANCE) ? one : null, master = wrap && masterOf(wrap), outer = wrap && partOfInstance(wrap);
-  const createRow = () => { const why = createOff(); return why ? off("Create component", keys("⌥", "⌘", "K"), why)
+  const createRow = () => { const why = state.host ? HOST_SAYS.create : createOff(); return why ? off("Create component", keys("⌥", "⌘", "K"), why)
     : h("button", { type: "button", role: "menuitem", onclick: (e) => { if (e.currentTarget.getAttribute("aria-disabled")) return; menu.remove(); madeFrom("create component", "layer menu"); createComponent(); } }, h("span", {}, "Create component"), keys("⌥", "⌘", "K")); }; // turned off in place below, when the layer isn't drawn
   // Once the layer's box is known: a layer that isn't drawn has its row off, with the same words ⌥⌘K says (ux ruling 3). In place,
   // so nothing moves under the pointer (L1).
@@ -1502,29 +1877,30 @@ function frameMenu(item, x, y, back = null) { // back: what has the keyboard aga
     shownOf(state.sel.item.frame, one).then((shown) => { if (shown !== false || !row.isConnected) return; row.setAttribute("aria-disabled", "true"); row.title = CREATE_WORDS.hidden; });
     return row; };
   const layerRows = layered ? [hiddenOff(createRow()),
-    (() => { const why = replaceOff(); return why ? off("Replace with component…", null, why) : go("Replace with component…", () => componentPicker(x, y, back)); })(),
-    (() => { const why = matchingLayers().why; return why ? off("Select matching layers", keys("⌥", "⌘", "A"), why) : go("Select matching layers", selectMatching, keys("⌥", "⌘", "A")); })(), // §2: off with the words ⌥⌘A says
+    (() => { const why = state.host ? HOST_SAYS.insert : replaceOff(); return why ? off("Replace with component…", null, why) : go("Replace with component…", () => componentPicker(x, y, back)); })(),
+    (() => { const why = state.host ? HOST_SAYS.selectAll : matchingLayers().why; return why ? off("Select matching layers", keys("⌥", "⌘", "A"), why) : go("Select matching layers", selectMatching, keys("⌥", "⌘", "A")); })(), // §2: off with the words ⌥⌘A says
     master && (master.system ? (() => { const why = mainOff(master.component); return why ? off("Go to main", null, why) : go("Go to main", () => goToMain(master.component)); })() : go("Edit component", () => openComponent(master))), // a system's: Go to main in its place (ux §3)
-    wrap && (outer ? off("Detach", null, PART_OF(outer.getAttribute(INSTANCE))) : go("Detach", () => edit(state.sel.item.frame.screen, wrap, `Detach ${wrap.getAttribute(INSTANCE)}`, () => detach(wrap, bodyOfComponent)))),
+    wrap && (state.host ? off("Detach", null, HOST_SAYS.detach) : outer ? off("Detach", null, PART_OF(outer.getAttribute(INSTANCE))) : go("Detach", () => edit(state.sel.item.frame.screen, wrap, `Detach ${wrap.getAttribute(INSTANCE)}`, () => detach(wrap, bodyOfComponent)))),
     (() => { const list = resetTargets(state.multi?.length > 1 ? state.multi : [state.sel]), why = list && resetAllOff(list); // §1: after Detach
       return list && (why ? off("Reset all changes", null, why) : go("Reset all changes", () => resetAll(list))); })(),
     h("hr")] : [];
   // A frame selected (§3.2): Create component above Rename.
   const frameRow = edits && !layered && state.sel?.item === item && !state.sel.el && frameOf(item.frame.screen.file) ? createRow() : null;
   // Add variant (§4.2): below Create component's place, on a component's frame or one of its variant frames; flat, no key.
-  const variantRow = edits && !layered && state.sel?.item === item && !state.sel.el && addsVariant(item) ? go("Add variant", () => { madeFrom("add variant", "layer menu", item); addVariant(item); }) : null;
+  const variantRow = edits && !state.host && !layered && state.sel?.item === item && !state.sel.el && addsVariant(item) ? go("Add variant", () => { madeFrom("add variant", "layer menu", item); addVariant(item); }) : null;
   const menu = h("div", { class: "menu page-menu frame-menu", role: "menu" },
     ...layerRows, frameRow, variantRow,
-    item && canRename() && (item.held && !frameOf(item.frame.screen.file) ? off("Rename", keys("⌘", "R")) : go("Rename", () => startRename(), keys("⌘", "R"))), // a held app screen: off, why in its tooltip (held-gaps §3)
-    edits && !(state.multi?.length > 1) && go("Insert…", () => openInsert("menu", { x, y }), keys("⇧", "I")), // one screen or layer selected (C4 §7.1)
-    item && go("Copy link to frame", () => copyLinkTo({ page, frame: file }, `“${frameTitle(file)}”`), keys("⌘", "L")),
+    item && canRename() && (state.host ? off("Rename", keys("⌘", "R"), HOST_SAYS.page) : item.held && !frameOf(item.frame.screen.file) ? off("Rename", keys("⌘", "R")) : go("Rename", () => startRename(), keys("⌘", "R"))), // a held app screen: off, why in its tooltip (held-gaps §3)
+    edits && !(state.multi?.length > 1) && (state.host ? off("Insert…", keys("⇧", "I"), HOST_SAYS.insert) : go("Insert…", () => openInsert("menu", { x, y }), keys("⇧", "I"))), // one screen or layer selected (C4 §7.1)
+    item && state.host ? off("Copy link to frame", keys("⌘", "L"), HOST_SAYS.link) : item && go("Copy link to frame", () => copyLinkTo({ page, frame: file }, `“${frameTitle(file)}”`), keys("⌘", "L")),
     // The Start section's action, the same step and name (proto-spec.md step 5, J; F10, F11). Not for someone only looking.
-    item && !looking() && item.held && startOf(pageOfFile(item.frame.screen.file) || shownPage()) !== item.frame.screen.file ? off("Set as start") // Play from it: off until its code is taken out (#39 §5)
+    item && state.host ? off("Set as start", null, HOST_SAYS.prototype) // a design system's component: no prototype (§3.4)
+    : item && !looking() && item.held && startOf(pageOfFile(item.frame.screen.file) || shownPage()) !== item.frame.screen.file ? off("Set as start") // Play from it: off until its code is taken out (#39 §5)
     : item && !looking() && (startOf(pageOfFile(item.frame.screen.file) || shownPage()) === item.frame.screen.file
       ? go("Remove start", () => setStart(pageOfFile(item.frame.screen.file) || shownPage(), ""))
       : go("Set as start", () => setStart(pageOfFile(item.frame.screen.file) || shownPage(), item.frame.screen.file))),
     item && h("hr"),
-    go(spotsHidden ? "Show comments" : "Hide comments", () => showSpots(spotsHidden), keys("⇧", "C")),
+    state.host ? off(spotsHidden ? "Show comments" : "Hide comments", keys("⇧", "C"), HOST_SAYS.comment) : go(spotsHidden ? "Show comments" : "Hide comments", () => showSpots(spotsHidden), keys("⇧", "C")),
     go(chromeHidden ? "Show UI" : "Hide UI", () => showChrome(chromeHidden), keys("⌘", "\\")));
   document.body.append(menu);
   const m = menu.getBoundingClientRect();
@@ -1729,6 +2105,7 @@ async function pageBack(step) { // and comes back, where it was
   return true;
 }
 async function deletePage(page) {
+  if (state.host) return void notify(HOST_SAYS.page); // a design system's component: not here (canvas-ds-edit-spec.md §3.4, §4)
   if (pageBusy) return;
   pageBusy = true;
   try {
@@ -2008,6 +2385,7 @@ function selectFrameFile(file) { const it = canvas.items.find((i) => i.frame.scr
  *  and the set (made with the first one: the main is “Default”). Its ids are dropped, as ⌘D drops them; its layer ids are kept, so an
  *  instance's overrides read the same in every variant. One undo step (variantAddSet); the new frame is selected, the view stays. */
 async function addVariant(item) {
+  if (state.host) return void notify(HOST_SAYS.create); // a design system's component: not here (canvas-ds-edit-spec.md §3.4, §4)
   if (!addsVariant(item)) return;
   if (pageBusy) return void notify(PAGE_BUSY);
   const f = frameOf(item.frame.screen.file), at = variantPlace(f), source = item.frame.screen, flow = state.flow;
@@ -2085,6 +2463,7 @@ async function variantAddSet(step, forward) {
 /** Changes to the set, by its fields (§4.4): each a design.bake write (no screen is written or marked unsaved, D6), one undo step
  *  together. A value renamed takes the instances that show it along (their data-bk-variant), as a component renamed does. */
 async function variantEdit(updates, label, rename = null) {
+  if (state.host) return void notify(HOST_SAYS.create); // a design system's component: not here (canvas-ds-edit-spec.md §3.4, §4)
   if (pageBusy) return renderRight();
   const step = { pageStep: true, variantStep: true, updates, label, rename, instances: null };
   pageBusy = true;
@@ -2468,6 +2847,7 @@ async function setComponent(f, name) {
 /** A frame's name, size or component name, changed from its panel: a step of the file's history, as Delete frame is
  *  (owner, 2026-12-04: they saved with no way back, and clearing a component's name detached its instances for good). */
 async function frameEdit(f, fields, label) {
+  if (state.host) return void notify(HOST_SAYS.size(state.host.name)); // a design system's component: not here (canvas-ds-edit-spec.md §3.4, §4)
   const before = Object.fromEntries(Object.keys(fields).map((k) => [k, k === "component" ? f.component || "" : f[k]]));
   if (pageBusy || Object.keys(fields).every((k) => before[k] === fields[k])) return renderRight();
   const step = { pageStep: true, frameEdit: true, file: f.file, before, after: fields, instances: null, label };
@@ -2595,6 +2975,7 @@ async function createComponent() {
   return written(createFromLayer(sel.item, screen, sel.el));
 }
 async function createFromLayer(item, screen, el) {
+  if (state.host) return void notify(HOST_SAYS.create); // a design system's component: not here (canvas-ds-edit-spec.md §3.4, §4)
   const layer = findLayer(layersOf(screen), el), name = componentNameFrom(layer?.name), lid = el.getAttribute(LAYER);
   const label = `Create component ${name}`, flow = state.flow;
   pageBusy = true;
@@ -2866,6 +3247,7 @@ function writeStart(pageId, file) {
 /** Set as start and Remove start: a step of the file's history, as a frame's edit is; the selection stays (C7). button: the
  *  one pressed, busy meanwhile (F5); the one that takes its place has the focus after. */
 async function setStart(page, file, button = null) {
+  if (state.host) return void notify(HOST_SAYS.page); // a design system's component: not here (canvas-ds-edit-spec.md §3.4, §4)
   const before = startOf(page) || "";
   if (pageBusy || !page || before === file) return; // what is already so writes nothing (V11)
   const step = { pageStep: true, startStep: true, page: page.id, before, after: file, label: file ? `Set “${frameTitle(file)}” as the start` : "Remove the start" };
@@ -3032,6 +3414,7 @@ async function frameBack(step) {
   return true;
 }
 async function deleteFrame(item) {
+  if (state.host) return void notify(HOST_SAYS.page); // a design system's component: its one frame isn't deleted (canvas-ds-edit-spec.md §4)
   if (pageBusy) return void notify(PAGE_BUSY);
   const file = item.frame.screen.file, f = frameOf(file);
   if (!f) return;
@@ -3227,6 +3610,7 @@ async function rerender(screen, el, prefer, quiet) {
   stampLayers(screen, true); screen.layers = null; // what an edit added is named; what it copied keeps the name once
   screen.fit = null; markFit(); // what was changed may have brought it back inside the design system, or taken it out
   screen.edited = screen.touched = true;
+  if (screen.host) { hostWrite(screen); setTimeout(hostMeasure, 0); } // a design system's component: into its draft (V8), nothing unsaved of the canvas's own; measured again once drawn
   relabel(); // its <title> may be what changed (a rename, its undo)
   syncLinks(); // a link set, removed, undone or redone: its arrow at once; its frame says where once drawn again
   const items = canvas.items.filter((it) => it.frame.screen === screen);
@@ -3307,9 +3691,10 @@ function putBackInPlace(screen, el, html) {
   if (was && !screen.doc.contains(was)) { const wid = screen.ids.get(was), n = wid && [...screen.doc.querySelectorAll("*")].find((x) => screen.ids.get(x) === wid); select(state.sel.item, n || null); }
 }
 const asPart = (run) => { partWrite = true; try { return run(); } finally { partWrite = false; } };
-const linkEdit = (...args) => asPart(() => edit(...args));
+const linkEdit = (...args) => (state.host ? void notify(HOST_SAYS.prototype) : asPart(() => edit(...args))); // no links on a design system's component (§3.4)
 function edit(screen, el, label, change, then = null, quiet = false) { // returns the redraw, when there was a change
   if (outsideScreen(el)) return void refuseDrawn(el); // a part the system's script drew, or what holds it: nothing is written, no step (C15)
+  if (state.host) { const off = hostOff(screen, el); if (off) return void notify(off); } // a design system's component: only its main, and only where the system can be changed (§4)
   const part = !partWrite && partOfInstance(el);
   if (part) return void notify(PART_OF(part.getAttribute(INSTANCE)));
   if (typing?.screen === screen) commitEdit(); // a text being edited on this screen is written first
@@ -3371,6 +3756,7 @@ function together(run, naming = true, after = null) { // naming: false for an un
 /** Replace a source element with another and record it. The new element takes over the id,
  *  so undo finds it. `then` is what to select: the new element, or null for the frame. */
 function replace(screen, el, next, label, then = next, group = Date.now() + Math.random(), by = null) { // by "model": the selection stays the designer's
+  if (state.host) { const off = hostOff(screen, el); if (off) return void notify(off); } // as edit (§4)
   if (outsideScreen(el)) return void refuseDrawn(el); // C15: never written
   if (typing?.screen === screen) commitEdit(); // a text being edited on this screen is written first
   if (next.outerHTML === el.outerHTML) return false;
@@ -4371,6 +4757,7 @@ function renderChat() {
 // Choosing a view by hand (its button, its key) forgets it: then the view stays until it is changed by hand.
 let cameFrom = null;
 function setMode(ui, by = "hand") {
+  if (ui === "comments" && state.host) return void notify(HOST_SAYS.comment); // a design system keeps no comments (§3.4)
   if (ui === "comments") showSpots(true, false); // they are what is looked at there
   if (by === "hand") cameFrom = null;
   state.ui = ui;
@@ -7212,6 +7599,7 @@ function arrange(action) {
   if (drawn) return void refuseDrawn(drawn, true); // nothing moved, copied or deleted, not even the others selected (C15 §6)
   const screen = sel.item.frame.screen, el = sel.el, layer = findLayer(layersOf(screen), el);
   if (!layer) return;
+  if (state.host) { const off = hostArrangeOff(screen, el, action); if (off) return void notify(off); } // a design system's component (§4): before any word of its own
   // An instance's texts can be changed, not moved, copied or deleted: its structure is the component's (as in Figma).
   const wrap = el.parentElement?.closest(`[${INSTANCE}]`);
   if (wrap) return void notify(`This is part of ${wrap.getAttribute(INSTANCE)}. Change it on ${wrap.getAttribute(INSTANCE)}.`);
@@ -7243,6 +7631,8 @@ function actedOn(list) {
 }
 /** Why one of them can't take the act, in the words that exist (§4.1), or "". */
 function cantArrange(m, action) {
+  const off = state.host && hostArrangeOff(m.item.frame.screen, m.el, action); // a design system's component (§4)
+  if (off) return off;
   const wrap = m.el.parentElement?.closest(`[${INSTANCE}]`);
   if (wrap) return PART_OF(wrap.getAttribute(INSTANCE));
   if ((action === "duplicate" || action === "delete") && m.el.parentElement === m.item.frame.screen.doc.body) return ROOT_ARRANGE;
@@ -7367,7 +7757,10 @@ async function startMove() {
   if (state.sel?.el !== el) return null;
   if (!own) { notify(SILENT_ONE); return { refused: true }; }
   const name = findLayer(layersOf(screen), el)?.name || "";
-  return /^(absolute|fixed)$/.test(own.position) ? freeDrag(item, el, name) : reorderDrag(item, el, name, own);
+  const free = /^(absolute|fixed)$/.test(own.position);
+  // A design system's component (§4): said before anything is drawn moving. A free drag writes the layer itself; a reorder, its parent.
+  if (screen.host) { const off = free ? hostOff(screen, el) : hostArrangeOff(screen, el, "move"); if (off) { notify(off); return { refused: true }; } }
+  return free ? freeDrag(item, el, name) : reorderDrag(item, el, name, own);
 }
 canvas.onMoveStart = startMove;
 /** A layer in flow: its box follows the pointer as a ghost and a line marks where it goes among its siblings in flow; nothing
@@ -7577,6 +7970,7 @@ function showsVersion(wrap, markup) {
   try { return canon(fillInstance(wrap.cloneNode(true), versionBodies.get(markup), stored).el) === canon(wrap); } catch { return false; }
 }
 function updateFromSystem(names) {
+  if (state.host) return void notify(HOST_SAYS.page); // a design system's component: not here (canvas-ds-edit-spec.md §3.4, §4)
   const flow = state.flow, rows = pendingRows(reviewRows(flow), (n) => drawnEverywhere(flow, n)).filter((r) => names.includes(r.name)), go = rows.filter((r) => !r.off); // pending only: one already shown at its version is not written again
   if (!go.length) return "";
   const system = systemAnswers.get(flow)?.system?.name || null, label = go.length === 1 ? UPDATE_WORDS.step(go[0].name, system) : UPDATE_WORDS.stepAll(go.length, system);
@@ -7616,7 +8010,11 @@ function updateFromSystem(names) {
 // section. Nothing in focus, Play, a shared link or Inspect (C9, C12). Reading only: nothing is written (C8).
 const TOLD_KEY = "baker.updatesTold";
 /** What is pending in the open file: the review's rows less what its screens already show at the system's version (library.js). */
-const pendingOf = (flow = state.flow) => (flow && systemAnswers.has(flow) ? pendingRows(reviewRows(flow), (n) => drawnEverywhere(flow, n)) : []); // what the screens show now (part 2 §2)
+/** What a review row is measured against (part 2 §2, §3): the version every screen shows, drawn since the file's copy, else the
+ *  file's copy now. A save's take moves the copy on while the system's answer, read at open, still lists the component: a copy at
+ *  the system's version is not pending (qa, 2026-12-22: “Updates for 3 components” after a save, where 2 were). */
+const shownOrCopy = (flow, name) => drawnEverywhere(flow, name) || systemCopiesOf(flow)[name] || null;
+const pendingOf = (flow = state.flow) => (flow && systemAnswers.has(flow) ? pendingRows(reviewRows(flow), (n) => shownOrCopy(flow, n)) : []); // what the screens show now (part 2 §2)
 let noticeQueued = false;
 /** The notice redrawn once after a run of changes from outside an Update (a restore, an undo or redo): what is pending is read from
  *  the markup each time. */
@@ -7717,7 +8115,7 @@ function openReview(name = null, from = document.activeElement) {
   async function press(r, button) {
     if (busy || button.getAttribute("aria-disabled") === "true") return; // off: its reason is its title (F7); busy: refused (F5)
     busy = true; dialog.setAttribute("aria-busy", "true");
-    const names = r ? [r.name] : rows.filter((x) => rowEls.has(x.name) && !x.off).map((x) => x.name);
+    const names = r ? [r.name] : rows.filter((x) => rowEls.has(x.name)).map((x) => x.name); // Update all: every row still listed, those it can’t update included, so it says why each is skipped (§4.4, F6)
     try { await whileBusy(button, async () => { if (state.flow === flow) updateFromSystem(names); }); }
     finally { busy = false; dialog.removeAttribute("aria-busy"); }
     const left = new Set(pendingOf(flow).map((x) => x.name)), order = [...rowEls.keys()], at = r ? order.indexOf(r.name) : 0;
@@ -7933,10 +8331,10 @@ async function goToMain(name, button = null) {
   // list is read again once, and a system still not in it is said here (F6).
   if (!state.profiles.some((p) => p.id === a.system.id)) await refreshProjects().catch(() => {});
   if (!state.profiles.some((p) => p.id === a.system.id)) return void notify(GO_MAIN.noSystem(sys));
-  const opened = await whileBusy(button, () => openSystem(a.system.id)); // busy after 180 ms, at the same width (F5)
-  if (opened === false) return; // not listed after all: openSystemNow said so, and one press shows one toast (ux, 2026-12-21)
-  if (state.view !== "system" || state.system !== a.system.id) return void notify(GO_MAIN.notOpened(sys)); // never a silent press (F6, F7)
-  systemEditors.get(a.system.id)?.show("components", name);
+  // The component on its system's canvas, its main selected and fitted (canvas-ds-edit-spec.md §1, as Figma's “Go to main component”).
+  const opened = await whileBusy(button, () => openOnCanvas(a.system.id, name, { main: true })); // busy after 180 ms, at the same width (F5)
+  if (opened === false) return; // not listed after all: openOnCanvas said so, and one press shows one toast (ux, 2026-12-21)
+  if (state.host?.ref !== hostRef(a.system.id, name) && !(state.view === "system" && state.system === a.system.id)) return void notify(GO_MAIN.notOpened(sys)); // never a silent press (F6, F7)
 }
 /** ⌥⌘B: each selected instance detached, as Detach does (one step for all, the selection kept: V8, C7). One inside another
  *  instance is that one's structure and says so (C24); a selection with no instance says what the key is for (F6). */
@@ -7971,7 +8369,7 @@ function undo() { const keys = !typing && !pageBusy && state.history[state.done 
 function redo() { const keys = !typing && !pageBusy && state.history[state.done]?.sel?.after; if (manyLayers() || keys) together(redoNow, false, keys ? keyedItems(keys) : null); else redoNow(); }
 function undoNow() {
   commitEdit(); // what was typed is a step: the one undone
-  if (!state.done) return; // nothing to undo: nothing said, as Figma (canvas-next-specs.md §3, C4)
+  if (!state.done) return void (state.host && hostUndoEnd()); // nothing to undo: nothing said, as Figma (canvas-next-specs.md §3, C4); a component's canvas, once (§5)
   if (pageBusy) return void notify(PAGE_BUSY);
   if (state.history[state.done - 1].gap) return gapReached();
   if (state.history[state.done - 1].pageStep) return void ((state.history.moved ||= new Set()).add(state.history[state.done - 1]), pageStep(state.history[--state.done], false));
@@ -8007,6 +8405,7 @@ function shownAgain({ screen, file, text }, forward) { if (forward) screen.shown
  *  earlier steps (canvas-undo-gap-ux.md). The selection stays (C7). */
 function gapReached() {
   const [gap] = state.history.splice(--state.done, 1), files = [...gap.files];
+  if (gap.line) return void (notify(gap.line), renderEdits()); // a component's canvas: why its steps ended (§5)
   notify(files.length === 1 ? `Undo steps on “${nameOf(files[0]).label}” were cleared when it was rewritten. Its older versions are in Inspect › History.`
     : `Undo steps on ${files.length} screens were cleared when they were rewritten. Their older versions are in Inspect › History.`, state.done ? ["⌘Z", "Undo earlier steps"] : null);
   renderEdits();
@@ -8056,6 +8455,7 @@ function renderEdits(note = "", chat = true) {
   if (chat || sig !== refusedSig) renderChat(); // an "Undo" offered on a message holds only while its step is the latest (a save changes no step: chat false); a refusal's line in an answer comes and goes with it (#39 §4)
   refusedSig = sig;
   renderTabs(); // a tab carries a dot while its flow has unsaved edits
+  if (state.host) return; // a design system's component: #edits holds its system's save state (§3.1), and the canvas has nothing to save
   // A refused screen holds the line while it is refused, autosave on or off (#39 §2); its reason and the way out in the tooltip (F6).
   const edits = $("edits");
   edits.textContent = refused.length ? (refused.length === 1 ? `“${nameOf(refused[0].file).label}” isn’t saved` : `${refused.length} screens aren’t saved`)
@@ -8235,6 +8635,7 @@ function placeHeldCards() {
 function takeOut(file, button) {
   const x = heldOf(file), out = x && (x.out ??= takeCodeOut(x.text));
   if (!x || looking() || pageBusy || out.html === null) return;
+  if (state.host) return hostTakeOut(file, x, out, button);
   return whileBusy(button, async () => {
     const name = nameOf(file).label, screen = parseScreen(file, out.html);
     screen.layers = null; stampLayers(screen); screen.layers = null;
@@ -8248,11 +8649,31 @@ function takeOut(file, button) {
     renderEdits(); notify(tookOut(name, out));
   });
 }
+/** Take the code out of a component's held preview: the clean text goes into the system's draft (the system unsaved, nothing
+ *  written to disk: only the system's own Save writes, D5), and the canvas draws it; one step, whose undo puts the held text
+ *  back into the draft and the card back on the canvas (V8, C7). */
+function hostTakeOut(file, x, out, button) {
+  return whileBusy(button, async () => {
+    const { id, name } = state.host, step = { pageStep: true, heldStep: true, hostStep: true, file, held: x, screen: hostScreen(id, name, out.html), label: `Take the code out of “${name}”` };
+    hostHeldSet(step, true);
+    state.history.length = state.done; state.history.push(step); state.done++;
+    renderEdits(); notify(tookOut(name, out));
+  });
+}
+function hostHeldSet(step, forward) {
+  const { file, held: x, screen } = step, h = screen.host;
+  if (forward) { state.held.delete(file); state.screens = [screen]; systemEditors.get(h.id)?.setPreview(h.name, h.text); }
+  else { state.screens = []; state.held.set(file, x); systemEditors.get(h.id)?.setPreview(h.name, x.text); }
+  build({ still: true }); renderLeft();
+  if (forward) setTimeout(hostMeasure, 0);
+  return true;
+}
 /** The take-out's step, done (forward: taken out, unsaved; the disk holds the held text until the next save writes the clean
  *  one) or undone: the held text is written back, byte for byte, by its own write and not the gate (V12's exception), unless
  *  nothing was written since (then the disk already holds it); the card comes back and nothing is unsaved. If the write
  *  fails, nothing changes in the page either, and the toast says why. The selection stays on the place or its frame (C7). */
 async function heldSet(step, forward) {
+  if (step.hostStep) return hostHeldSet(step, forward); // a component's held preview: the draft, never the disk
   const { file, held: x, screen } = step;
   if (forward) {
     state.held.delete(file);
@@ -9546,8 +9967,13 @@ const SHORTCUTS = { editor: [
   ["Enter", "Open the file, folder or design system"], ["⌘A", "Select all"], ["⇧ Click", "Select a range"], ["⌘ Click", "Add to the selection, or remove from it"], ["Esc", "Clear the selection"],
   ["F2", "Rename"], ["⌫", "Move to the Trash; in the Trash, delete forever"], ["Right-click", "Open, rename, move or delete a file or folder"], ["?", "Show this list"],
 ] };
+// A design system's component on the canvas (canvas-ds-edit-spec.md §3.4): the editor's keys without those that do nothing there,
+// undo worded as §5 says, and the system's own save and share.
+const HOST_KEYS_OFF = new Set(["⌘E", "⌘L", "⌘R", "⇧E", "⌥⌘↵", "C", "⇧C", "⌥⌘K", "⌥⌘A", "⇧I", "⌥⌘B"]);
+const HOST_KEY_WORDS = { "⌘Z": "Undo a change made on the canvas", "⇧⌘Z": "Redo a change made on the canvas", "⌘S": "Save changes", "⇧⌘S": "Share the design system" }; // ⌘S, ⇧⌘S: drafts, for ux
+SHORTCUTS.component = SHORTCUTS.editor.filter(([k]) => !HOST_KEYS_OFF.has(k)).map(([k, w]) => [k, HOST_KEY_WORDS[k] || w]);
 function showShortcuts() {
-  const d = $("shortcuts"), list = state.view === "dashboard" ? SHORTCUTS.dashboard : SHORTCUTS.editor;
+  const d = $("shortcuts"), list = state.view === "dashboard" ? SHORTCUTS.dashboard : state.host ? SHORTCUTS.component : SHORTCUTS.editor;
   d.replaceChildren(h("form", { method: "dialog" }, h("h2", {}, "Keyboard shortcuts"),
     h("table", {}, h("tbody", {}, ...list.filter(([, what]) => !looking() || /^(Fit|Zoom|Pan|Show this list|Copy link|Show or hide)/.test(what)).map(([keys, what]) => h("tr", {}, h("td", {}, h("kbd", {}, keys)), h("td", {}, what))))),
     // Something not working: a report of this Baker to send to whoever helps (its versions, Claude Code's state, the log).
@@ -9590,6 +10016,7 @@ addEventListener("keydown", (e) => {
     else if (!field && !mod && e.key === "?") showShortcuts();
     return;
   }
+  if (state.host && hostKey(e, field, mod)) return; // a design system's component: its own few keys, and why the others do nothing (§3.4)
   if (mod && e.shiftKey && e.code === "KeyS") { e.preventDefault(); return void shareDialog(); }
   if (mod && e.code === "KeyS") { e.preventDefault(); document.activeElement?.blur?.(); return void save(); }
   // ⌘R renames, never reloads the file (C5); in a field (the name being typed, the prompt) it does nothing.
@@ -9655,6 +10082,29 @@ addEventListener("keydown", (e) => {
   if (e.code === "KeyC") return void setMode("comments");
   if (e.key === "?") showShortcuts();
 });
+
+/** The keys of the canvas on a design system's component (canvas-ds-edit-spec.md §3.4): ⌘S opens its system's Save changes (with
+ *  nothing unsaved, nothing happens), ⇧⌘S its Share, ⌘K its chat's prompt; the keys that act only on a file say why in a toast,
+ *  which a repeat replaces (C5, F6). Where they would do nothing in a file (a field, a text being edited, a menu), they say nothing.
+ *  True when the key was taken. */
+function hostKey(e, field, mod) {
+  const at = state.host, editor = systemEditors.get(at.id), say = (t) => { e.preventDefault(); notify(t); return true; };
+  if (mod && e.shiftKey && e.code === "KeyS") { e.preventDefault(); systemShareDialog(at.id); return true; }
+  if (mod && e.code === "KeyS") { e.preventDefault(); document.activeElement?.blur?.(); commitEdit(); if (editor?.dirty()) editor.save(); return true; }
+  if (mod && e.code === "KeyK" && !e.altKey) { e.preventDefault(); editor?.focusPrompt(); return true; }
+  if (field || typing || focus || e.target.closest?.(".menu, [contenteditable]:not([contenteditable='false'])") || document.querySelector(".menu")) return false;
+  if (mod && e.code === "KeyR" && !e.shiftKey && !e.altKey) return say(HOST_SAYS.page);
+  if (mod && e.altKey && e.key === "Enter") return say(HOST_SAYS.play(editor?.name() || "this design system"));
+  if (mod && e.code === "KeyE" && !e.altKey && !e.shiftKey) return say(HOST_SAYS.export);
+  if (mod && e.code === "KeyL") return say(HOST_SAYS.link);
+  if (mod && e.altKey && e.code === "KeyK") return say(HOST_SAYS.create);
+  if (mod && e.altKey && e.code === "KeyB") return say(HOST_SAYS.detach);
+  if (mod && e.altKey && e.code === "KeyA") return say(HOST_SAYS.selectAll);
+  if (mod || e.altKey || !canvasShown()) return false;
+  if (e.code === "KeyI" && e.shiftKey) return say(HOST_SAYS.insert);
+  if (e.code === "KeyC") return say(HOST_SAYS.comment); // C and ⇧C: no comments here
+  return false;
+}
 
 // ── Selection ───────────────────────────────────────────────────────────────
 /** The nearest layer element at or above `el` that is still in the screen, or null. */
@@ -9893,7 +10343,7 @@ function selectMatching() {
 }
 // What the canvas outlines in the component colour: a component's frame and its layers, an instance and its layers.
 canvas.isStart = (item) => state.view === "editor" && !looking() && startOf(pageOfFile(item.frame.screen.file)) === item.frame.screen.file; // the marker: not on a shared link (step 5, K)
-canvas.isComponent = (item, el) => !!frameOf(item.frame.screen.file)?.component || !!el?.closest?.(`[${INSTANCE}]`);
+canvas.isComponent = (item, el) => !!frameOf(item.frame.screen.file)?.component || !!el?.closest?.(`[${INSTANCE}]`) || (!!item.frame.screen.host && !!el && !!hostMain(item.frame.screen)?.contains(el)); // a design system's main and its layers (§2.1)
 function select(item, el = null) {
   if (typing && !(item === typing.item && el === typing.el)) commitEdit(); // another selection: the text being edited is written
   if (!selectingMany) { state.multi = []; canvas.also = []; } // one thing selected: the others are let go
@@ -10342,6 +10792,7 @@ function drawnIn(item, chain) {
 function startEdit(item, el, at = null, hold = null) {
   const t = canType(item) && editable(item, el, true);
   if (!t) return false;
+  if (state.host) { const off = hostOff(item.frame.screen, t); if (off) { notify(off); return false; } } // a design system's component: said before any typing (§4)
   if (typing) commitEdit();
   if (state.sel?.item !== item || state.sel?.el !== t || state.multi?.length) select(item, t);
   // words: as editing began, to name it if it is lost (lostText); given: the keys the page gave its frame.
@@ -10374,16 +10825,17 @@ function heard(t, m) {
   if (m.key) document.body.dispatchEvent(new KeyboardEvent("keydown", { code: m.key.code, key: { Equal: m.key.shift ? "+" : "=", Minus: "-", Digit0: "0", Backslash: "\\" }[m.key.code] || m.key.code.slice(3).toLowerCase(), metaKey: true, shiftKey: m.key.shift, bubbles: true, cancelable: true }));
 }
 /** End the editing: what was typed is written as one edit. Returns its redraw, or null when nothing changed. */
-function commitEdit(answered = false) { // answered: by the frame's last word (heard)
+function commitEdit(answered = false, drop = false) { // answered: by the frame's last word (heard); drop: Discard's (hostEndOpen), the words thrown away, nothing written or said
   const t = typing;
   if (!t) return null;
   const open = ime.shut(); // a word still being composed in the catch field
-  if (open && !answered) (t.handed ||= []).push({ k: "text", t: open }); // ended with no press (a redraw, a leave): it reached no text, so it is said with Copy (keysLeft), never lost; after the frame's last word (an Esc) it was cancelled
+  if (open && !answered && !drop) (t.handed ||= []).push({ k: "text", t: open }); // ended with no press (a redraw, a leave): it reached no text, so it is said with Copy (keysLeft), never lost; after the frame's last word (an Esc) it was cancelled
   typing = null; canvas.editing = null; $("stage").classList.remove("typing");
   queueEditDot(); // the editing's own dot goes; a written edit keeps the screen's (unsaved)
   if (held?.edit === t) held = null; // the keys of the editing that ended
   stopText(t.item.frame);
   canvas.draw();
+  if (drop) { t.finished?.({ redraw: null }); return null; }
   const gone = !t.screen.doc.contains(t.el);
   const redraw = !t.nodes || gone ? null : edit(t.screen, t.el, `${findLayer(layersOf(t.screen), t.el)?.name || "Text"} text`, () => writeText(t), null, "keep") || null;
   const left = keysLeft(t, answered, gone || !t.nodes);
@@ -11203,6 +11655,7 @@ function sectionAt(page, wx, wy) {
   return { section: band.section, after: left.at(-1)?.file || null };
 }
 async function placeAsFrames(kept, point, label) {
+  if (state.host) return void notify(DROP_WORDS.system); // a design system's component: not here (canvas-ds-edit-spec.md §3.4, §4)
   if (pageBusy) return void notify(PAGE_BUSY);
   const flow = state.flow, page = shownPage();
   if (!page?.sections?.length) return;
@@ -11398,6 +11851,8 @@ function renderLeft() {
       renderLeft();
       rowOf.get(l.el)?.focus();
     };
+    // A design system's component (§3.2): its main's row has the component icon in its colour; the page around it is quieter.
+    const main = screen.host ? hostMain(screen) : null, tone = (el) => (!screen.host ? "" : el === main ? " host-main" : main?.contains(el) ? "" : " host-page");
     const add = (list, depth) => {
       for (const l of list) {
         const kids = l.children.length > 0, shut = kids && closed.has(idOf(screen, l.el));
@@ -11406,7 +11861,7 @@ function renderLeft() {
           onclick: (e) => { e.stopPropagation(); toggle(l); } }, icon(shut ? "chevron-right" : "chevron-down", { size: 10 })) : h("span", { class: "twisty" });
         const row = h("button", {
           // A part the system's script drew: its tone and this reason are its only mark (C15 §2, §10 decision 4).
-          class: (state.hover?.el === l.el ? "item layer hovered" : "item layer") + (own.has(l.el) ? " own" : "") + (l.drawn ? " drawn" : ""), title: l.drawn ? DRAWN : own.has(l.el) ? "Changed in this state: it no longer follows the default" : l.instance ? instanceTitle(l.el) : null, style: `--depth:${depth}`, "aria-selected": String(sel.el === l.el || !!state.multi?.some((m) => m.el === l.el)), "aria-expanded": kids ? String(!shut) : null,
+          class: (state.hover?.el === l.el ? "item layer hovered" : "item layer") + (own.has(l.el) ? " own" : "") + (l.drawn ? " drawn" : "") + tone(l.el), title: l.drawn ? DRAWN : own.has(l.el) ? "Changed in this state: it no longer follows the default" : l.instance ? instanceTitle(l.el) : null, style: `--depth:${depth}`, "aria-selected": String(sel.el === l.el || !!state.multi?.some((m) => m.el === l.el)), "aria-expanded": kids ? String(!shut) : null,
           // As in any tree: → opens, ← closes.
           onkeydown: (e) => { if (kids && ((e.key === "ArrowRight" && shut) || (e.key === "ArrowLeft" && !shut))) { e.preventDefault(); toggle(l, e.key === "ArrowRight"); } },
           onpointerenter: () => (sel.el === l.el ? (hoverFrom = "list", ++hoverSeq, setHover(null)) : hoverLayer(sel.item, l.el, l.name)), onpointerleave: () => { ++hoverSeq; setHover(null); },
@@ -11414,7 +11869,7 @@ function renderLeft() {
           // A right-click selects the layer as a press on its row does (one of several selected keeps them), then opens the canvas's
           // menu at the pointer (§8.2, Figma's layers panel); the picker it opens gives the keyboard back to this row.
           oncontextmenu: (e) => { e.preventDefault(); if (!(sel.el === l.el || (state.multi?.length > 1 && state.multi.some((m) => m.el === l.el)))) select(sel.item, l.el); frameMenu(sel.item, e.clientX, e.clientY, rowOf.get(l.el)); },
-        }, twisty, icon(layerKind(l)), h("span", { class: l.known ? "name" : "name part", title: l.name.length > 24 ? l.name : null }, l.name), l.proto && h("span", { class: "tag" }, "Placeholder"), l.instance && h("span", { class: "tag instance" }, "Instance"), l.instance && (removedHere(l.el) || goneHere(l.el)) && h("span", { class: "tag missing", title: removedHere(l.el) ? REMOVED_WORDS.gone(l.el.getAttribute(INSTANCE), systemSaid()) : SYSTEM_MISSING.off(goneSaid()), "aria-hidden": "true" }, REMOVED_WORDS.tag), l.instance && (removedHere(l.el) || goneHere(l.el)) && h("span", { class: "sr" }, ", missing"), (l.text || l.isText) && h("span", { class: "text" }, l.text || "Empty"), l.drawn && h("span", { class: "sr" }, `, ${DRAWN}`)); // an emptied text is kept (D4); a long name (a placeholder's description) whole in its tooltip
+        }, twisty, icon(main && l.el === main ? "component" : layerKind(l)), h("span", { class: l.known ? "name" : "name part", title: l.name.length > 24 ? l.name : null }, l.name), l.proto && h("span", { class: "tag" }, "Placeholder"), l.instance && h("span", { class: "tag instance" }, "Instance"), l.instance && (removedHere(l.el) || goneHere(l.el)) && h("span", { class: "tag missing", title: removedHere(l.el) ? REMOVED_WORDS.gone(l.el.getAttribute(INSTANCE), systemSaid()) : SYSTEM_MISSING.off(goneSaid()), "aria-hidden": "true" }, REMOVED_WORDS.tag), l.instance && (removedHere(l.el) || goneHere(l.el)) && h("span", { class: "sr" }, ", missing"), (l.text || l.isText) && h("span", { class: "text" }, l.text || "Empty"), l.drawn && h("span", { class: "sr" }, `, ${DRAWN}`)); // an emptied text is kept (D4); a long name (a placeholder's description) whole in its tooltip
         row.dataset.kind = layerKind(l);
         rowOf.set(l.el, row);
         layers.append(row);
@@ -11423,10 +11878,11 @@ function renderLeft() {
     };
     add(layersOf(sel.item.frame.screen), 0);
   }
+  const top = state.host ? hostComponents() : screens;
   const scroll = [...left.children].map((c) => c.scrollTop);
-  left.replaceChildren(screens, layers);
-  [screens, layers].forEach((c, i) => { c.scrollTop = scroll[i] || 0; });
-  for (const c of [screens, layers]) c.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  left.replaceChildren(top, layers);
+  [top, layers].forEach((c, i) => { c.scrollTop = scroll[i] || 0; });
+  for (const c of [top, layers]) c.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
 }
 
 // ── Right panel: inspector ──────────────────────────────────────────────────
@@ -12048,15 +12504,18 @@ function mergeControls(sec, secs) {
 /** Design | Prototype | Inspect, as Figma's panel is headed (owner, 2026-12-03; Prototype, proto-spec.md step 2, 2026-12-07):
  *  what a designer changes, where a tap goes, the code beneath it. The tab chosen is kept; anything else kept reads as Design. */
 const INSPECTOR_TABS = [["design", "Design"], ["prototype", "Prototype"], ["inspect", "Inspect"]];
-const tabNow = () => state.tab || (state.tab = INSPECTOR_TABS.some(([id]) => id === store.get("baker.tab", "design")) ? store.get("baker.tab", "design") : "design");
+// A design system's component has no Prototype tab: it is absent, not off (canvas-ds-edit-spec.md §3.3). The tab chosen in files is kept.
+const inspectorTabsNow = () => (state.host ? INSPECTOR_TABS.filter(([id]) => id !== "prototype") : INSPECTOR_TABS);
+const tabNow = () => { const t = state.tab || (state.tab = INSPECTOR_TABS.some(([id]) => id === store.get("baker.tab", "design")) ? store.get("baker.tab", "design") : "design"); return state.host && t === "prototype" ? "design" : t; };
 const showInspectorTab = (id) => { state.tab = id; store.set("baker.tab", id); renderRight(); canvas.draw(); }; // the arrows show with Prototype only
 function inspectorTabs() {
-  const TABS = INSPECTOR_TABS, go = (id, focus = false) => { showInspectorTab(id); if (focus) $(`tab-${id}`)?.focus(); };
+  const TABS = inspectorTabsNow(), go = (id, focus = false) => { showInspectorTab(id); if (focus) $(`tab-${id}`)?.focus(); };
   return h("div", { id: "inspector-tabs", role: "tablist", "aria-label": "Inspector" }, ...TABS.map(([id, title], i) => h("button", { type: "button", role: "tab", id: `tab-${id}`, "aria-selected": String(tabNow() === id), tabindex: tabNow() === id ? "0" : "-1",
     onclick: () => go(id), onkeydown: (e) => { if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); go(TABS[(i + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length][0], true); } } }, title)));
 }
 /** ⇧E (proto-spec.md step 2): the Edit tool with the Prototype tab; with both already, back to Design (Figma's Shift E). */
 function prototypeKey() {
+  if (state.host) return void notify(HOST_SAYS.prototype); // §3.4
   if (state.ui === "edit" && tabNow() === "prototype") return showInspectorTab("design");
   if (state.ui !== "edit") setMode("edit");
   showInspectorTab("prototype");
@@ -12192,6 +12651,7 @@ function renderRight() {
   const moved = place.tab !== tab;
   place.tab = tab;
   drawRight(right);
+  if (state.host) hostPanelOff(right);
   fitChips(right);
   queueMicrotask(() => tokenList.follow()); // the token list follows its field, or goes with it
   refocus(right, key);
@@ -12229,6 +12689,7 @@ function drawRight(right) {
       h("p", { class: "empty" }, "A prompt changes each of them in turn. Shift-click adds one or takes it out; Esc lets them all go."),
       ...state.multi.slice(0, 40).map((m) => row(layers ? "Layer" : "Screen", m.el ? (findLayer(layersOf(m.item.frame.screen), m.el)?.name || "layer") + " · " + m.item.name : m.item.name))));
   }
+  if (state.host && tabNow() === "design" && (!sel || !sel.el)) return right.replaceChildren(inspectorTabs(), hostSection()); // a design system's component (§3.3)
   // Nothing selected: what to do, under the tab that names the panel (its own "Design" heading would say it twice).
   if (!sel) return right.replaceChildren(inspectorTabs(), h("p", { class: "empty" }, "Select a screen, then click inside it to change a layer."));
   const screen = sel.item.frame.screen;
@@ -12593,9 +13054,34 @@ function holdToast() {
  *  press, or Enter or Space with the keyboard on it, closes the toast first and then runs it, so a toast that run shows is
  *  its own. The toast takes no focus: Tab reaches the button, and it stays while the keyboard is on it. name: its screen-reader
  *  name, when the label alone doesn't say what it acts on (F9). */
-function notify(text, hint = null, action = null, title = "") { // title: the message's tooltip, when the toast shows it cut (V2)
+// The typed-text toast's hold (canvas-ds-edit-spec.md §5, ux's ruling (a), 2026-12-21): work that wasn't kept is said for at least
+// 8 s from when it shows. A toast that arrives in those 8 s waits, only the newest (older ones are dropped, as ever), and shows at
+// 8 s, or at once when the designer closes the held toast (its Copy, or Esc on it). After 8 s with nothing waiting, the held toast
+// stays until the next toast. A hold for this kind only, not a queue.
+const TYPED_HOLD = 8000;
+let typedHold = null; // { timer, waiting: the newest toast's arguments, or null }
+function endTypedHold() { // the hold over: what waits, if anything, is returned to be shown
+  const h = typedHold;
+  if (!h) return null;
+  clearTimeout(h.timer); typedHold = null;
+  return h.waiting;
+}
+function notify(text, hint = null, action = null, title = "", { stay = false, hold = false } = {}) { // title: the message's tooltip, when the toast shows it cut (V2); stay: no close of its own, so it shows until the next toast (work that wasn't kept); hold: the typed-text toast's 8 s (above)
+  if (typedHold) return void (typedHold.waiting = [text, hint, action, title, { stay, hold }]); // in the held toast's 8 s: the newest waits
   const toast = (toastEl ||= $("toast"));
-  if (!toastWatched) { toastWatched = true; toast.addEventListener("focusin", (e) => { if (!toast.contains(e.relatedTarget)) toastFrom = e.relatedTarget; }); } // where the keyboard came from
+  if (!toastWatched) {
+    toastWatched = true;
+    toast.addEventListener("focusin", (e) => { if (!toast.contains(e.relatedTarget)) toastFrom = e.relatedTarget; }); // where the keyboard came from
+    // Esc on the held toast closes it, and what waits shows at once (§5); the keyboard goes back where it came from.
+    toast.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || toast.dataset.held == null) return;
+      e.preventDefault(); e.stopPropagation();
+      const back = e.target.matches?.(":focus-visible"), waiting = endTypedHold();
+      clearTimeout(noticeUntil); toast.hidden = true; delete toast.dataset.held;
+      if (toastFrom?.isConnected) toastFrom.focus({ preventScroll: true, focusVisible: back });
+      if (waiting) notify(...waiting);
+    });
+  }
   // Over an open modal dialog the toast goes inside it, into the top layer, in the same style (F6, Shell 3.4): placeToast, once
   // it shows. Outside, it would be under the dialog's backdrop.
   watchToastDialogs();
@@ -12616,14 +13102,20 @@ function notify(text, hint = null, action = null, title = "") { // title: the me
         const back = toast.contains(document.activeElement), on = back && document.activeElement.matches(":focus-visible");
         clearTimeout(noticeUntil); toast.hidden = true;
         if (back && toastFrom?.isConnected) toastFrom.focus({ preventScroll: true, focusVisible: on });
-        action.run();
+        // Pressed on the held toast, it is closed (§5): its action's own word (Copied.) shows, then what waited, if nothing else came.
+        const waiting = toast.dataset.held != null ? endTypedHold() : null;
+        delete toast.dataset.held;
+        const ran = action.run();
+        if (waiting) { const at = toastShows; Promise.resolve(ran).finally(() => setTimeout(() => { if (toastShows <= at + 1 && !typedHold) notify(...waiting); }, toastShows > at ? 1500 : 0)); }
       } }, label)] : []));
     // The keyboard goes back where it came from when the toast it was on is replaced, never to the page (as F3's menus).
     if (had && !toast.contains(document.activeElement) && toastFrom?.isConnected) toastFrom.focus({ preventScroll: true, focusVisible: ring });
     toast.hidden = false;
     placeToast(true);
     clearTimeout(noticeUntil);
-    noticeUntil = setTimeout(close, Math.max(6000, toast.textContent.trim().split(/\s+/).length * 300));
+    noticeUntil = stay || hold ? 0 : setTimeout(close, Math.max(6000, toast.textContent.trim().split(/\s+/).length * 300));
+    if (hold) { toast.dataset.held = ""; typedHold = { waiting: null, timer: setTimeout(() => { const waiting = endTypedHold(); if (waiting) notify(...waiting); }, TYPED_HOLD) }; } // from when it shows
+    else delete toast.dataset.held;
   };
   // A notice while a modal dialog is opening waits for the opening to end, then goes into it with its words and rises once there
   // (F8; at most 200 ms late). The toast it replaces is hidden meanwhile, so it is never left under the backdrop (F6). A toast

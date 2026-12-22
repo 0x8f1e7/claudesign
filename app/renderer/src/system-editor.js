@@ -17,6 +17,8 @@ import { markdown, styles, stylesFacts } from "./reading.js";
 import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
 import { whileBusy, together, SHOW_AFTER } from "./busy.js";
 import { wordsFor, sayFor } from "./model-words.mjs";
+import { roundCheck } from "./round-check.mjs";
+import { mainChanged, previewLine, filesStay, previewRefused, refusedSaid } from "./component-host.mjs"; // the canvas on a component (canvas-ds-edit-spec.md §6)
 
 const TABS = [["overview", "Overview"], ["guidelines", "Guidelines"], ["assets", "Assets"], ["colors", "Colours"], ["type", "Type"], ["spacing", "Spacing"], ["radius", "Radius"], ["other", "Other tokens"], ["components", "Components"], ["stylesheet", "Stylesheet"]];
 const THEMED = new Set(["color", "shadow"]); // families whose values differ by theme
@@ -100,7 +102,7 @@ export function initSystemEditor(deps) {
   let want = null;
   /** Shows a tab, and a component in Components; while the system is being read, once it is. */
   function show(tab, component = null) { if (s) { s.tab = tab; s.component = component; paint(); } else want = { tab, component }; }
-  async function open(id) {
+  async function open(id, by = "read") {
     const kept = s?.id === id ? { tab: s.tab, component: s.component } : null; /* read again: stay on the same part */
     s = null; node.replaceChildren(h("div", { class: "skeleton-page", "aria-label": "Loading", role: "status" }, h("i", { class: "sk title" }), h("i", { class: "sk tabs" }), h("i", { class: "sk block" }), h("i", { class: "sk block short" })));
     const data = await deps.getJson(deps.source ? deps.source(id) : `/api/system?id=${encodeURIComponent(id)}`).catch(() => null);
@@ -114,7 +116,21 @@ export function initSystemEditor(deps) {
     }
     deps.state?.();
     paint();
+    if (kept) for (const fn of resets) fn(id, by); // the canvas on one of its components drops its steps (spec §5): "save", "discard" or "read"
   }
+  // The canvas on a component (app.js, the component host): told when the draft is replaced, and when a component's preview is
+  // changed here other than by the canvas (Preview markup, the model), so its steps end there (canvas-ds-edit-spec.md §5).
+  const resets = new Set(), changes = new Set(), changing = new Set();
+  const previewChanged = (name, by) => { for (const fn of changes) fn(s.id, name, by); };
+  // Just before Preview markup or the model changes (or removes) a component: the canvas writes a text being typed on it into the
+  // draft first, so it can be carried onto the new version or said, never dropped (F6).
+  const previewChanging = (name, by) => { for (const fn of changing) fn(s.id, name, by); };
+  const parse = (text) => new DOMParser().parseFromString(text, "text/html");
+  /** The components whose main a save would change (§6.1, §6.2): mainOf before against after. */
+  const mainsMoved = () => s.draft.components.filter((c) => { const old = s.data.components.find((x) => x.name === c.name); return !c.isNew && old && c.preview !== (old.preview || "") && mainChanged(old.preview || "", c.preview, c.rootClass || old.rootClass || "", parse); }).map((c) => c.name);
+  /** Previews a save would send that can't be saved (§6.3), in the change list's order: [{ name, why }]. */
+  const refusedPreviews = (files) => Object.entries(files).map(([p, text]) => [/^project\/components\/([^/]+)\/preview\.html$/.exec(p)?.[1], text]).filter(([name]) => name)
+    .map(([name, text]) => ({ name, why: previewRefused(text, roundCheck(text, { allowShellScript: false })) })).filter((x) => x.why);
   const touch = () => { if (!s.dirty) { s.dirty = true; paintBar(); deps.state?.(); } };
 
   // ── What is sent on Save: only the files that differ from what was read.
@@ -169,24 +185,27 @@ export function initSystemEditor(deps) {
   async function write() {
     const { files, rootClasses, remove, release } = changedFiles();
     if (!Object.keys(files).length && !Object.keys(rootClasses).length && !remove.length && release == null) { s.dirty = false; deps.state?.(); paintBar(); return ""; }
+    const refused = refusedPreviews(files);
+    if (refused.length) return { whole: refusedSaid(refused) }; // said whole: it starts with what didn't happen (§6.3)
     const base = Object.fromEntries(Object.keys(files).filter((p) => p in s.data.stamps).map((p) => [p, s.data.stamps[p]]));
+    const stay = s.data.usedBy ? filesStay(mainsMoved(), "toast") : ""; // read before the draft is replaced (§6.2)
     let res;
     try { res = await post("/api/system/save", { id: s.id, note: s.draft.note.trim(), release: release ?? "", files, base, rootClasses, remove }); }
     catch { return "Claudesign did not answer. Check that it is still running."; }
     if (!res.ok) return await refusal(res);
     const out = await res.json(), tab = s.tab, component = s.component;
     await deps.changed();
-    await open(s.id);
+    await open(s.id, "save");
     if (s) { s.tab = tab; s.component = component; paint(); }
-    notify(`Saved: ${out.written.length ? out.written.length + (out.written.length === 1 ? " file" : " files") : "the change"}. ${out.note}`);
+    notify(`Saved: ${out.written.length ? out.written.length + (out.written.length === 1 ? " file" : " files") : "the change"}. ${out.note}${stay ? " " + stay : ""}`);
     return "";
   }
   /** What the draft changes, in words, for the Save dialog. */
   function changeList() {
-    const { files, rootClasses, remove, release } = changedFiles(), out = [];
+    const { files, rootClasses, remove, release } = changedFiles(), out = [], moved = mainsMoved();
     for (const p of Object.keys(files)) {
       const c = p.match(/^project\/components\/([^/]+)\/(README\.md|preview\.html)$/);
-      out.push(p === "project/tokens.json" ? "Tokens" : p === "project/README.md" ? "README" : p === "project/components/bundle.css" ? "Stylesheet" : c ? `${c[1]}: ${c[2] === "README.md" ? "guidelines" : "preview"}` : p.replace(/^project\//, ""));
+      out.push(p === "project/tokens.json" ? "Tokens" : p === "project/README.md" ? "README" : p === "project/components/bundle.css" ? "Stylesheet" : c ? (c[2] === "README.md" ? `${c[1]}: guidelines` : previewLine(c[1], moved.includes(c[1]))) : p.replace(/^project\//, ""));
     }
     for (const n of Object.keys(rootClasses)) out.push(`${n}: its class`);
     for (const n of remove) out.push(`${n} removed`);
@@ -201,7 +220,7 @@ export function initSystemEditor(deps) {
     if (asking) return asking.answer;
     if (!s) return Promise.resolve(null); // still being read: nothing of it can be unsaved
     const answer = new Promise((resolve) => {
-      const list = changeList(), name = s.data.name;
+      const list = changeList(), name = s.data.name, stay = s.data.usedBy ? filesStay(mainsMoved(), "dialog") : "";
       const log = h("textarea", { id: "sys-save-note", rows: "3", maxlength: "280", "aria-label": "What changed", placeholder: "What changed, in a line. It is kept in the design system's history." });
       log.value = s.draft.note; log.addEventListener("input", () => { s.draft.note = log.value; });
       const error = h("p", { class: "error", role: "alert", hidden: true });
@@ -213,13 +232,15 @@ export function initSystemEditor(deps) {
         whileBusy(go, async () => { // a second press while it is saved does nothing
           error.hidden = true;
           const why = await write();
-          if (why) { error.textContent = `It could not be saved: ${why}`; error.hidden = false; return; }
+          if (why) { error.textContent = typeof why === "object" ? why.whole : `It could not be saved: ${why}`; error.hidden = false; return; }
           out = "saved"; dialog.close();
         }, "Saving…");
       } },
         h("h2", {}, closing ? `Save the changes to “${name}”?` : `Save changes to “${name}”`),
         closing && h("p", { class: "hint" }, "They are only in this tab. Closing it without saving loses them."),
         list.length > 0 && h("div", { class: "save-changes" }, h("span", {}, list.length === 1 ? "1 change" : `${list.length} changes`), h("p", {}, list.slice(0, 12).join(" · ") + (list.length > 12 ? ` · and ${list.length - 12} more` : ""))),
+        !list.length && h("p", { class: "hint", id: "sys-save-same" }, "Nothing differs from the last save."), // an undo back to what was read: Save writes nothing (§6.1)
+        stay && h("p", { class: "hint", id: "sys-save-stay" }, stay),
         h("label", { class: "field" }, h("span", {}, "Change log"), log),
         error,
         h("div", { class: "buttons" },
@@ -294,8 +315,10 @@ export function initSystemEditor(deps) {
     for (const raw of c.removeComponents) {
       const i = d.components.findIndex((x) => x.name === raw);
       if (i < 0) { missed.push(`${raw} was to be removed, and is not there`); continue; }
+      previewChanging(raw, "model");
       if (!d.components[i].isNew) d.removed.push(raw);
       d.components.splice(i, 1);
+      previewChanged(raw, "model"); // the canvas on it goes to the gallery (app.js, hostReset)
       did.push(`Component ${raw} removed`);
     }
     for (const m of c.components) {
@@ -304,7 +327,7 @@ export function initSystemEditor(deps) {
       if (old) {
         if (m.rootClass.trim()) old.rootClass = m.rootClass.trim();
         if (m.readme) old.readme = m.readme;
-        if (m.preview) old.preview = m.preview;
+        if (m.preview && m.preview !== old.preview) { previewChanging(name, "model"); old.preview = m.preview; previewChanged(name, "model"); }
         did.push(`Component ${name} changed`);
       } else {
         d.components.push({ name, rootClass: m.rootClass.trim(), isNew: true, readme: m.readme || `# ${name}\n`, preview: m.preview || `<!doctype html>\n<html lang="en">\n<body>\n<div>${name}</div>\n</body>\n</html>\n` });
@@ -766,7 +789,7 @@ export function initSystemEditor(deps) {
     for (const e of entries) if (e.isIntersecting) { seen.unobserve(e.target); toLoad.push(e.target); }
     if (toLoad.length && !loading) { loading = true; requestAnimationFrame(() => setTimeout(loadNext, 0)); }
   });
-  function compCard(c, go) {
+  function compCard(c, go, entries = null) { // entries: its ⋯ menu's rows, the same on a right-click (F10)
     const frame = h("iframe", { class: "thumb", sandbox: "allow-scripts", tabindex: "-1", "aria-hidden": "true", referrerpolicy: "no-referrer", title: "" });
     previews.add(frame);
     frame.doc = () => { drawing(frame); return previewDoc(c.preview, false, frame.draw); }; // the load that comes next is Baker's
@@ -780,9 +803,38 @@ export function initSystemEditor(deps) {
       box.querySelector(":scope > .stuck-short")?.remove();
       if (on) box.append(h("span", { class: "stuck-short" }, frame.stuck === "reload" ? "Keeps reloading" : "Keeps leaving"));
     };
-    const card = h("div", { class: "comp-card", role: "button", tabindex: "0", "data-component": c.name, "aria-label": `Open ${c.name}`, onclick: go }, box, h("span", { class: "name" }, c.name, c.isNew && h("span", { class: "tag" }, "new")));
+    const more = entries && h("span", { class: "more", role: "button", tabindex: "-1", "aria-label": `More for ${c.name}`, "aria-haspopup": "menu", "aria-expanded": "false", title: "More",
+      onclick: (e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); cardMenu(card, more, r.left, r.bottom + 4, entries); } }, icon("more", { size: 14 }));
+    const card = h("div", { class: "comp-card", role: "button", tabindex: "0", "data-component": c.name, "aria-label": `Open ${c.name}`, onclick: go }, box, h("span", { class: "name" }, c.name, c.isNew && h("span", { class: "tag" }, "new"), more));
     card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+    if (entries) card.addEventListener("contextmenu", (e) => { // the menu key too: from the card's corner
+      e.preventDefault();
+      const r = card.getBoundingClientRect(), byKey = e.clientX === 0 && e.clientY === 0;
+      cardMenu(card, more, byKey ? r.left + 16 : e.clientX, byKey ? r.top + 16 : e.clientY, entries);
+    });
     return card;
+  }
+  /** A component card's menu (canvas-ds-edit-spec.md §1): as the dashboard's card menu works (F3): under the pointer or the ⋯,
+   *  inside the window, ↑↓ and Enter, Esc or a press outside closes it with nothing done, and the keyboard goes back to the card. */
+  function cardMenu(card, more, x, y, entries) {
+    document.querySelector(".comp-menu")?.remove();
+    const close = (back) => { menu.remove(); removeEventListener("pointerdown", away, true); more?.setAttribute("aria-expanded", "false"); if (back) card.focus({ preventScroll: true }); };
+    const menu = h("div", { class: "menu comp-menu", role: "menu", "aria-label": card.dataset.component },
+      ...entries.map(([label, run]) => h("button", { type: "button", role: "menuitem", onclick: () => { close(false); run(); } }, h("span", {}, label))));
+    document.body.append(menu);
+    const r = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(4, Math.min(x, innerWidth - r.width - 4))}px`; menu.style.top = `${Math.max(4, Math.min(y, innerHeight - r.height - 4))}px`;
+    more?.setAttribute("aria-expanded", "true");
+    const away = (e) => { if (!menu.contains(e.target)) close(false); };
+    addEventListener("pointerdown", away, true);
+    menu.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); return close(true); }
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      const rows = [...menu.querySelectorAll("button")], at = rows.indexOf(document.activeElement);
+      rows[(at + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length]?.focus();
+    });
+    menu.querySelector("button")?.focus();
   }
   const typeLook = (el, st, stack) => { el.style.cssText = ""; el.style.fontFamily = stack; for (const [p, v] of [["fontSize", st.fontSize], ["lineHeight", st.lineHeight], ["fontWeight", st.fontWeight]]) { const text = String(v ?? "").trim(); if (text) el.style[p] = /^\d*\.?\d+$/.test(text) && p !== "fontWeight" && !(p === "lineHeight" && Number(text) < 10) ? text + "px" : text; } };
   /** The system at a glance: its colours, its type, its components. Each leads to the page where it is edited. */
@@ -855,6 +907,9 @@ export function initSystemEditor(deps) {
       else if (d.source && !partial && !p.changed && !p.removed) { publishButton.disabled = true; publishButton.title = "The artifact has what Claudesign has: nothing to publish."; }
     }
     if (going) { const el = w?.force ? forceButton : publishButton; queueMicrotask(() => hold(el, Date.parse(p?.since) || w?.at || 0)); } // once it is in the page, where its width can be read
+    // An update that holds code can't be applied (D11): Apply update is off for that reason, aria-disabled so the tooltip and the
+    // keyboard stay in WebKit too (F7); Discard stays on. The server's words are said as they come; a held update with none still says why (W3).
+    const held = u?.held ? (typeof u.held.why === "string" && u.held.why.trim()) || "This update holds code that would run in a screen, so it can’t be applied." : "";
     const decide = async (apply) => { const r = await request("/api/system/update", { id, apply }); if (r.why) { sourceSaid.textContent = r.why; return; } await deps.changed(); await open(id); notify(apply ? "The design system was updated. What was there before is kept with it." : "The update was dropped."); };
     return (sourceNode = section("Claude artifact", h("p", { class: "hint" }, "The Claude artifact this design system is kept in. Updating fetches it as it is now, and you see what would change before anything does. Publishing sends what was changed here, as a new version."),
       d.source ? h("p", { class: "source-line" }, h("a", { href: d.source.artifact, target: "_blank", rel: "noopener noreferrer", id: "source-link" }, "Open the artifact"), d.source.pulledAt ? ` · last updated from it ${when(d.source.pulledAt)}` : " · not updated from it yet", d.source.publishedAt ? ` · published from Claudesign ${when(d.source.publishedAt)}` : "") : null,
@@ -863,7 +918,8 @@ export function initSystemEditor(deps) {
           h("p", {}, [`${u.changed} changed`, `${u.added} added`, `${u.removed} removed`].join(" · ") + (u.changed + u.added + u.removed === 0 ? ": it is the same as what Claudesign has" : "")),
           u.to.note && h("p", { class: "hint" }, [u.to.note, u.to.by && "by " + u.to.by, when(u.to.at)].filter(Boolean).join(" · ")),
           ...u.notes.map((n) => h("p", { class: "hint" }, n)),
-          h("div", { class: "inline" }, h("button", { type: "button", class: "add-row primary", id: "source-apply", onclick: () => decide(true) }, "Apply update"), h("button", { type: "button", class: "add-row", id: "source-discard", onclick: () => decide(false) }, "Discard")))
+          held ? h("p", { id: "source-held" }, held) : null, // why it can't be applied, where the designer is looking (F6; Model's server, heldComponentsSaid)
+          h("div", { class: "inline" }, h("button", { type: "button", class: "add-row primary", id: "source-apply", "aria-disabled": held ? "true" : null, "aria-describedby": held ? "source-held" : null, title: held || null, onclick: (e) => { if (e.currentTarget.getAttribute("aria-disabled") !== "true") decide(true); } }, "Apply update"), h("button", { type: "button", class: "add-row", id: "source-discard", onclick: () => decide(false) }, "Discard")))
         : d.source && d.canPull ? h("button", { type: "button", class: "add-row", id: "source-pull", onclick: pull }, "Update from artifact")
         : d.source ? h("p", { class: "hint" }, "Updating is done from a Claudesign on your own Mac, by an administrator.") : null,
       p && !u ? h("div", { class: "source-publish" },
@@ -980,7 +1036,9 @@ export function initSystemEditor(deps) {
         touch(); paintBody();
       } }, icon("plus", { size: 12 }), "Add")));
     if (!current) return [h("section", { class: "sys-section", id: "comp-gallery" }, h("h2", {}, "Components"), h("p", { class: "hint" }, list.length ? `Each is shown live, drawn with this design system's own styles. Open one to see its guidelines${editable() ? " and change it" : ""}.` : editable() ? "A component is its guidelines and a live preview. Add one to begin." : "No components yet."),
-      list.length ? h("div", { class: "comp-grid" }, ...list.map((c) => compCard(c, () => { s.component = c.name; paintBody(); }))) : null,
+      // A press on a card opens it on the canvas (canvas-ds-edit-spec.md §1, Q-B); where there is no canvas (a view link), its page.
+      list.length ? h("div", { class: "comp-grid" }, ...list.map((c) => compCard(c, () => { if (deps.openCanvas) return deps.openCanvas(s.id, c.name); s.component = c.name; paintBody(); },
+        deps.openCanvas ? [["Edit on canvas", () => deps.openCanvas(s.id, c.name)], ["Guidelines and code", () => { s.component = c.name; paintBody(); }]] : null))) : null,
       editable() && side.querySelector(".inline"))];
     // The preview is live, to try the component in, and as tall as what it shows (the page inside says how tall). The
     // wheel over it scrolls this page: the page inside hands on every turn that nothing in it can use (in the app's own
@@ -1011,12 +1069,13 @@ export function initSystemEditor(deps) {
     show();
     return [h("div", { class: "comp" }, side, h("div", { class: "comp-edit", "data-component": current.name },
       h("div", { class: "comp-head" }, h("h2", {}, current.name),
+        deps.openCanvas ? h("button", { type: "button", class: "add-row", id: "edit-on-canvas", onclick: () => deps.openCanvas(s.id, current.name) }, "Edit on canvas") : null,
         editable() && h("button", { type: "button", class: "add-row", id: "remove-component", onclick: () => { list.splice(list.indexOf(current), 1); if (!current.isNew) s.draft.removed.push(current.name); s.component = null; touch(); paintBody(); } }, "Remove component")),
       h("label", { class: "field" }, h("span", {}, "Root class"), input(current.rootClass, (v) => { current.rootClass = v.trim(); }, { "aria-label": "Root class", placeholder: "The class its markup starts from, like ex-btn" })),
       h("h3", {}, "Preview"), previewBox,
       h("h3", {}, "Preview markup"), h("p", { class: "hint" }, "A small page that shows the component. The design system's stylesheet is already loaded in it. Claudesign takes a component's starting markup from here."),
       s.data.previewNotes ? h("label", { class: "notes-toggle" }, Object.assign(h("input", { type: "checkbox", id: "preview-notes", onchange: (e) => { s.showNotes = e.target.checked; show(); } }), { checked: !!s.showNotes }), "Show the preview's notes (captions and headings that say which variant is which)") : null,
-      area(current.preview, (v) => { current.preview = v; show(); }, { "aria-label": "Preview markup", rows: "10", class: "code" }),
+      area(current.preview, (v) => { previewChanging(current.name, "code"); current.preview = v; show(); previewChanged(current.name, "code"); }, { "aria-label": "Preview markup", rows: "10", class: "code" }),
       h("h3", {}, "Guidelines"), h("p", { class: "hint" }, "Its first sentence is its summary. A model is given this when it works with the component."),
       reading("md", current.readme, (v) => { current.readme = v; }, { "aria-label": "Guidelines", rows: "12", class: "doc" })))];
   }
@@ -1074,6 +1133,23 @@ export function initSystemEditor(deps) {
   // Every drag from outside the preview is taken, whatever its types say (a real drag may not say Files; a link would open in Baker's
   // window: the owner's Mac test, 2026-12-21); one begun in the preview (a real dragstart: a script's isn't trusted) is the system's own.
   const CATCH_DRAG = "(() => { const get = (C, k) => { const d = C && Object.getOwnPropertyDescriptor(C.prototype, k); return d && d.get; }, apply = Reflect.apply, up = parent, now = Date.now, dt = get(typeof DragEvent === 'function' ? DragEvent : null, 'dataTransfer') || get(MouseEvent, 'dataTransfer'), types = get(typeof DataTransfer === 'function' ? DataTransfer : null, 'types'), effect = typeof DataTransfer === 'function' && Object.getOwnPropertyDescriptor(DataTransfer.prototype, 'dropEffect'), cx = get(MouseEvent, 'clientX'), cy = get(MouseEvent, 'clientY'), stop = Event.prototype.stopImmediatePropagation, prevent = Event.prototype.preventDefault, has = Array.prototype.indexOf, tell = (phase, x, y) => up.postMessage({ bkPreviewDrag: 1, phase, x, y }, '*'); let at = 0, inside = false; addEventListener('dragstart', (e) => { if (e.isTrusted) inside = true; }, true); for (const type of ['dragenter', 'dragover', 'dragleave', 'drop', 'dragend']) addEventListener(type, (e) => { const t = dt && apply(dt, e, []); if (inside) return; apply(stop, e, []); const x = Number(cx ? apply(cx, e, []) : 0) || 0, y = Number(cy ? apply(cy, e, []) : 0) || 0; if (type === 'dragleave') { if (x <= 0 || y <= 0 || x >= innerWidth || y >= innerHeight) tell('leave', x, y); return; } if (type === 'dragend') return tell('end', x, y); apply(prevent, e, []); if (effect && effect.set) apply(effect.set, t, ['none']); if (type === 'drop') return tell('drop', x, y); if (now() - at >= 100) { at = now(); tell('over', x, y); } }, true); for (const type of ['dragend', 'pointerdown', 'pointerup', 'mousedown', 'mouseup']) addEventListener(type, () => { inside = false; }, true); })();";
+  /** The system's own sheets, in a preview's order (previewDoc) and the canvas's frame (frameHeadFor): its saved tokens, the
+   *  draft's tokens while it can be changed, and its stylesheet: as drafted while it can be changed, as the system serves it when
+   *  it can only be looked at. */
+  function systemSheets(doc) {
+    const link = (href) => Object.assign(doc.createElement("link"), { rel: "stylesheet", href });
+    const from = s.data.sheets, stamp = encodeURIComponent(s.data.stamps["project/tokens.json"] || "");
+    const sheet = editable() || !from ? Object.assign(doc.createElement("style"), { textContent: s.draft.bundleCss }) : link(`${from}/components/bundle.css`);
+    return [...(from ? [link(`${from}/tokens.css?at=${stamp}`)] : []), ...(editable() ? [Object.assign(doc.createElement("style"), { textContent: draftTokensCss() })] : []), sheet];
+  }
+  /** The system's own script, where it has one, at the end of the body, where its screens have it (the server's followShell): the
+   *  one rule for the large preview (previewDoc) and the canvas's frame (frameHeadFor), so a system draws the same in both and in a
+   *  screen (D2). A script that draws parts of the page (C15, such as a header's title it wraps) finds them there; from the head it
+   *  ran before the body was read and found none (qa on 972c95e). */
+  function systemScript(doc) {
+    const from = s.data.sheets;
+    if (from && s.data.script) doc.body.append(Object.assign(doc.createElement("script"), { src: `${from}/components/bundle.js` }));
+  }
   const PREVIEW_READY = (draw) => `parent.postMessage({ bkPreviewReady: ${Number.isInteger(draw) ? draw : 0} }, "*");`;
   function previewDoc(markup, tall = false, draw = 0) {
     const here = location.origin, parsed = new DOMParser().parseFromString(markup, "text/html");
@@ -1082,14 +1158,8 @@ export function initSystemEditor(deps) {
     policy.httpEquiv = "Content-Security-Policy";
     policy.content = ["default-src 'none'", `script-src ${here} 'unsafe-inline'`, `style-src ${here} 'unsafe-inline'`, `img-src ${here} data: blob:`, `font-src ${here} data:`, `connect-src ${here}`, `base-uri ${here}`, "form-action 'none'"].join("; ");
     const base = doc.createElement("base"); base.href = here + "/";
-    const link = (href) => Object.assign(doc.createElement("link"), { rel: "stylesheet", href });
-    const from = s.data.sheets, stamp = encodeURIComponent(s.data.stamps["project/tokens.json"] || "");
-    // The stylesheet as drafted, while it can be changed; as the system serves it, when it can only be looked at.
-    const sheet = editable() || !from ? Object.assign(doc.createElement("style"), { textContent: s.draft.bundleCss }) : link(`${from}/components/bundle.css`);
     const ready = Object.assign(doc.createElement("script"), { textContent: PREVIEW_READY(draw) }), catchDrag = Object.assign(doc.createElement("script"), { textContent: CATCH_DRAG });
-    doc.head.append(policy, base, ready, catchDrag, ...(from ? [link(`${from}/tokens.css?at=${stamp}`)] : []), ...(editable() ? [Object.assign(doc.createElement("style"), { textContent: draftTokensCss() })] : []), sheet);
-    // The system’s own script, where it has one, before the page’s: a component that draws itself is drawn, as on a screen.
-    if (from && s.data.script) doc.head.append(Object.assign(doc.createElement("script"), { src: `${from}/components/bundle.js` }));
+    doc.head.append(policy, base, ready, catchDrag, ...systemSheets(doc));
     doc.documentElement.setAttribute("data-theme", shown());
     if (/dark|night/i.test(shown())) doc.documentElement.style.colorScheme = "dark"; // a page that paints no background of its own is dark too
     doc.body.innerHTML = parsed.body.innerHTML;
@@ -1098,6 +1168,7 @@ export function initSystemEditor(deps) {
     for (const own of parsed.head.querySelectorAll("style")) doc.head.append(Object.assign(doc.createElement("style"), { textContent: own.textContent }));
     for (const at of [...parsed.body.attributes]) if (!at.name.toLowerCase().startsWith("on")) doc.body.setAttribute(at.name, at.value);
     doc.body.style.margin = "0";
+    systemScript(doc); // a component that draws itself is drawn, as on a screen
     // Shown without its notes (captions, a table's headings, remarks), where the design system says what they are: the
     // page is then the components alone. They are hidden by a rule, not taken out: a preview's own script may look for
     // them, and what it builds from a <template> is covered too. The file keeps them, and so does what the model reads.
@@ -1107,6 +1178,26 @@ export function initSystemEditor(deps) {
     if (tall) { doc.documentElement.style.height = "auto"; doc.documentElement.style.zoom = String(UI()); doc.body.append(Object.assign(doc.createElement("script"), { textContent: TELL_HEIGHT + "\n" + HAND_ON_WHEEL })); }
     doc.body.append(Object.assign(doc.createElement("script"), { textContent: STOP_BACK })); // every preview, the gallery's and a shared system's too
     return "<!doctype html>\n" + doc.documentElement.outerHTML;
+  }
+  /** The system's page around a component on the canvas (canvas-ds-edit-spec.md §2.1; app.js, the component host): what previewDoc
+   *  gives a preview, laid on the frame's own copy of the document (frames.js, frameMarkup's screen.frameHead), never on the
+   *  draft: the system's sheets and script (after `after`, the frame's probe, so before the page's own head), the theme shown, the notes hidden unless shown, the body's margin. Not the large
+   *  preview's zoom or height script (D2), nor its ready word or its drag catcher: the frame's probe does both. */
+  function frameHeadFor() {
+    return (doc, after) => {
+      if (!s || after?.parentNode !== doc.head) return;
+      const own = systemSheets(doc);
+      // Of the page's own head, only its styles, as previewDoc takes them (how its samples are sized and placed); the rest is left out.
+      // `after` is the frame's probe; everything after it in the head is the page's own.
+      for (const el of [...doc.head.children].slice([...doc.head.children].indexOf(after) + 1)) if (el.localName !== "style") el.remove();
+      after.after(...own); // before the page's own styles, as previewDoc orders them
+      doc.documentElement.setAttribute("data-theme", shown());
+      if (/dark|night/i.test(shown())) doc.documentElement.style.colorScheme = "dark";
+      for (const at of [...doc.body.attributes]) if (at.name.toLowerCase().startsWith("on")) doc.body.removeAttribute(at.name); // as previewDoc leaves them out
+      doc.body.style.margin = "0";
+      systemScript(doc); // at the end of the body, as previewDoc and a screen have it
+      if (s.data.previewNotes && !s.showNotes) doc.head.append(Object.assign(doc.createElement("style"), { textContent: s.data.previewNotes + " { display: none !important; }" }));
+    };
   }
   const stylesheet = () => [section("Stylesheet", h("p", { class: "hint" }, "components/bundle.css: the styles of the components. It is loaded after the tokens, in every screen made with this design system."),
     reading("css", s.draft.bundleCss, (v) => { s.draft.bundleCss = v; }, { "aria-label": "Stylesheet", rows: "30", class: "code" }))];
@@ -1126,15 +1217,20 @@ export function initSystemEditor(deps) {
         h("span", { class: "spacer" }),
         s.data.viewing ? null // a view link: the top bar says so
         : !editable() ? h("span", { class: "sys-actions" }, h("span", { class: "sys-state locked", id: "sys-state", title: s.data.why }, `Read-only: ${s.data.why}`), s.data.canCopy && deps.admin?.() !== false && h("button", { type: "button", id: "sys-copy", title: "A copy of this design system that can be changed in Claudesign", onclick: (e) => whileBusy(e.currentTarget, copy, "Copying…") }, icon("copy", { size: 14 }), "Make an editable copy"))
-          : s.dirty ? h("span", { class: "sys-actions" }, h("button", { type: "button", id: "sys-discard", onclick: () => open(s.id) }, "Discard"), h("button", { type: "button", id: "sys-save", class: "primary", onclick: () => askSave() }, "Save changes"))
+          : s.dirty ? h("span", { class: "sys-actions" }, h("button", { type: "button", id: "sys-discard", onclick: () => open(s.id, "discard") }, "Discard"), h("button", { type: "button", id: "sys-save", class: "primary", onclick: () => askSave() }, "Save changes"))
             : h("span", { class: "sys-state saved", id: "sys-state" }, icon("check", { size: 12 }), "Saved"),
         s.data.canDelete && h("button", { type: "button", class: "sys-delete", id: "sys-delete", title: s.data.usedBy ? `Delete this design system from Claudesign: ${s.data.usedBy} ${s.data.usedBy === 1 ? "file uses" : "files use"} it, and Claudesign asks first` : "Delete this design system from Claudesign", onclick: remove }, icon("trash", { size: 14 }), "Delete")),
       h("div", { class: "sys-row" },
         h("div", { class: "segmented", role: "tablist", "aria-label": "Parts of the design system" }, ...TABS.map(([id, label]) => h("button", { type: "button", role: "tab", "aria-selected": String(s.tab === id), "aria-checked": String(s.tab === id), "data-tab": id, onclick: () => { s.tab = id; paint(); } }, label))),
         // The theme the system is shown in. It changes what is looked at, never the design system.
         themes().length > 1 && h("div", { class: "segmented icons", id: "sys-theme", role: "radiogroup", "aria-label": "Theme shown" }, ...themes().map((id) => { const name = (s.draft.tokens.color.themes.find((t) => t.id === id) || {}).name || id, known = id === "light" || id === "dark";
-          return h("button", { type: "button", role: "radio", "aria-checked": String(shown() === id), "data-theme-id": id, title: `Show in ${name}`, "aria-label": name, onclick: () => { s.theme = id; paint(); } }, known ? icon(id, { size: 14 }) : name); }))));
+          return h("button", { type: "button", role: "radio", "aria-checked": String(shown() === id), "data-theme-id": id, title: `Show in ${name}`, "aria-label": name, onclick: () => { s.theme = id; paint(); deps.shownChanged?.(); } }, known ? icon(id, { size: 14 }) : name); }))));
+    placeBar();
   }
+  // While one of this system's components is on the canvas, its save state and theme are shown in the canvas's top bar (app.js's
+  // #edits; canvas-ds-edit-spec.md §3.1): the same elements, ids and words, moved there on each paint, and back when it leaves.
+  let barSlot = null;
+  function placeBar() { if (barSlot && bar) barSlot.replaceChildren(...[bar.querySelector(".sys-top > .sys-actions, .sys-top > #sys-state"), bar.querySelector("#sys-theme")].filter(Boolean)); }
   function paintBody() {
     const view = { overview, guidelines, assets, colors, type, components, stylesheet, other,
       spacing: () => plain("spacing", "Spacing", "The steps of space between and inside things.", spaceSample), radius: () => plain("radius", "Radius", "Corner radii.", radiusSample) }[s.tab];
@@ -1149,8 +1245,17 @@ export function initSystemEditor(deps) {
     paintBar(); paintChat(); paintBody();
   }
 
-  return { node, side, open, show, save, confirmClose: async () => (s?.dirty ? !!(await askSave({ closing: true })) : true), busy: () => !!ask.busy, dirty: () => !!s?.dirty, modelMoved: paintReady,
+  let readAsked = null; // the last read asked from outside (app.js waits for it before it opens a component on the canvas)
+  return { node, side, open: (id, by) => (readAsked = open(id, by)), ready: () => readAsked || Promise.resolve(), theme: () => (s ? shown() : null), show, save, confirmClose: async () => (s?.dirty ? !!(await askSave({ closing: true })) : true), busy: () => !!ask.busy, dirty: () => !!s?.dirty, modelMoved: paintReady,
     // The server started again under the page: a chat save that failed meanwhile is sent again (Shell, 2026-12-17; F16).
     keepChatAgain: () => { if (ask.thread.length) keepChat(); },
-    name: () => s?.data.name || "", focusPrompt: () => side.querySelector("#sys-prompt")?.focus() };
+    name: () => s?.data.name || "", focusPrompt: () => side.querySelector("#sys-prompt")?.focus(),
+    // The canvas on a component (app.js, the component host; canvas-ds-edit-eng.md §2): its draft text, written only on a real
+    // edit, which marks the system unsaved as a Preview markup edit does (one dirty, so Shell's saving listener is unchanged).
+    id: () => s?.id || null, editable: () => editable(), why: () => s?.data.why || "", usedBy: () => s?.data.usedBy || 0,
+    frameHead: () => frameHeadFor(), barTo: (slot) => { barSlot = slot; if (slot) placeBar(); else if (s && bar) paintBar(); }, component: (name) => { const c = s?.draft.components.find((x) => x.name === name); return c ? { name: c.name, rootClass: c.rootClass, readme: c.readme, preview: c.preview } : null; },
+    components: () => (s ? s.draft.components.map((c) => c.name) : []),
+    setPreview: (name, text) => { const c = s && editable() && s.draft.components.find((x) => x.name === name); if (!c || typeof text !== "string" || c.preview === text) return false; c.preview = text; touch(); return true; },
+    onDraftReset: (fn) => { resets.add(fn); return () => resets.delete(fn); }, onPreviewChanged: (fn) => { changes.add(fn); return () => changes.delete(fn); },
+    onPreviewChanging: (fn) => { changing.add(fn); return () => changing.delete(fn); } };
 }

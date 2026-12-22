@@ -1402,6 +1402,10 @@ function frameMarkup(screen, theme, token) {
   const script = copy.createElement("script");
   script.textContent = `(${probe})(${JSON.stringify(token)}, ${JSON.stringify(location.origin)}, (${tokenResolver})(), ${LAYOUT_KIT || "null"}, ${linkOf}, ${guard}, ${fragmentHistory});`;
   base.after(script);
+  // A design system's component on the canvas (app.js, the component host): its system's sheets and script go right after the
+  // probe, before the preview page's own head, and its theme and notes on the copy, as the system's own preview draws it
+  // (system-editor.js, frameHeadFor; D2). A file's screen has none, and its frame is as before.
+  if (typeof screen.frameHead === "function") screen.frameHead(copy, script);
   // A profile may swap links for local ones (a web font for Baker's bundled copy), so the frame
   // makes no outside request. Only this rendered copy changes; the screen file keeps its own shell.
   for (const link of copy.querySelectorAll("link[href]")) if (PROFILE.dropLinks.some((part) => link.getAttribute("href").includes(part))) link.remove();

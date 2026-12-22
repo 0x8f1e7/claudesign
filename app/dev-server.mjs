@@ -287,9 +287,11 @@ const metaWrites = new Map(); // a design.bake, by metaKey → the last write qu
  *  disk that ignores it, so "Race-File" and "race-file" are one file (two queues lost 32 writes in 300, 2026-12-08). On a
  *  disk that tells case apart, two such files only wait for each other. */
 const metaKey = (flow) => inFiles(flow, BAKE).toLowerCase();
-function writeMeta(flow, patch) {
+const writeMeta = (flow, patch) => inMetaQueue(flow, () => writeMetaNow(flow, inFiles(flow, BAKE), patch));
+/** `run` in a file's design.bake queue: after every write queued before it, before any queued after (a read that must see them). */
+function inMetaQueue(flow, run0) {
   const key = metaKey(flow), before = metaWrites.get(key) || Promise.resolve();
-  const run = before.then(() => writeMetaNow(flow, inFiles(flow, BAKE), patch)), settled = run.catch(() => {});
+  const run = before.then(run0), settled = run.catch(() => {});
   metaWrites.set(key, settled);
   settled.then(() => { if (metaWrites.get(key) === settled) metaWrites.delete(key); });
   return run;
@@ -1140,8 +1142,8 @@ async function mainFor(profile, c) {
 }
 /** The file's system and its components as linked instances can use them, the file's copies, and what differs. */
 async function systemLibrary(flow) {
-  const meta = await flowMeta(flow), copies = systemCopies(meta), missing = await missingSystem(flow);
-  if (missing) { const want = await wantedSystem(flow); return { system: { id: want?.id || null, name: missing.name || null, present: false }, components: [], copies, updates: [], missing: [] }; }
+  const meta = await flowMeta(flow), copies = systemCopies(meta), missing = await missingSystem(flow), want = missing && (await wantedSystem(flow));
+  if (want) { return { system: { id: want?.id || null, name: missing.name || null, present: false }, components: [], copies, updates: [], missing: [] }; }
   // A file whose design.bake names a system this Baker doesn't have opens as plain (profileOfFlow), but its system is gone, not
   // plain: the same rule as the open's notice and the zip (goneSystem), its name only as the file recorded it (W1). Without this
   // the answer named plain as present, and the page said plain's words where the system's are meant (part 2 §5.2).
@@ -4342,11 +4344,6 @@ async function duplicateOne(who, from) {
   // Read it all first: the layout, as any open reads it (an older file's screens move to pages/ here, as opening it does).
   const info = await projectInfo(project), src = inFiles(ref);
   await pagesOf(ref);
-  let bakeText = null;
-  for (const name of [BAKE, BAKE_WAS]) { bakeText = await fs.readFile(path.join(src, name), "utf8").catch(() => null); if (bakeText != null) break; }
-  let meta;
-  try { meta = JSON.parse(bakeText); } catch { meta = null; }
-  if (!isObj(meta)) return refuse("disk", "Its page list can’t be read.", { title });
   const screens = []; // { page, file, data }
   for (const d of await fs.readdir(path.join(src, "pages"), { withFileTypes: true })) {
     if (!d.isDirectory() || !PAGE_ID.test(d.name)) continue;
@@ -4354,6 +4351,13 @@ async function duplicateOne(who, from) {
   }
   const parts = [];
   for (const name of DUPLICATED()) { const data = await fs.readFile(path.join(src, name)).catch((e) => (e.code === "ENOENT" ? null : Promise.reject(e))); if (data != null) parts.push({ name, data }); }
+  // design.bake last, in its own queue (Canvas's found fault, 2026-12-22): a save takes a system component's copy into it before
+  // it writes the screens that use it, so any screen read above has its take here, and a take queued meanwhile lands first.
+  // Read before the screens, a copy could hold a saved screen without the component it uses.
+  const bakeText = await inMetaQueue(ref, async () => { for (const name of [BAKE, BAKE_WAS]) { const t = await fs.readFile(path.join(src, name), "utf8").catch(() => null); if (t != null) return t; } return null; });
+  let meta;
+  try { meta = JSON.parse(bakeText); } catch { meta = null; }
+  if (!isObj(meta)) return refuse("disk", "Its page list can’t be read.", { title });
   // A held screen: refused and named, and nothing written (D11).
   const held = screens.filter((x) => heldByText(x.data.toString("utf8")));
   if (held.length) { const labels = await screenLabels(ref), names = held.map((x) => labels.get(x.file) || readable(x.file.replace(/\.html$/, ""))); return refuse("held", heldSaid(names), { title, screens: names }); }
@@ -5019,11 +5023,29 @@ async function systemDetail(id, who = null) {
   const text = (rel) => (dir ? fs.readFile(at(rel), "utf8").catch(() => null) : Promise.resolve(null));
   const parsed = async (rel) => { try { return JSON.parse(await text(rel)); } catch { return null; } };
   const index = await parsed("project/design-system.json"), info = await PROFILES[id].info(), listed = (await systemsList(who, { files: !!who })).find((x) => x.id === id);
-  const components = [], stamps = {};
-  for (const c of info.components) components.push({ name: c.name, rootClass: c.rootClass || "", readme: (await text(`project/components/${c.name}/README.md`)) || "", preview: (await text(`project/components/${c.name}/preview.html`)) || "" });
-  for (const rel of ["project/tokens.json", "project/README.md", "project/components/bundle.css", ...components.flatMap((c) => [`project/components/${c.name}/README.md`, `project/components/${c.name}/preview.html`])]) { const when = dir && await stampOf(at(rel)); if (when) stamps[rel] = when; }
-  const docs = builtIn ? [] : PROFILES[id].docs?.() || [];
-  for (const d of docs) { const when = await stampOf(at(`project/${d.file}`)); if (when) stamps[`project/${d.file}`] = when; }
+  // Each text the page may edit and send back is read from the disk, between two stamps that agree, so the stamp it carries back
+  // as the save's base is the one its text was read under: an outside edit is either in the text or makes the save refuse (409),
+  // never overwritten by stale text (found fault, 2026-12-22: a document's text came from what was read at start-up, its stamp from
+  // the disk, so a save passed the check and wrote over an edit made outside Baker). Read again when a write lands between.
+  const stamps = {};
+  const stamped = async (rel) => {
+    if (!dir) return null;
+    let before = null, body = null;
+    for (let i = 0; i < 3; i++) {
+      before = await stampOf(at(rel)); body = await text(rel);
+      if (before === (await stampOf(at(rel)))) break;
+    }
+    if (before) stamps[rel] = before; // still moving after three reads: the earlier stamp, so a save of this text is refused, not written over a newer one
+    return body;
+  };
+  const components = [];
+  for (const c of info.components) components.push({ name: c.name, rootClass: c.rootClass || "", readme: (await stamped(`project/components/${c.name}/README.md`)) || "", preview: (await stamped(`project/components/${c.name}/preview.html`)) || "" });
+  // Its documents: which ones from the read at start-up (their titles too), their text from the disk.
+  const docs = [];
+  for (const d of builtIn ? [] : PROFILES[id].docs?.() || []) docs.push({ ...d, text: (await stamped(`project/${d.file}`)) ?? "" });
+  const tokensText = await stamped("project/tokens.json"), readme = await stamped("project/README.md"), bundleCss = await stamped("project/components/bundle.css");
+  let tokens = null;
+  try { tokens = JSON.parse(tokensText); } catch {}
   const why = await lockedWhy(id, index);
   return { id, name: PROFILES[id].name, editable: !why, why, canCopy: !!dir, canDelete: !builtIn, docs, pictures: builtIn ? [] : PROFILES[id].pictureGroups?.() || [], release: info.release || "", lastChange: shownChange(info.from?.lastChange || null, who), usedIn: (who && listed?.usedIn) || [], usedBy: listed?.usedBy || 0, usedHidden: listed?.usedHidden || 0,
     previewNotes: PROFILES[id].client?.previewNotes || "", // what its previews hold that is a note, left out when Baker shows them
@@ -5032,7 +5054,7 @@ async function systemDetail(id, who = null) {
     script: !builtIn && /components\/bundle\.js"/.test(PROFILES[id].client.shell || ""), // the system has a script of its own: its previews run it, as its screens do
     remote: !!PROFILES[id].remote, // it names files on the internet that its frames do not load (a web font, a remote url): its view says so once (C3 item 8)
 
-    tokens: await parsed("project/tokens.json"), readme: (await text("project/README.md")) || (builtIn && !dir && typeof PROFILES[id].promptRules === "string" ? PROFILES[id].promptRules : ""), bundleCss: await text("project/components/bundle.css"), components, stamps };
+    tokens, readme: readme || (builtIn && !dir && typeof PROFILES[id].promptRules === "string" ? PROFILES[id].promptRules : ""), bundleCss, components, stamps };
 }
 
 // ── A design system changed by prompt ───────────────────────────────────────
@@ -5165,6 +5187,18 @@ async function askSystem(req, res, origin) {
   }, { kind: "design-system", screens: 0 });
 }
 
+/** A saveable file of a system (EDITABLE), in the words its page uses: “The stylesheet”, “Button’s preview”, “The “Colours” guideline”. */
+function systemPartSaid(id, rel) {
+  if (rel === "project/tokens.json" || rel === "project/tokens.css") return "The tokens";
+  if (rel === "project/design-system.json") return "The design system’s details";
+  if (rel === "baker.json") return "The design system’s Claudesign settings";
+  if (rel === "project/README.md") return "The README";
+  if (rel === "project/components/bundle.css") return "The stylesheet";
+  const c = /^project\/components\/([A-Za-z][A-Za-z0-9]{0,39})\/(README\.md|preview\.html)$/.exec(rel);
+  if (c) return `${c[1]}’s ${c[2] === "README.md" ? "guidelines" : "preview"}`;
+  const file = rel.replace(/^project\//, ""), title = (PROFILES[id]?.docs?.() || []).find((d) => d.file === file)?.title;
+  return `The “${String(title || file.replace(/\.md$/, "").replace(/[-_.]+/g, " ")).replace(/[\u0000-\u001f“”]/g, "").trim().slice(0, 80)}” guideline`;
+}
 async function saveSystem(req, res, origin) {
   const body = await ownRequest(req, res, origin, "base,files,id,note,release,remove,rootClasses", 6 * 1024 * 1024);
   if (!body) return;
@@ -5201,10 +5235,12 @@ async function saveSystem(req, res, origin) {
   if (badName !== undefined) return send(res, 400, `“${String(badName).slice(0, 60)}” can't be a component's name: a name is letters and digits, starting with a letter`);
   const badClass = Object.entries(rootClasses).find(([, c]) => typeof c !== "string" || !(c === "" || /^[A-Za-z_][A-Za-z0-9_-]{0,60}$/.test(c)));
   if (badClass) return send(res, 400, `${badClass[0]}'s class “${String(badClass[1]).slice(0, 60)}” is not a class name`);
-  // Nobody saved it meanwhile: each file is still as it was when it was read.
+  // Nobody saved it meanwhile: each file is still as it was when it was read. Said with the part's name as the page shows it, never
+  // its path (W1, 2026-12-22).
+  const changedMeanwhile = (rel) => send(res, 409, `${systemPartSaid(id, rel)} changed elsewhere since this design system was opened. Open it again to see that change; your changes here aren’t saved.`);
   for (const rel of Object.keys(files)) {
     const now = await stampOf(path.join(dir, rel));
-    if (now !== (typeof base[rel] === "string" ? base[rel] : null)) return send(res, 409, `${rel} was changed by someone else since it was opened. Open the design system again; your changes here are not saved.`);
+    if (now !== (typeof base[rel] === "string" ? base[rel] : null)) return changedMeanwhile(rel);
   }
   // Tokens are data, checked the way they are read: an entry Baker would leave out is refused by name, not dropped quietly.
   let compiled = null;
@@ -5222,6 +5258,11 @@ async function saveSystem(req, res, origin) {
   const touched = [...Object.keys(files), "project/design-system.json", "baker.json", ...(compiled != null && (await exists(tokensCss)) ? ["project/tokens.css"] : [])];
   const before = new Map();
   for (const rel of new Set(touched)) before.set(rel, await fs.readFile(path.join(dir, rel)).catch(() => null));
+  // The bytes kept are the ones the page's stamps were for: a write that landed between the check above and this read refuses
+  // the save, as the check does, instead of being kept as the old version and written over (found fault, 2026-12-22).
+  for (const rel of Object.keys(files)) if ((await stampOf(path.join(dir, rel))) !== (typeof base[rel] === "string" ? base[rel] : null)) return changedMeanwhile(rel);
+  let indexNow = index; // the index as these bytes hold it, so the stamp of the last change goes on what is there now
+  try { const v = JSON.parse(before.get("project/design-system.json")?.toString("utf8") ?? "null"); if (isMap(v)) indexNow = v; } catch {}
   // Every new byte, worked out before anything is written.
   const next = new Map(Object.entries(files).map(([rel, text]) => [rel, Buffer.from(text, "utf8")]));
   if (before.get("project/tokens.css")) next.set("project/tokens.css", Buffer.from(compiled, "utf8")); // the generated stylesheet follows its source
@@ -5233,8 +5274,8 @@ async function saveSystem(req, res, origin) {
     for (const name of remove) delete map[name];
     next.set("baker.json", Buffer.from(JSON.stringify({ ...baker, components: map }, null, 2) + "\n", "utf8"));
   }
-  const lastChange = { by: byOf(req.who) || "Claudesign", at: new Date().toISOString(), via: "Claudesign", note, ...(release ?? index.lastChange?.release ? { release: release ?? index.lastChange.release } : {}) };
-  next.set("project/design-system.json", Buffer.from(JSON.stringify({ ...index, lastChange }, null, 2) + "\n", "utf8"));
+  const lastChange = { by: byOf(req.who) || "Claudesign", at: new Date().toISOString(), via: "Claudesign", note, ...(release ?? indexNow.lastChange?.release ? { release: release ?? indexNow.lastChange.release } : {}) };
+  next.set("project/design-system.json", Buffer.from(JSON.stringify({ ...indexNow, lastChange }, null, 2) + "\n", "utf8"));
   const moved = [];
   for (const name of remove) if (await exists(path.join(dir, "project", "components", name))) moved.push(name);
   const made = [];
@@ -5252,6 +5293,13 @@ async function saveSystem(req, res, origin) {
   } catch (e) {
     await fs.rm(history, { recursive: true, force: true }).catch(() => {});
     return send(res, 500, systemWriteWhy(e));
+  }
+  // Just before anything is put in place: every file the save replaces still holds the bytes kept for it, so a write that landed
+  // while the save worked out and staged its bytes is refused, not written over. Nothing of the system has changed yet: the stage
+  // goes (the journal with it), the disk keeps that write.
+  for (const rel of next.keys()) {
+    const now = await fs.readFile(path.join(dir, rel)).catch(() => null), had = before.get(rel);
+    if (now === null ? had !== null : had === null || !now.equals(had)) { await fs.rm(history, { recursive: true, force: true }).catch(() => {}); return changedMeanwhile(rel); }
   }
   // 2. Put in place, one rename each (same volume); the system is read again; the journal's removal is the commit.
   try {
@@ -5958,10 +6006,12 @@ async function applyUpdate(id) {
   try { await fs.rename(path.join(pending.dir, "project"), path.join(dir, "project")); }
   catch { await fs.rename(path.join(history, "project"), path.join(dir, "project")); return { failed: true }; }
   // What is carried (props/, baker.json and its rules) is swapped with project/, what was here kept in the same history; if
-  // that fails, all goes back.
+  // that fails, all goes back. Only a kind the artifact carried: one it didn't is this system's own as it is now on the disk,
+  // never the copy taken when it was fetched, which would put back an edit made since (found fault, 2026-12-22).
   const moved = [];
   try {
     for (const c of CARRIED) {
+      if (pending.carried?.[c.kind] !== true) continue;
       for (const rel of await c.paths(dir)) { const here = path.join(dir, rel); if (await exists(here)) { await fs.rename(here, path.join(history, rel)); moved.push([path.join(history, rel), here]); } }
       for (const rel of await c.paths(pending.dir)) { const comes = path.join(pending.dir, rel), here = path.join(dir, rel); if (await exists(comes)) { await fs.rename(comes, here); moved.push([here, comes]); } }
     }
@@ -6513,11 +6563,18 @@ async function importedSystem(flow) {
   rematched.delete(flow);
   return PROFILES[match.id];
 }
-/** For a file's card: the system it needs and this Baker does not have, as its zip named it. */
+/** For a file's card: the system it needs and this Baker does not have: as its zip named it, else as its own design.bake recorded
+ *  it at its last save (goneSystem: a system removed from this Baker; Canvas's F6 gap, 2026-12-22, part 2 §5.2). Only a recorded
+ *  name is said, never one made from the id (W1); no name recorded, nothing (W3). */
 async function missingSystem(flow) {
-  const want = fileProfile((await flowMeta(flow)).profile) ? null : await wantedSystem(flow);
+  const meta = await flowMeta(flow);
+  const want = fileProfile(meta.profile) ? null : await wantedSystem(flow);
   const name = want && (want.name || want.id);
-  return name ? { name, ...(want.release ? { release: want.release } : {}) } : null;
+  if (name) return { name, ...(want.release ? { release: want.release } : {}) };
+  const gone = goneSystem(meta);
+  if (!gone?.name) return null;
+  const release = typeof meta.designSystem.release === "string" ? meta.designSystem.release.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim().slice(0, 30) : "";
+  return { name: gone.name, ...(release ? { release } : {}) };
 }
 
 /** Whether the bytes are the picture `name` says: { kind } when they pass the store's rule (checkPicture) and its name's kind and

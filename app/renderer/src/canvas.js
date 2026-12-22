@@ -411,6 +411,29 @@ export class Canvas {
         }
       }
     }
+    // A design system's main on its canvas (canvas-ds-edit-spec.md §2.1): outlined at rest in the component colour, 1 px, while its
+    // frame is in view, with the component icon (12 px) and its name at 11/16 4 px above it, as a file's mains read. The page
+    // measures its box (item.mainBox, frame px). Its label goes inside the box's top when above it would cross the frame's top.
+    for (const it of this.items) {
+      const m = it.mainBox;
+      if (!m) continue;
+      const l = x + (it.x + m.x) * z, t = y + (it.y + m.y) * z, w = m.width * z, h = m.height * z;
+      if (l > vw || t - 20 > vh || l + w < 0 || t + h < 0) continue;
+      ctx.save();
+      ctx.strokeStyle = ctx.fillStyle = component; ctx.lineWidth = 1;
+      ctx.strokeRect(Math.round(l) + 0.5, Math.round(t) + 0.5, Math.max(0, Math.round(w) - 1), Math.max(0, Math.round(h) - 1));
+      if (w >= 24) {
+        const mid = m.y * z >= 20 ? t - 12 : t + 12, gl = Canvas.#glyph("component"); // the line's middle: 4 px off the box, 16 px tall
+        ctx.beginPath(); ctx.rect(l, mid - 8, w, 16); ctx.clip();
+        ctx.save(); ctx.translate(Math.round(l), Math.round(mid) - 6); ctx.scale(gl.s, gl.s);
+        ctx.lineWidth = 1.5 / gl.s; ctx.lineCap = "round"; ctx.lineJoin = "round"; for (const p of gl.paths) ctx.stroke(p);
+        ctx.restore();
+        ctx.font = "500 11px Inter, -apple-system, system-ui, sans-serif"; ctx.textAlign = "start"; ctx.textBaseline = "middle";
+        ctx.fillText(this.fitLabel(m.name, "", w - 16), l + 16, mid + 0.5);
+      }
+      ctx.restore();
+    }
+    ctx.font = "12.5px Inter, -apple-system, system-ui, sans-serif"; ctx.textBaseline = "bottom";
     const arrows = this.#arrows(css);
     for (const it of this.items) {
       const l = x + it.x * z, t = y + it.y * z, w = it.w * z, h = it.h * z;

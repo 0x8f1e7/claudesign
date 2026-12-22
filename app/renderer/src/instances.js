@@ -155,8 +155,14 @@ export const isPlaceholder = (el) => el.hasAttribute(INSTANCE) && !el.hasAttribu
 /** A design system's instance saved before Baker stored its own changes (no data-bk-overrides at all): its look as written is
  *  its own, so an open and an export leave it as it is and never fill it from the file's copy, and its next save stores what it
  *  differs in as its overrides (app.js writeOutComponents). A model's change made in place is kept the same way (owner, 2026-12-22,
- *  “Keep the look”). One rule for the page (followComponents) and the server (instance-fill.mjs drawInstances). */
-export const lookAsWritten = (wrap) => wrap.getAttribute(SRC) === "system" && !wrap.hasAttribute(OVERRIDES);
+ *  “Keep the look”). One rule for the page (followComponents) and the server (instance-fill.mjs drawInstances).
+ *  An empty data-bk-overrides ("{}", or no value), which Baker never writes but a hand-made or model-made file can, reads the same
+ *  as none (the coordinator, 2026-12-22): before, the open's fill dropped it and marked the file unsaved (C8). */
+export const lookAsWritten = (wrap) => wrap.getAttribute(SRC) === "system" && noneStored(wrap.getAttribute(OVERRIDES));
+const noneStored = (v) => {
+  if (v == null || !v.trim()) return true;
+  try { const o = JSON.parse(v); return !!o && typeof o === "object" && !Array.isArray(o) && !Object.keys(o).length; } catch { return false; }
+};
 export function hasOwnContent(el, body = null) {
   if (!el.hasAttribute(INSTANCE) || el.hasAttribute(OF)) return false;
   const keyedIn = (n) => [...n.children].some((c) => c.hasAttribute(OF) || keyedIn(c));

@@ -73,7 +73,7 @@ import os from "node:os";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, watch } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
@@ -129,8 +129,21 @@ const PROFILE_DIR = path.resolve(process.env.BAKER_PROFILES || path.join(HERE, "
 const PROFILES = { plain: plainProfile };
 const BUILT_IN = new Set(Object.keys(PROFILES));
 const systemNotes = new Map(); // id → what was said about a system's folder when it was last read
-/** Read the design-system folders again: the list changes without a restart when one is added or removed. */
+// Baker's own writes to the design systems folder (a save, an import, a copy, a create, a remove, an Apply) and a system read
+// again after a change made outside Baker take turns, one at a time, so a read never lands in the middle of a write (2026-12-22).
+const systemTurnsPending = new Set();
+let systemTurns = Promise.resolve();
+function systemTurn(run) {
+  const turn = systemTurns.then(run, run), settled = turn.catch(() => {});
+  systemTurns = settled; systemTurnsPending.add(settled); settled.then(() => systemTurnsPending.delete(settled));
+  return turn;
+}
+/** Read the design-system folders again: the list changes without a restart when one is added or removed. A system that was read
+ *  before and can't be read now, its folder still there, keeps its last good version, said in its notes. Each folder's signature
+ *  is taken before it is read, so a change landing during the read is read again when its watcher tells. */
 async function reloadSystems() {
+  const was = { ...PROFILES }, sigs = new Map();
+  for (const e of await fs.readdir(PROFILE_DIR, { withFileTypes: true }).catch(() => [])) if (e.isDirectory() && !e.name.startsWith(".")) sigs.set(e.name, await signatureOf(path.join(PROFILE_DIR, e.name)));
   for (const id of Object.keys(PROFILES)) if (!BUILT_IN.has(id)) delete PROFILES[id];
   systemNotes.clear();
   Object.assign(PROFILES, await loadFolderProfiles(PROFILE_DIR, { types: TYPES, under }, (note) => {
@@ -138,6 +151,107 @@ async function reloadSystems() {
     const about = /^design system "([^"]+)": (.*)$/.exec(note);
     if (about) systemNotes.set(about[1], [...(systemNotes.get(about[1]) || []), about[2]]);
   }));
+  for (const [id, p] of Object.entries(was)) if (!BUILT_IN.has(id) && !Object.hasOwn(PROFILES, id) && sigs.has(id)) { PROFILES[id] = p; systemNotes.set(id, [...(systemNotes.get(id) || []), READ_FAILED]); }
+  signatures.clear();
+  for (const [id, sig] of sigs) signatures.set(id, sig);
+  if (watching) watchSystems();
+}
+
+// ── A design system edited outside Baker is read again (D2; found fault, 2026-12-22) ──
+// One watcher per system folder (recursive; FSEvents on a Mac). A change other than in a dot path (.history, .chat.json,
+// .share.json, .publishing.json) reads that one system again, about 200 ms after the last event, in its turn after any write of
+// Baker's (systemTurn). A read that finds the folder as Baker last read it (its own write, already read) does nothing. The new
+// system replaces the old object, which a request already working keeps. A read that fails keeps the last good system and says
+// so in its notes; a watcher that can't start says once that changes made outside Baker show after a restart (F6). Nothing of
+// this is on a request's path, and nothing is sent to a page: an open editor keeps its draft, and its save of a part changed
+// meanwhile is refused (409) as before.
+const READ_FAILED = "A change made to it outside Claudesign can’t be read, so Claudesign still uses its last good version until the change is fixed.";
+const NOT_WATCHED = "Changes made to it outside Claudesign show after Claudesign is restarted.";
+const RELOAD_AFTER_MS = 200;
+const signatures = new Map(); // id → a hash of every file Baker reads in its folder (path, size, modification time), as last read
+const watchers = new Map(); // id → its watcher
+const unwatched = new Set(), toldUnwatched = new Set(); // systems whose watcher couldn't start; the ones the log already named
+const reloadTimers = new Map(), reloadQueued = new Set();
+let watching = false;
+/** What a system's folder holds, as a hash: every file outside dot paths, by path, size and modification time. */
+async function signatureOf(dir) {
+  const out = [];
+  const walk = async (rel) => {
+    const entries = await fs.readdir(path.join(dir, rel), { withFileTypes: true }).catch(() => []);
+    await Promise.all(entries.map(async (e) => {
+      if (e.name.startsWith(".")) return;
+      const at = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) return walk(at);
+      const st = await fs.stat(path.join(dir, at)).catch(() => null);
+      if (st) out.push(`${at}\0${st.size}\0${st.mtimeMs}`);
+    }));
+  };
+  await walk("");
+  return crypto.createHash("sha256").update(out.sort().join("\n")).digest("hex");
+}
+/** Watch every system folder Baker has read; a watcher already made is kept, one for a system no longer here is closed. The
+ *  watchers never keep the process alive. */
+function watchSystems() {
+  watching = true;
+  for (const [id, w] of watchers) if (!Object.hasOwn(PROFILES, id)) { w.close(); watchers.delete(id); }
+  for (const id of [...unwatched]) if (!Object.hasOwn(PROFILES, id)) unwatched.delete(id);
+  for (const id of Object.keys(PROFILES)) {
+    if (BUILT_IN.has(id) || watchers.has(id)) continue;
+    try {
+      const w = watch(path.join(PROFILE_DIR, id), { recursive: true }, (type, name) => changedOutside(id, name));
+      w.on("error", (e) => { w.close(); if (watchers.get(id) === w) watchers.delete(id); notWatched(id, e); });
+      w.unref();
+      watchers.set(id, w); unwatched.delete(id);
+    } catch (e) { notWatched(id, e); }
+  }
+  for (const id of unwatched) if (!(systemNotes.get(id) || []).includes(NOT_WATCHED)) systemNotes.set(id, [...(systemNotes.get(id) || []), NOT_WATCHED]);
+}
+function notWatched(id, e) {
+  unwatched.add(id);
+  if (!(systemNotes.get(id) || []).includes(NOT_WATCHED)) systemNotes.set(id, [...(systemNotes.get(id) || []), NOT_WATCHED]);
+  if (!toldUnwatched.has(id)) { toldUnwatched.add(id); console.warn(`[baker] design system "${id}": changes made outside Claudesign aren't watched (${e?.code || e?.message || e}); they show after a restart`); }
+}
+/** Stop watching (the last server closed, or the drain). */
+function unwatchSystems() {
+  watching = false;
+  for (const w of watchers.values()) w.close();
+  watchers.clear();
+  for (const t of reloadTimers.values()) clearTimeout(t);
+  reloadTimers.clear();
+}
+/** A watcher's event: a dot path is Baker's own record (history, chat, share, publish) and is not read. */
+function changedOutside(id, name) {
+  if (name != null && String(name).split(/[\\/]/).some((seg) => seg.startsWith("."))) return;
+  clearTimeout(reloadTimers.get(id));
+  const t = setTimeout(() => {
+    reloadTimers.delete(id);
+    if (reloadQueued.has(id)) return; // a read already waits its turn: it reads the folder as it is then
+    reloadQueued.add(id);
+    systemTurn(async () => { reloadQueued.delete(id); await reloadSystem(id); }).catch((e) => console.warn(`[baker] design system "${id}": it couldn’t be read again (${e?.message || e})`));
+  }, RELOAD_AFTER_MS);
+  t.unref();
+  reloadTimers.set(id, t);
+}
+/** Read one system again, in its turn. A folder gone (or renamed) outside Baker: the list is read again, as after a remove. */
+async function reloadSystem(id) {
+  if (BUILT_IN.has(id) || !watching) return;
+  const dir = path.join(PROFILE_DIR, id);
+  if (!Object.hasOwn(PROFILES, id)) return; // removed by Baker meanwhile: the list was read then
+  if (!existsSync(dir)) return reloadSystems();
+  const sig = await signatureOf(dir);
+  if (sig === signatures.get(id)) return; // as Baker last read it: its own write, already read, or nothing it reads changed
+  signatures.set(id, sig);
+  const kept = unwatched.has(id) ? [NOT_WATCHED] : [];
+  try {
+    const { profile, notes } = await readSystem(dir, id, { types: TYPES, under });
+    PROFILES[id] = profile; // a new object: a request that started with the old one keeps it
+    for (const n of notes) console.warn(`[baker] design system "${id}": ${n}`);
+    systemNotes.set(id, [...notes, ...kept]);
+    console.warn(`[baker] design system "${id}": read again after a change made outside Claudesign`);
+  } catch (e) {
+    console.warn(`[baker] design system "${id}": a change made outside Claudesign can't be read, so its last good version is kept (${e.message})`);
+    systemNotes.set(id, [...(systemNotes.get(id) || []).filter((n) => n !== READ_FAILED), READ_FAILED]);
+  }
 }
 // A packaged Baker keeps everything in the folder its user chose (the app passes it in BAKER_FILES and the rest): the
 // folders are made if they are not there, and the design systems that come with the app (BAKER_SEED) are copied in
@@ -4662,7 +4776,8 @@ const systemWriteWhy = (e) => (e?.code === "ENOSPC" ? WHY.full : ["EACCES", "EPE
 
 /** Take a folder that was written under a dot-name: check it, give it its name, read the systems again. Sends the answer.
  *  `origin`: { way, from? }, written into its baker.json (Baker's own file beside the system's, never under project/; D3, D6). */
-async function takeIn(res, incoming, name, origin, answer = {}) {
+async function takeIn(res, incoming, name, origin, answer = {}) { return systemTurn(() => takeInNow(res, incoming, name, origin, answer)); }
+async function takeInNow(res, incoming, name, origin, answer = {}) {
   const fail = async (code, why) => { await fs.rm(incoming, { recursive: true, force: true }); send(res, code, why); };
   const taken = await systemNameRefusal(name);
   if (taken) return fail(...taken);
@@ -4971,6 +5086,9 @@ async function copySystem(req, res, origin) {
 async function removeSystem(req, res, origin) {
   const body = await ownRequest(req, res, origin, ["id", "confirm,id"], 4096);
   if (!body) return;
+  return systemTurn(() => removeSystemNow(req, res, body));
+}
+async function removeSystemNow(req, res, body) {
   const id = typeof body.id === "string" && SYSTEM_ID.test(body.id) ? body.id : null;
   if (!id) return send(res, 400, "Bad request");
   if (BUILT_IN.has(id)) return send(res, 403, "It’s part of Claudesign.");
@@ -5202,6 +5320,9 @@ function systemPartSaid(id, rel) {
 async function saveSystem(req, res, origin) {
   const body = await ownRequest(req, res, origin, "base,files,id,note,release,remove,rootClasses", 6 * 1024 * 1024);
   if (!body) return;
+  return systemTurn(() => saveSystemNow(req, res, body));
+}
+async function saveSystemNow(req, res, body) {
   const id = typeof body.id === "string" && SYSTEM_ID.test(body.id) && Object.hasOwn(PROFILES, body.id) ? body.id : null;
   if (!id) return send(res, 404, "No such design system");
   const dir = path.join(PROFILE_DIR, id), indexFile = path.join(dir, "project", "design-system.json");
@@ -5994,7 +6115,8 @@ async function pulledSystem(req, res, origin) {
   json(res, { id, update: summary });
 }
 /** Put a fetched update in place. What was there before is kept beside it. */
-async function applyUpdate(id) {
+async function applyUpdate(id) { return systemTurn(() => applyUpdateNow(id)); }
+async function applyUpdateNow(id) {
   const pending = pendingUpdate.get(id);
   // B3 again as it is put in place: a system added meanwhile may have taken its name. Nothing is applied, and the update
   // still waits, so it can be discarded, or applied once the other system is renamed.
@@ -7560,7 +7682,7 @@ function track(req, res) {
   const done = () => { inflight.delete(entry); end(); };
   inflight.add(entry); res.once("finish", done); res.once("close", done);
 }
-const queuedWrites = () => [...screenWrites.values(), ...pictureWrites.values(), ...metaWrites.values(), ...planWrites.values(), ...pageMoves.values(), ...[...leavingPages.values()].flatMap((m) => [...m.values()].map((x) => x.done)), ...(setupWrites ? [setupWrites] : [])];
+const queuedWrites = () => [...systemTurnsPending, ...screenWrites.values(), ...pictureWrites.values(), ...metaWrites.values(), ...planWrites.values(), ...pageMoves.values(), ...[...leavingPages.values()].flatMap((m) => [...m.values()].map((x) => x.done)), ...(setupWrites ? [setupWrites] : [])];
 let drainAt = null; // { started, signal, requests, writes } at the first signal
 async function drain(signal) {
   const first = !drainAt;
@@ -7610,9 +7732,10 @@ export function startServer(port = 0, env = process.env) {
       track(req, res);
       handle(req, res, server.address()?.port ?? port, ctx).catch(() => { if (!res.headersSent) send(res, 500, WHY.other); }); // address() is null once close() was called, while a kept-open connection can still bring a request
     });
-    servers.add(server); server.once("close", () => servers.delete(server));
+    servers.add(server); server.once("close", () => { servers.delete(server); if (!servers.size) unwatchSystems(); }); // the watchers go with the last server
     server.once("error", reject);
     server.listen(port, ctx.bind, () => {
+      if (!watching) watchSystems(); // systems edited outside Baker are read again while a server listens
       setTimeout(() => refreshIfStale(MODELS).catch(() => {}), 0); // the model state's first check: after listening, never awaited (M2)
       resolve({ url: ctx.origin || `http://127.0.0.1:${server.address().port}`, port: server.address().port, auth: ctx.auth.mode, close: () => new Promise((r) => server.close(r)) });
     });

@@ -2261,11 +2261,13 @@ function resetAll(targets) {
 // is written from that value's frame. Its overrides are kept against that frame (a variant frame keeps its main's layer ids, so
 // the keys are the same), as the Claude canvas reads them (design-canvas.mjs, 50885f0).
 const fileFrames = () => (state.pages || []).flatMap((p) => p.sections.flatMap((x) => x.frames)).filter((f) => f.kind === "frame");
-/** The set of the component of this file named `name`, as Design's chooser reads it (§3.2), or null. */
-const bakerVariants = (name) => (name ? setOf(fileFrames(), name) : null);
+/** The set of the component of this file named `name`, as Design's chooser reads it (§3.2), or null. Asked for an instance (wrap), null
+ *  when it is a design system's (SRC): a system's component of the same name has none of the file's variants. Without it, a value
+ *  chosen on a system's TabBar put the file's content in it, and the next open the system's (found fault, 2026-12-22). */
+const bakerVariants = (name, wrap = null) => (name && !wrap?.hasAttribute("data-bk-src") ? setOf(fileFrames(), name) : null);
 /** The value an instance shows (its data-bk-variant, the default when it has none or names a value gone), or null: no set. */
 function variantOf(wrap) {
-  const set = bakerVariants(wrap.getAttribute(INSTANCE));
+  const set = bakerVariants(wrap.getAttribute(INSTANCE), wrap);
   return set ? shownOption(set, wrap.getAttribute(VARIANT_ATTR)).option.value : null;
 }
 /** The screen an instance is written from: the frame of the value it shows, else its component's own. */
@@ -2328,7 +2330,7 @@ const screenOfEl = (el) => state.screens.find((s) => s.doc === el.ownerDocument)
 /** What a Baker-made instance showing a variant is read against (Reset, its overrides): that frame as its instances were written
  *  from. Null for the default, or no set: the component itself is. */
 function variantBodyOf(wrap) {
-  const set = bakerVariants(wrap.getAttribute(INSTANCE));
+  const set = bakerVariants(wrap.getAttribute(INSTANCE), wrap);
   if (!set) return null;
   const { option } = shownOption(set, wrap.getAttribute(VARIANT_ATTR)), source = option.frame !== set.main && state.screens.find((s) => s.file === option.frame);
   return source ? fromBodyIn(screenOfEl(wrap), source) : null;
@@ -2338,7 +2340,7 @@ function variantBodyOf(wrap) {
  *  variants); those left out are counted and said once (REPLACED). The value it shows writes nothing (V11). The default takes
  *  data-bk-variant away. */
 function chooseVariant(screen, wrap, value) {
-  const name = wrap.getAttribute(INSTANCE), set = bakerVariants(name), prop = set?.props[0], to = prop?.options.find((o) => o.value === value);
+  const name = wrap.getAttribute(INSTANCE), set = bakerVariants(name, wrap), prop = set?.props[0], to = prop?.options.find((o) => o.value === value);
   if (!to || variantOf(wrap) === value) return;
   const target = state.screens.find((s) => s.file === to.frame), from = variantBodyOf(wrap) || fromBodyIn(screen, componentNamed(name));
   if (!target || !from) return;
@@ -2517,7 +2519,7 @@ function renameProperty(f, raw) {
  *  a Baker-made component's, its variant frame (§4: variantBodyOf, when that component has a set). Else the component itself. */
 function resetBaseOf(screen, wrap, master) {
   const from = fromBodyIn(screen, master);
-  if (typeof bakerVariants === "function" && typeof variantBodyOf === "function" && bakerVariants(wrap.getAttribute(INSTANCE))) return variantBodyOf(wrap) || from;
+  if (typeof bakerVariants === "function" && typeof variantBodyOf === "function" && bakerVariants(wrap.getAttribute(INSTANCE), wrap)) return variantBodyOf(wrap) || from;
   const found = state.engine?.nodeFor(wrap);
   return found && found.root === wrap ? variantBase(state.engine, from, variantValues(state.engine, wrap, found.node)) : from;
 }
@@ -2527,7 +2529,7 @@ function resetBaseOf(screen, wrap, master) {
 function resetFill(screen, wrap, master, base, next) {
   fillInstance(wrap, base, next);
   const from = fromBodyIn(screen, master);
-  if (base === from || (typeof bakerVariants === "function" && bakerVariants(wrap.getAttribute(INSTANCE)))) return;
+  if (base === from || (typeof bakerVariants === "function" && bakerVariants(wrap.getAttribute(INSTANCE), wrap))) return;
   const o = overridesOf(wrap, from);
   if (Object.keys(o).length) wrap.setAttribute(OVERRIDES, JSON.stringify(o)); else wrap.removeAttribute(OVERRIDES);
 }
@@ -2917,7 +2919,7 @@ function componentNameFrom(name, taken = new Set(componentFrames().map((f) => f.
 function componentsHeld(root, seen = new Set()) {
   for (const w of [root, ...root.querySelectorAll(`[${INSTANCE}]`)]) {
     const n = w.getAttribute?.(INSTANCE);
-    if (!n || seen.has(n)) continue;
+    if (!n || seen.has(n) || w.hasAttribute("data-bk-src")) continue; // SRC: a system's, never the file's component of that name
     seen.add(n);
     const m = componentNamed(n);
     if (m) componentsHeld(m.doc.body, seen);
@@ -3039,6 +3041,7 @@ async function createFromLayer(item, screen, el) {
     // The place: the first instance, in the layer form, with no overrides, its own id (§3.1). Its states follow where identical.
     const wrap = place.cloneNode(true);
     wrap.setAttribute(INSTANCE, name);
+    for (const a of ["data-bk-src", "data-bk-variant"]) wrap.removeAttribute(a); // made of an instance: the old one's source and variant aren't the new component's (asInstanceOf); its main holds them
     // Tied by its main's key as the layer form is, so it is filled as an instance already in that form: its own attributes are its
     // main's, not overrides (a model's placeholder's own become overrides; suite42: aria-label “Main” was one).
     const key = rootKeyOf(master.doc.body);
@@ -3101,11 +3104,12 @@ const REPLACE_WORDS = {
 /** What Replace acts on: the selected layers, or the one selected. */
 const replaceTargets = () => (state.multi?.length > 1 ? state.multi : state.sel ? [state.sel] : []);
 /** The components a list of layers can be replaced with, sorted by name: not one that would hold itself (a layer in its own main,
- *  or in a main it holds), nor the one every selected layer is already an instance of. */
+ *  or in a main it holds), nor the one every selected layer is already an instance of (a design system's component of the same name,
+ *  SRC, is another one). */
 function pickable(list = replaceTargets()) {
   return componentFrames().filter((f) => {
     const master = state.screens.find((s) => s.file === f.file);
-    if (!master || list.every((m) => m.el?.getAttribute(INSTANCE) === f.component)) return false;
+    if (!master || list.every((m) => m.el?.getAttribute(INSTANCE) === f.component && !m.el.hasAttribute("data-bk-src"))) return false;
     return !list.some((m) => { const own = frameOf(m.item.frame.screen.file)?.component; return own && (own === f.component || componentsHeld(master.doc.body).has(own)); });
   }).sort((a, b) => a.component.localeCompare(b.component));
 }
@@ -3144,7 +3148,10 @@ function asInstanceOf(el, body, name) {
   }
   let lost = 0;
   const copy = el.cloneNode(true);
-  copy.removeAttribute(OVERRIDES); // an instance swapped: its old overrides are of another component's keys
+  // An instance swapped is the new component's alone: its old overrides are of another component's keys, and its old source (SRC) and
+  // variant (VARIANT_ATTR) are the old one's. Kept, a system's instance made one of the file's components was still read as the
+  // system's: its screen's saves were refused, or it opened as the system's component of that name (found fault, 2026-12-22).
+  for (const a of [OVERRIDES, "data-bk-src", "data-bk-variant"]) copy.removeAttribute(a);
   const match = (a, b) => {
     a.setAttribute(OF, b.getAttribute(OF));
     if (a !== copy) { a.removeAttribute(LAYER); a.removeAttribute(INSTANCE); }
@@ -12277,8 +12284,9 @@ function manyParts(list) {
   // A component's properties, when they are all the same component.
   const found = layers.map(({ el }) => state.engine.nodeFor(el));
   const schema = found.every((f, i) => f && f.root === layers[i].el && f.node === found[0].node);
-  // Instances of one component with a set made by hand (§4.5): a Variant row each, first, merged as the others (Mixed).
-  const one = layers[0].el.getAttribute(INSTANCE), bset = one && layers.every(({ el }) => el.getAttribute(INSTANCE) === one) ? bakerVariants(one) : null;
+  // Instances of one component with a set made by hand (§4.5): a Variant row each, first, merged as the others (Mixed); none with a
+  // design system's instance of that name among them (SRC).
+  const one = layers[0].el.getAttribute(INSTANCE), bset = one && layers.every(({ el }) => el.getAttribute(INSTANCE) === one) ? bakerVariants(one, layers.find(({ el }) => el.hasAttribute("data-bk-src"))?.el) : null;
   // An instance's rows are its chooser's, as for one (spec §3B); a part of another instance is off with C17's words, so the
   // shared row is off with them (F7).
   const props = (i) => { const { screen, el } = layers[i], node = schema ? found[i].node : null, values = node ? state.engine.read(el, node) : {}, part = partOfInstance(el), off = part ? PART_OF(part.getAttribute(INSTANCE)) : "";
@@ -12769,7 +12777,7 @@ function drawRight(right) {
   const found = propsEl ? state.engine.nodeFor(propsEl) : null, hasProps = !!found && found.root === propsEl && found.node.props.length > 0;
   const propsOff = !hasProps || !layer.instance ? "" : part ? PART_OF(part.getAttribute(INSTANCE)) : goneHere(wrap) ? SYSTEM_MISSING.off(goneSaid()) : removedHere(wrap) ? REMOVED_WORDS.props(wrap.getAttribute(INSTANCE), systemSaid()) : propsEl !== el ? OLDER_FORM(wrap.getAttribute(INSTANCE)) : ""; // part 2 §5.1: shown, off
   // A Baker-made component's set (§4.5): its Variant row first in the same section, off as the props file's rows are.
-  const bset = layer.instance && !isDrawn(el) ? bakerVariants(wrap.getAttribute(INSTANCE)) : null;
+  const bset = layer.instance && !isDrawn(el) ? bakerVariants(wrap.getAttribute(INSTANCE), wrap) : null;
   const bOff = !bset ? "" : part ? PART_OF(part.getAttribute(INSTANCE)) : ofMain && formOf(wrap, fromBodyIn(screen, ofMain)) === "wrap" ? OLDER_FORM(wrap.getAttribute(INSTANCE)) : "";
   const propsSection = (hasProps || bset) && (() => { const values = hasProps ? state.engine.read(propsEl, found.node) : {}; return figSection("Properties", [...(bset ? variantControl(screen, wrap, bset, bOff) : []), ...(!hasProps ? [] : (layer.instance ? chooserProps(found.node) : found.node.props).flatMap((p) => propControl(screen, propsEl, found.node, p, values[p.name], propsOff)))]); })();
   if (propsSection && layer.instance) out.push(propsSection);

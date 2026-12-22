@@ -4,6 +4,7 @@
 import { Canvas, HEADING_H } from "./canvas.js";
 import { DEVICE, useProfile, parseScreen, serialize, createFrame, destroyFrame, play, tapFrame, linkBoxes, linkOf, linkMap, frameCurrent, renderFrame, snapshot, restoreElement, hitTest, rectOf, rectsOf, stylesOf, inspectOf, inheritedOf, shownOf, absBoxOf, fontsOf, tokensOf, preview, measure, editText, caretText, stopText, finishText, pressPending, holdTap, pressDone, typeText, giveKeyboard, onStrayKeys, onFinishing, watchLayout, layoutRunsWith, layoutSettled, drawnOf, onFrameDrawn, onFrameBlocked, onFrameUnloaded, onFileDrag } from "./frames.js";
 import { screenNames, readable } from "./names.mjs";
+import { assetPaths } from "./picture-path.mjs"; // a file's own picture named relative, as the canvas draws it
 import { cut28, nameList, pictureShown, pictureEntry } from "./missing-words.mjs"; // the list rule and words Shell's zip and Duplicate lines share
 import { kindsSaid, kindEntryOk, picturesSaid } from "./missing-words.mjs"; // ⌘E's change and held entries, beside its pictures; its picture sentence, shared with the ChatGPT Site's line
 import { SYSTEM_GONE, SHARED_GONE } from "./system-gone-words.mjs"; // a missing design system's words, shared with the library
@@ -17,7 +18,7 @@ import { webPages as makeWebPages, BUTTON as ADD, droppedOf as droppedWeb } from
 import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
 import { icon, ICONS } from "./icons.js";
 import { viewRect, zoomOf } from "./view-rect.js";
-import { INSTANCE, SRC, OF, OVERRIDES, VARIANT as VARIANT_ATTR, COMPONENT_NAME, keptAcross, overridesOf, fillInstance, detach, instancesIn as allInstancesIn, keyedMarkup, onlyText, partByKey, ownerOf, isPlaceholder, hasOwnContent, formOf, isPlace, rootKeyOf, rootOf as oneTopOf } from "./instances.js";
+import { INSTANCE, SRC, OF, OVERRIDES, VARIANT as VARIANT_ATTR, COMPONENT_NAME, keptAcross, overridesOf, fillInstance, detach, lookAsWritten, instancesIn as allInstancesIn, keyedMarkup, onlyText, partByKey, ownerOf, isPlaceholder, hasOwnContent, formOf, isPlace, rootKeyOf, rootOf as oneTopOf } from "./instances.js";
 import { classesOf, partsOf, fitOf } from "./fit.js";
 import { checkLine } from "./check-words.mjs";
 import { markdown } from "./reading.js";
@@ -929,8 +930,15 @@ async function closeTab(ref, { quiet = false } = {}) {
 const DS = "ds:";
 const systemEditors = new Map(); // id → its editor
 async function openSystemNow(id) {
-  // One this page has not heard of yet (added a moment ago, or from elsewhere): ask the server again before giving up.
-  if (!state.profiles.some((p) => p.id === id)) { await refreshProjects().catch(() => {}); if (!state.profiles.some((p) => p.id === id)) return; }
+  // One this page has not heard of yet (added a moment ago, or from elsewhere): ask the server again before giving up. One still
+  // not listed (gone between its pull and the open) is said where the designer is, never a silent stay (F6), in Go to main's words
+  // for the same case (GO_MAIN.noSystem; ux, 2026-12-21): its name if known before the list was read again, cut at 28 characters,
+  // the whole in the tooltip. Returns false then, so a caller that says its own words (goToMain) says nothing more.
+  if (!state.profiles.some((p) => p.id === id)) {
+    const name = systemEditors.get(id)?.name?.() || state.profiles.find((p) => p.id === id)?.name || "";
+    await refreshProjects().catch(() => {});
+    if (!state.profiles.some((p) => p.id === id)) { notify(GO_MAIN.noSystem(name ? cut28(name, true) : "This design system"), null, null, name.length > 28 ? GO_MAIN.noSystem(name) : ""); return false; }
+  }
   stash();
   const was = state.view;
   state.view = "system"; state.system = id;
@@ -1911,6 +1919,19 @@ function shownMainOf(wrap, name, flow = state.flow) {
   shownMains.set(wrap, { html, key, main });
   return main;
 }
+/** A system main's markup, parsed. */
+const systemBodyOf = (markup) => new DOMParser().parseFromString(`<!doctype html><body>${markup}</body>`, "text/html").body;
+/** The version a system instance's own changes are saved against (writeOutComponents): the one it shows with the changes it has
+ *  stored; with changes not stored yet (a choice made since), of the file's copy and the version drawn since, the one it differs
+ *  less from. One version only (a first insert, or the copy alone): that one. */
+function systemSavedMain(wrap, flow = state.flow) {
+  const name = wrap.getAttribute(INSTANCE), d = flow && systemDrawnOf(flow, name), c = flow && systemCopiesOf(flow)[name];
+  if (!d || !c || d.version === c.version) return d || c || null;
+  if (showsVersion(wrap, d.markup)) return d;
+  if (showsVersion(wrap, c.markup)) return c;
+  const size = (m) => JSON.stringify(overridesOf(wrap, systemBodyOf(m.markup))).length;
+  return size(d) <= size(c) ? d : c;
+}
 /** A system component's main as a component is read here: { doc, system: true, component }, its body the markup it is drawn from
  *  (library.js systemMainOf, or the version an instance shows: shownMainOf), one object a version, so what is cached against a main
  *  (savedBody, fromBody) stays right. */
@@ -2179,16 +2200,22 @@ function fillPlaceholders(screen, notes = null) {
  *  changed elsewhere (a pull from the Claude canvas) reaches its instances. Returns how many changed. */
 function followComponents(screen, notes = null) {
   let n = 0;
+  // An element as its attributes in any order and its nodes read: a fill compared with what was there.
+  const canonNode = (x) => (x.nodeType === 3 ? x.nodeValue : x.nodeType !== 1 ? "" : `<${x.localName}${[...x.attributes].map((a) => [a.name, a.value]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => ` ${k}="${v}"`).join("")}>${[...x.childNodes].map(canonNode).join("")}</${x.localName}>`);
   for (const wrap of instancesIn(screen.doc)) {
     const master = sourceOf(wrap); // the frame of the variant it shows (§4.5), else its component
-    if (!master || master === screen || isPlaceholder(wrap) || hasOwnContent(wrap, savedBody(master)) || wrap.parentElement?.closest(`[${INSTANCE}]`)) continue; // its own layers inside: never written over (D4)
-    const was = wrap.outerHTML, edges = edgeless(wrap), kids = [...wrap.childNodes];
+    if (!master || master === screen || isPlaceholder(wrap) || hasOwnContent(wrap, savedBody(master)) || wrap.parentElement?.closest(`[${INSTANCE}]`) || lookAsWritten(wrap)) continue; // its own layers inside: never written over (D4); a system instance saved before its own changes were stored keeps its look (C8)
+    const was = wrap.outerHTML, edges = edgeless(wrap), kids = [...wrap.childNodes], attrs = [...wrap.attributes].map((a) => [a.name, a.value]), sameAs = canonNode(wrap);
     const filled = fillInstance(wrap, savedBody(master), overridesOf(wrap, null)), put = sameId(screen, wrap, filled.el); // in the form it is in: opening converts nothing (C8, Q-c)
     if (filled.lost.length) notes?.push({ screen, name: wrap.getAttribute(INSTANCE), n: filled.lost.length, el: filled.el, keys: filled.lost }); // kept in its overrides, applied to no part: said (F6), whether or not anything else follows
     // Nothing follows: its own nodes go back, so the screen's layers, the session ids and a selection inside it stay on live nodes
     // (C7, C17), as a write-out does (suite43: a screen kept through a re-read had its layers on the fill's nodes, and a select of
     // an inner part climbed to the instance). So is a fill that differs only in the white space at its edges (suite38).
     if (put.outerHTML === was || (put === wrap && edgeless(put) === edges)) { if (put === wrap) wrap.replaceChildren(...kids); continue; }
+    // So is one that differs only in the order of its attributes (an instance written by hand, a model or another tool): the same
+    // element, so its attributes go back in their own order and nothing is unsaved (C8; qa on 972c95e: a file opened with its
+    // instance's data-layer before data-bk-instance showed unsaved with nothing to undo).
+    if (put === wrap && canonNode(put) === sameAs) { for (const a of [...wrap.attributes]) wrap.removeAttribute(a.name); for (const [k, v] of attrs) wrap.setAttribute(k, v); wrap.replaceChildren(...kids); continue; }
     n++;
   }
   return n;
@@ -2326,6 +2353,19 @@ function writeOutComponents() {
         const o = overridesOf(wrap, fromBody(master));
         if (Object.keys(o).length) wrap.setAttribute(OVERRIDES, JSON.stringify(o)); else wrap.removeAttribute(OVERRIDES);
       }
+    }
+  }
+  // A design system's instances the same: each one saved says what it changes on the version it shows (systemSavedMain), so the
+  // take reads it as showing that version (showsVersion), and an open (followComponents) or an export (drawInstances) fills it
+  // from the file's copy with its own changes kept. Without it a first insert with a choice in the Insert card's foot was refused
+  // at the save, and a choice made in Design's Properties went back at the next open (found fault, 2026-12-22, check-library rows 3, 6).
+  for (const other of state.screens) {
+    if (!other.touched || serialize(other) === other.saved) continue;
+    for (const wrap of other.doc.querySelectorAll(`[${INSTANCE}][${SRC}="system"]`)) {
+      const main = systemSavedMain(wrap), body = main && systemBodyOf(main.markup);
+      if (!body || wrap.parentElement?.closest(`[${INSTANCE}]`) || hasOwnContent(wrap, body)) continue; // its own layers inside: kept as written (D4)
+      const o = overridesOf(wrap, body);
+      if (Object.keys(o).length) wrap.setAttribute(OVERRIDES, JSON.stringify(o)); else wrap.removeAttribute(OVERRIDES);
     }
   }
   // Said once per instance in a session (Q2): the ones that keep the older form because their wrap has a style or class of its own.
@@ -3282,7 +3322,11 @@ function edit(screen, el, label, change, then = null, quiet = false) { // return
   // A layer the change added is named before "after" is taken, so a redo puts it back with that id, not another (C4 part 5).
   screen.layers = null; stampLayers(screen, true); screen.layers = null;
   state.history.length = state.done;
-  state.history.push({ screen, id, before, after: snapshot(screen, el), label, group, ...(quiet === true ? { quiet: true } : {}) }); // drawn quietly, it is undone and redone quietly (quietOf)
+  // The layer the change selects inside what it wrote (an insert, a paste, a duplicate, a drop: then) is kept by id, so a redo
+  // selects it again as the step did (C7, H1: Figma's redo of an insert selects the layer it puts back).
+  let under = false; for (let n = then?.parentElement; n && !under; n = n.parentElement) under = n === el;
+  const after = snapshot(screen, el), selects = under ? idOf(screen, then) : null;
+  state.history.push({ screen, id, before, after, label, group, ...(quiet === true ? { quiet: true } : {}), ...(selects ? { selects } : {}) }); // drawn quietly, it is undone and redone quietly (quietOf)
   state.done++;
   const n = follow(screen, anchorId, anchorWas, group);
   if (n) batch ? (batch.states += n) : notify(alsoIn(n));
@@ -4575,6 +4619,7 @@ function vet(screen, html) {
   t.innerHTML = /<!doctype|<html[\s>]|<body[\s>]/i.test(html) ? new DOMParser().parseFromString(html, "text/html").body.innerHTML : html;
   for (const n of [...t.content.childNodes]) if (n.nodeType === 8) n.remove();
   if (t.content.querySelector("script, link, meta, base, iframe, frame, object, embed")) throw new Error("it contains a script or an embedded document");
+  assetPaths(t.content); // a file's own picture named relative (assets/<name>) is taken as /_asset/<name>, the address the canvas draws (picture-path.mjs)
   for (const el of t.content.querySelectorAll("*")) {
     for (const a of el.attributes) {
       const name = a.name.toLowerCase();
@@ -7888,7 +7933,8 @@ async function goToMain(name, button = null) {
   // list is read again once, and a system still not in it is said here (F6).
   if (!state.profiles.some((p) => p.id === a.system.id)) await refreshProjects().catch(() => {});
   if (!state.profiles.some((p) => p.id === a.system.id)) return void notify(GO_MAIN.noSystem(sys));
-  await whileBusy(button, () => openSystem(a.system.id)); // busy after 180 ms, at the same width (F5)
+  const opened = await whileBusy(button, () => openSystem(a.system.id)); // busy after 180 ms, at the same width (F5)
+  if (opened === false) return; // not listed after all: openSystemNow said so, and one press shows one toast (ux, 2026-12-21)
   if (state.view !== "system" || state.system !== a.system.id) return void notify(GO_MAIN.notOpened(sys)); // never a silent press (F6, F7)
   systemEditors.get(a.system.id)?.show("components", name);
 }
@@ -7936,14 +7982,21 @@ function undoNow() {
 }
 
 function redoNow() {
+  // What a redone step puts back, and what it selects: the layer its step selected (selects), as the step did, unless it is
+  // drawn quietly or is the model's (C6); else as before (the selection kept on its layer, putBack).
+  const redone = (step) => {
+    const put = putBack(step.screen, step.id, step.after), id = !quietOf(step) && step.selects;
+    const n = id && [put, ...put.querySelectorAll("*")].find((x) => step.screen.ids.get(x) === id);
+    return n ? [n, true] : [put, false];
+  };
   commitEdit();
   if (state.done >= state.history.length) return;
   if (pageBusy) return void notify(PAGE_BUSY);
   const moved = (state.history.moved ||= new Set());
   if (state.history[state.done].pageStep) return void (moved.add(state.history[state.done]), pageStep(state.history[state.done++], true));
   let step = state.history[state.done++]; moved.add(step);
-  refresh(step.screen, putBack(step.screen, step.id, step.after), false, step.quiet || (BY_MODEL.test(step.label || "") ? "model" : false)); startEffect(step, true); wroteFrom(step, true);
-  while (step.group && state.done < state.history.length && state.history[state.done].group === step.group) { step = state.history[state.done++]; moved.add(step); refresh(step.screen, putBack(step.screen, step.id, step.after), false, quietOf(step)); startEffect(step, true); wroteFrom(step, true); }
+  refresh(step.screen, ...redone(step), step.quiet || (BY_MODEL.test(step.label || "") ? "model" : false)); startEffect(step, true); wroteFrom(step, true);
+  while (step.group && state.done < state.history.length && state.history[state.done].group === step.group) { step = state.history[state.done++]; moved.add(step); refresh(step.screen, ...redone(step), quietOf(step)); startEffect(step, true); wroteFrom(step, true); }
 }
 /** A "Followed" step undone or redone: its instances show its component as they were written from then, or to (fromBody). */
 function wroteFrom(step, forward) { if (step.restored) queueNotice(); if (step.from) step.from.master.writtenFrom = forward ? step.from.after : step.from.before; if (step.shown) shownAgain(step.shown, forward); if (step.system) { setDrawn(step.system.flow, step.system.name, forward ? step.system.after : step.system.before); queueMicrotask(() => renderNotice(step.system.flow)); } } // an Update from the system: what it is drawn from, with its screens (part 2 §2)

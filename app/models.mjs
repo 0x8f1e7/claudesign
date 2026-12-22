@@ -861,7 +861,7 @@ export function claudeIdentity() {
 // or a private endpoint. The fingerprint is a salted SHA-256 of the email, cut to 128 bits: it tells two accounts apart and
 // cannot be read back, though someone who already has an email can test it against a fingerprint (named in the build's report).
 const ACCOUNT = /^[0-9a-f]{32}$/;
-const fingerprintOf = (email) => (typeof email === "string" && email.trim() ? crypto.createHash("sha256").update(`baker/claude-account/1\n${email.trim().toLowerCase()}`).digest("hex").slice(0, 32) : null);
+export const fingerprintOf = (email) => (typeof email === "string" && email.trim() ? crypto.createHash("sha256").update(`baker/claude-account/1\n${email.trim().toLowerCase()}`).digest("hex").slice(0, 32) : null);
 /** The fingerprint of the account a check found signed in, or null: not signed in, signed in with no email (a key), the check
  *  failed or not made yet, models off, or a check of another program. */
 const signedInAccount = (c) => (c && !c.off && c.installed === true && c.signedIn === true && c.bin === claudeAuthBin() && !programOff(claudeAuthBin(), "claude") ? fingerprintOf(c.email) : null);

@@ -22,7 +22,7 @@ export async function copySystem({ post, refusal, withReason, system }) {
     try { res = await post("/api/system/copy", { id: system.id, name: `${system.name} ${tail}`.slice(0, 60) }); }
     catch { return { why: withReason(lead, NO_ANSWER) }; }
     if (res.status === 409) continue; // the name is taken: the next
-    if (!res.ok) { const said = await refusal(res); return { why: withReason(lead, SAID.includes(said) ? said : BY_STATUS[res.status] || ELSE) }; }
+    if (!res.ok) { const held = res.headers?.get?.("x-baker-reason") === "held", said = await refusal(res); return { why: withReason(lead, held || SAID.includes(said) ? said : BY_STATUS[res.status] || ELSE) }; } // held: the server's sentence names the file
     const out = await res.json().catch(() => null);
     if (!out?.created) return { why: withReason(lead, ELSE), unread: true }; // a 200 that can't be read: the caller reads its list again
     return { created: out.created, name: out.name || `${system.name} ${tail}` };

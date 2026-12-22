@@ -152,6 +152,11 @@ export const isPlaceholder = (el) => el.hasAttribute(INSTANCE) && !el.hasAttribu
  *  designer detaches it or replaces it with the component (ux, 2026-12-21). isPlaceholder stays as it is; its callers ask this.
  *  body: its component's body, when known. A component whose body is words alone fills a wrap with words alone, which is that
  *  component's instance, not words of its own. */
+/** A design system's instance saved before Baker stored its own changes (no data-bk-overrides at all): its look as written is
+ *  its own, so an open and an export leave it as it is and never fill it from the file's copy, and its next save stores what it
+ *  differs in as its overrides (app.js writeOutComponents). A model's change made in place is kept the same way (owner, 2026-12-22,
+ *  “Keep the look”). One rule for the page (followComponents) and the server (instance-fill.mjs drawInstances). */
+export const lookAsWritten = (wrap) => wrap.getAttribute(SRC) === "system" && !wrap.hasAttribute(OVERRIDES);
 export function hasOwnContent(el, body = null) {
   if (!el.hasAttribute(INSTANCE) || el.hasAttribute(OF)) return false;
   const keyedIn = (n) => [...n.children].some((c) => c.hasAttribute(OF) || keyedIn(c));

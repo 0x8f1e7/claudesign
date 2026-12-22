@@ -65,7 +65,9 @@ const DEVICES = [
   { id: "tablet", name: "Tablet", width: 768, height: 1024, rootStyle: {} },
   { id: "desktop", name: "Desktop", width: 1440, height: 900, rootStyle: {} },
 ];
-const str = (v, max) => (typeof v === "string" && v.trim() && v.trim().length <= max && !/[\u0000-\u001f<>]/.test(v) ? v.trim() : null);
+// A name as the system wrote it, with control characters (C0, DEL, C1) taken out before it is trimmed: one made only of them is
+// empty and gets the usual fallback, never an invisible name (W3).
+const str = (v, max) => { if (typeof v !== "string") return null; const t = v.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim(); return t && t.length <= max && !/[<>]/.test(t) ? t : null; };
 // Frames load from Baker only (their own policy refuses the rest). A remote @import would also hold up
 // the stylesheet, so it is taken out of what is served; a remote url(…) is left and reported.
 // The whole statement, to its own ";": the address may be quoted and hold a ";" itself (fonts.googleapis.com/css2?family=Inter:wght@400;500).

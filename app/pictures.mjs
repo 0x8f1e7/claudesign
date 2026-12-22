@@ -13,10 +13,11 @@
 
 import crypto from "node:crypto";
 import { runsCode, readRefs, readCss } from "./renderer/src/strip-code.mjs";
+import { PICTURE_NAME_SOURCE } from "./renderer/src/picture-path.mjs";
 
 /** A picture's largest size: 10 MB (decision 4). */
 export const PICTURE_MAX = 10 * 1024 * 1024;
-const NAME_SOURCE = String.raw`[a-z0-9]+(?:-[a-z0-9]+)*-[a-f0-9]{16}\.(?:png|jpg|gif|webp|svg)`;
+const NAME_SOURCE = PICTURE_NAME_SOURCE; // one rule with the page (picture-path.mjs)
 /** A stored picture's name: flat, [a-z0-9.-], at most 62 characters. */
 export const PICTURE_NAME = new RegExp(`^${NAME_SOURCE}$`);
 /** What each kind is served as. */
@@ -101,26 +102,31 @@ export function pictureName(bytes, originalName) {
 /** Where the server serves a picture, and how a screen names it: PICTURE_PATH + name. */
 export const PICTURE_PATH = "/_asset/";
 const ASSET_REF = /(?<![\w.~:/%-])\/_asset\/([a-z0-9.-]+)/g;
+// { bare: true }: also the file's own folder named relative, assets/<name> or ./assets/<name>, as a model or a paste may write it.
+// It is read as /_asset/<name> is: whole, with nothing of an address before it, so ../assets/, /assets/, a path or a host before
+// it is never one (it leaves the file's folder, or names something else) and stays as written. Readers that carry or say a
+// file's pictures (⌘E, a save) take it; the default is /_asset/ alone.
+const BARE_REF = /(?<![\w.~:/%-])(?:\/_asset\/|(?:\.\/)?assets\/)([a-z0-9.-]+)/g;
 /** The address a screen uses for a stored picture. */
 export const pictureSrc = (name) => PICTURE_PATH + name;
 
-/** html with each picture's whole address (/_asset/<name>) replaced by to(name) (a string), or kept where to(name) gives nothing.
- *  Only names of the store's form (PICTURE_NAME) are offered. */
-export function replacePictureRefs(html, to) {
-  return String(html).replace(ASSET_REF, (all, name) => { const by = PICTURE_NAME.test(name) ? to(name) : null; return typeof by === "string" && by ? by : all; });
+/** html with each picture's whole address (/_asset/<name>; with bare, also assets/<name> and ./assets/<name>) replaced by
+ *  to(name) (a string), or kept where to(name) gives nothing. Only names of the store's form (PICTURE_NAME) are offered. */
+export function replacePictureRefs(html, to, { bare = false } = {}) {
+  return String(html).replace(bare ? BARE_REF : ASSET_REF, (all, name) => { const by = PICTURE_NAME.test(name) ? to(name) : null; return typeof by === "string" && by ? by : all; });
 }
 /** Every picture a screen names, each once, in the order first named: the names of the store's form. */
-export function pictureRefs(html) {
+export function pictureRefs(html, opts) {
   const seen = new Set();
-  replacePictureRefs(html, (name) => { seen.add(name); return null; });
+  replacePictureRefs(html, (name) => { seen.add(name); return null; }, opts);
   return [...seen];
 }
 
 /** How the designer knows a picture a screen names: the alt of the first <img> whose address it is, as shownName cleans it, or
  *  null when there is none (a background, a srcset only, an empty alt). For the page's words about a picture that is missing. */
-export function pictureShown(html, name) {
+export function pictureShown(html, name, opts) {
   for (const tag of String(html).match(/<img\b[^>]*>/gi) || []) {
-    if (!replacePictureRefs(tag, (n) => (n === name ? "\u0000" : null)).includes("\u0000")) continue;
+    if (!replacePictureRefs(tag, (n) => (n === name ? "\u0000" : null), opts).includes("\u0000")) continue;
     const m = tag.match(/[\s"'/]alt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
     const alt = m ? readRefs(m[1] ?? m[2] ?? m[3] ?? "") : "";
     const shown = shownName(alt);

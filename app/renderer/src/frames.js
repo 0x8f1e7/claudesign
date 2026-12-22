@@ -7,6 +7,7 @@
 // to hit-test a point and measure elements, and maps the ids back to source elements.
 
 import { isText } from "./layers.js";
+import { assetPaths } from "./picture-path.mjs";
 import { ADDRESS, cleanDrawn } from "./drawn.js";
 import { LAYOUT_KINDS, sideMarginsOf } from "./layout.js";
 
@@ -1377,6 +1378,9 @@ function frameMarkup(screen, theme, token) {
     b[i].setAttribute("data-bk-id", id);
     if (!el.textContent.trim() && isText(el)) b[i].setAttribute("data-bk-empty", ""); // a text emptied by hand: see EMPTY_TEXT
   });
+  // A file's own picture named relative (assets/<name>, ./assets/<name>) would resolve against the <base> below to no route: in
+  // this copy only it names /_asset/<name>, so it draws; the screen's source and its file keep what they say (C8).
+  assetPaths(copy);
   const root = copy.documentElement;
   if (PROFILE.themes) root.setAttribute(PROFILE.themes.attr, theme);
   for (const [name, value] of Object.entries(DEVICE.rootStyle)) root.style.setProperty(name, value);

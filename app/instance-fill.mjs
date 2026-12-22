@@ -25,7 +25,7 @@ function moduleUrl(file) {
   return url;
 }
 const I = await import(moduleUrl("instances.js")), L = await import(moduleUrl("layers.js"));
-const { INSTANCE, VARIANT, fillInstance, overridesOf, isPlaceholder, hasOwnContent } = I;
+const { INSTANCE, VARIANT, fillInstance, overridesOf, isPlaceholder, hasOwnContent, lookAsWritten } = I;
 /** A linked instance of the file's design system's component carries data-bk-src="system" (canvas-ds-library-contract.md §2,
  *  owner 2026-12-20, 3C): it is filled only from the file's copy, never from a frame; one without it only from a frame. */
 export const { SRC } = I;
@@ -276,7 +276,7 @@ export function drawInstances(html, { file, frames = [], htmlOf, rule = {}, copi
   // in; one whose markup comes out the same (or differs only in the white space at its edges) keeps its own nodes.
   for (const wrap of instancesIn()) {
     const master = sourceOf(wrap), mbody = masterBody(master);
-    if (!mbody || isPlaceholder(wrap) || hasOwnContent(wrap, mbody) || wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
+    if (!mbody || isPlaceholder(wrap) || hasOwnContent(wrap, mbody) || wrap.parentElement?.closest(`[${INSTANCE}]`) || lookAsWritten(wrap)) continue; // saved before its own changes were stored: kept (instances.js)
     const was = wrap.outerHTML, edges = edgeless(wrap), kids = [...wrap.childNodes];
     const filledNow = fillInstance(wrap, mbody, overridesOf(wrap, null)), put = filledNow.el; // in the form it is in: nothing is converted (C8, Q-c)
     lose(wrap, filledNow.lost.length); // kept in its overrides, applied to no part, whether or not anything else follows

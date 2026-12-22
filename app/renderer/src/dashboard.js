@@ -7,6 +7,7 @@ import { askDeleteSystem, deletedWords } from "./delete-system.js";
 import { copySystem, copiedWords } from "./system-copy.js";
 import { whileBusy, together } from "./busy.js";
 import { reasonLine } from "./save-gate.mjs";
+import { pullEndedWords } from "./pull-ending.mjs";
 import { icon } from "./icons.js";
 import { viewRect, zoomOf } from "./view-rect.js";
 import { start as startModelState, checkNow, readNow, modelState, onModelState, chosen, OFF } from "./model-state.js";
@@ -1020,7 +1021,7 @@ export function initDashboard(root, deps) {
     const got = await busyWith(`zip:${s.id}`, button, async () => {
       let res = null;
       try { res = await fetch(`/api/system/export?id=${encodeURIComponent(s.id)}`); } catch { return { why: `${lead} ${NO_ANSWER}` }; }
-      if (!res.ok) { const said = await refusal(res); return { why: `${lead} ${ZIP_SAID.includes(said) ? said : ZIP_STATUS[res.status] || ELSE}` }; }
+      if (!res.ok) { const held = res.headers.get("x-baker-reason") === "held", said = await refusal(res); return { why: `${lead} ${held || ZIP_SAID.includes(said) ? said : ZIP_STATUS[res.status] || ELSE}` }; } // held: the server's sentence names the file
       const file = await res.blob().catch(() => null);
       return file ? { file } : { why: `${lead} ${NO_ANSWER}` };
     });
@@ -1069,7 +1070,7 @@ export function initDashboard(root, deps) {
     // words, uncut; the cell wraps (dialog td). No record, or one that isn't plain data, is no row (W3).
     const left = leftOutOf(s.origin?.leftOut);
     const lc = s.lastChange, when = lc?.at ? new Date(lc.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
-    const last = lc && [when, lc.by && `by ${lc.by}`, lc.via && lc.via !== lc.by && `via ${lc.via}`].filter(Boolean).join(" ");
+    const last = lc && [when, lc.by, lc.via && `by ${lc.via}` !== lc.by && `via ${lc.via}`].filter(Boolean).join(" "); // by: worded by the server (“by you”, “by another account”, “by Baker”; D7)
     const used = s.usedBy || 0;
     // The files the person may open, most recently edited first (the server's order, at most 200); then those past the 200, and
     // those the person can't open (usedHidden), each on its own line.
@@ -1249,6 +1250,7 @@ export function initDashboard(root, deps) {
     const reason = res.headers.get("x-baker-reason"), said = await refusal(res);
     // A model's refusal (the artifact way's gate): Model's line for its key, read from Model's table. The todo and its action
     // are the off state's, in the Link row, once the state is read again (ux, 2026-12-13).
+    if (reason === "held" || reason === "marked") return { why: said, reason }; // a component that holds code, or Baker’s own marks: the server names it (D11, F6)
     if (reason) { const w = wordsFor(reason, { name: "Claude Code" }); return { why: w.line || said, reason }; }
     if (!NAMED.has(url)) { const known = ADD_SAID.slice(-2).find((x) => x === said) || PULL_SAID.find(([re]) => re.test(said))?.[1]; return { why: known || ELSE }; }
     return { why: ADD_SAID.includes(said) ? said : res.status === 409 ? ADD_SAID[0] : ELSE, taken: res.status === 409 && (said === ADD_SAID[0] || !ADD_SAID.includes(said)) };
@@ -1282,10 +1284,11 @@ export function initDashboard(root, deps) {
       dialog.close();
       await deps.systemsChanged(); await loadSystems();
       const left = leftOutOf(data.leftOut), notes = data.notes?.length ? count(data.notes.length, "note") + ": " + data.notes[0] : "";
-      if (!left) notify(`“${data.name}” was added. ${notes || "New files can use it now."}`); // nothing left out: as before (W3)
+      const held = typeof data.held?.said === "string" ? data.held.said.trim() : ""; // other HTML that holds code: kept, not shown, said once here
+      if (!left && !held) notify(`“${data.name}” was added. ${notes || "New files can use it now."}`); // nothing left out: as before (W3)
       else {
-        // The add, what was left out, then the notes (§2); the message's tooltip is the whole of it with every name uncut (V2).
-        const said = (cut) => [`“${data.name}” was added.`, leftOutWords(left, cut), notes].filter(Boolean).join(" ");
+        // The add, what was kept held, what was left out, then the notes (§2); the message's tooltip is the whole of it with every name uncut (V2).
+        const said = (cut) => [`“${data.name}” was added.`, held, left && leftOutWords(left, cut), notes].filter(Boolean).join(" ");
         notify(said(true), null, null, said(false));
       }
       if (typeof then === "function") then(data);
@@ -1418,23 +1421,26 @@ export function initDashboard(root, deps) {
       }
       waiting = { id, name: made.data.name || nm };
       say("Claude Code is fetching its files in Terminal. Approve saving them when it asks.", "wait");
-      let ended = null; // why the server says the fetch ended: "closed", "failed" or "taken"
+      let ended = null; // how the server says the fetch ended: pull { state: "ended", why: "closed"|"failed"|"taken"|"held", said? }
       for (let i = 0; i < 300 && !closed; i++) {
         await new Promise((done) => setTimeout(done, 2500));
         if (closed) return {};
         const now = await deps.getJson(`/api/system?id=${encodeURIComponent(id)}`).catch(() => null);
-        if (!now?.source?.pulledAt && now?.pull?.state === "ended") { ended = now.pull.why; break; }
+        if (!now?.source?.pulledAt && now?.pull?.state === "ended") { ended = now.pull; break; }
         if (!now?.source?.pulledAt) continue;
         waiting = null; dialog.close();
         await deps.systemsChanged(); await loadSystems();
-        notify(`“${now.name || nm}” was added from its Claude artifact. It follows the artifact: make a copy to change it in Claudesign.`);
+        // Pages kept that hold code (Model's source.keptHeld) stop a copy, so the way out is the artifact (ux, 2026-12-21; F6, F7).
+        const keptHeld = typeof now.source?.keptHeld === "string" ? now.source.keptHeld.trim() : "";
+        notify(keptHeld ? `“${now.name || nm}” was added from its Claude artifact. ${keptHeld} It follows the artifact: take the code out there, then update.`
+          : `“${now.name || nm}” was added from its Claude artifact. It follows the artifact: make a copy to change it in Claudesign.`);
         if (typeof then === "function") then({ created: id, name: now.name || nm }); // the first run goes on with it, and stays in front
         else deps.openSystem(id);
         return {};
       }
       if (closed) return {};
       waiting = null;
-      return { why: `${lead} ${ended === "taken" ? ADD_SAID[0] : "Claude Code didn’t finish. Check Terminal, then try again."}` };
+      return { why: `${lead} ${pullEndedWords(ended, ADD_SAID[0])}` }; // what the server recorded, never more (F6): held names the component
     }
     async function createNow() {
       const nm = name.value.trim();

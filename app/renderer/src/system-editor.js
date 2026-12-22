@@ -15,6 +15,7 @@ import { dragOf } from "./frames.js"; // a preview's word about a drag of files,
 import { NO_SCROLLBARS } from "./frames.js"; // a preview hides its scroll bars as a screen's frame does (owner, 2026-12-21, “Hide everywhere”)
 import { markdown, styles, stylesFacts } from "./reading.js";
 import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
+import { newId } from "./chat-save.js"; // the chat kept message by message (the chat save contract, 2026-12-22)
 import { whileBusy, together, SHOW_AFTER } from "./busy.js";
 import { wordsFor, sayFor } from "./model-words.mjs";
 import { roundCheck } from "./round-check.mjs";
@@ -77,7 +78,8 @@ export function initSystemEditor(deps) {
       redraw: () => paintChat(),
       end: (m) => { const away = ask.away?.m === m ? ask.away : null; ask.away = null; ask.busy = null; paintChat();
         if (!away) return void keepChat();
-        deps.getJson(`/api/system/chat?id=${encodeURIComponent(away.id)}`).catch(() => null).then((was) => { if (was) post("/api/system/chat", { id: away.id, messages: [...(was.messages || []), web.kept(m)], open: was.open || null }).catch(() => {}); });
+        // Only this message goes to that system's chat; the server keeps its other messages and its open question (no `open` sent).
+        if (deps.chats && deps.chats.want(`ds:${away.id}`, { url: "/api/system/chat", base: { id: away.id }, system: true }, [{ id: (m.id ||= newId()), ...web.kept(m) }])) deps.chats.go(`ds:${away.id}`);
       } } }) : null;
 
   /** The draft: a copy of what the server holds, in the shape the editors work on. */
@@ -110,9 +112,15 @@ export function initSystemEditor(deps) {
     s = { id, data, draft: draftOf(data), tab: want?.tab || kept?.tab || "overview", dirty: false, component: want ? want.component : kept?.component || null };
     want = null;
     // Its conversation, as it was left (owner, 2026-12-02: it was gone after Baker was reopened). Read once a run; kept on the server.
-    if (ask.of !== id && !ask.busy && !deps.viewing) { // a view link has no chat
+    // A chat that stopped because its system went away (chat-save.js, “gone”) is read afresh, its outbox let go: a system has
+    // no mark, so one back at its id can't be told the same, and its waiting messages were said when it stopped. Only at an
+    // open, never at a re-read of the system on screen (kept): nothing disappears under the designer.
+    const stopped = !kept && !!deps.chats?.stopped?.(`ds:${id}`);
+    if ((ask.of !== id || stopped) && !ask.busy && !deps.viewing) { // a view link has no chat
+      if (stopped) deps.chats.reopen(`ds:${id}`);
       const was = await deps.getJson(`/api/system/chat?id=${encodeURIComponent(id)}`).catch(() => null);
       ask.thread = was?.messages || []; ask.open = was?.open || null; ask.of = id; ask.from = null;
+      if (was && deps.chats) deps.chats.loaded(`ds:${id}`, ask.thread.map(itemOf), was.rev, { id, open: ask.open });
     }
     deps.state?.();
     paint();
@@ -431,10 +439,23 @@ export function initSystemEditor(deps) {
     }
     return from;
   }
-  /** The conversation to the server, as the chat shows it: what was asked and what came back. */
-  function keepChat() {
-    if (!s) return;
-    post("/api/system/chat", { id: s.id, messages: ask.thread.filter((m) => !m.pending).map((m) => (m.kind === "research" ? web.kept(m) : m.role === "you" ? { role: "you", text: m.text, files: m.files || [], ...(m.pages?.length ? { pages: m.pages } : {}), ...(m.research?.length ? { research: m.research } : {}), ...(m.unsent === true ? { unsent: true } : {}) } : { role: "model", summary: m.summary || "", did: m.did || [], missed: m.missed || [], questions: m.questions || [], meta: m.meta || "", ...(m.reads?.length ? { reads: m.reads } : {}), ...(m.steps?.length ? { steps: m.steps } : {}), ...(Number.isFinite(m.worked) ? { worked: m.worked } : {}), ...(m.error ? { error: m.error } : {}), ...(typeof m.warning === "string" && m.warning ? { warning: m.warning } : {}), ...(m.unsent === true ? { unsent: true } : {}) })), open: ask.open }).catch(() => {});
+  /** A message in its saved form, with its id (made once, the first time it is kept; never in what a model is given: saidBefore). */
+  const itemOf = (m) => ({ id: (m.id ||= newId()), ...(m.kind === "research" ? web.kept(m) : m.role === "you" ? { role: "you", text: m.text, files: m.files || [], ...(m.pages?.length ? { pages: m.pages } : {}), ...(m.research?.length ? { research: m.research } : {}), ...(m.unsent === true ? { unsent: true } : {}) } : { role: "model", summary: m.summary || "", did: m.did || [], missed: m.missed || [], questions: m.questions || [], meta: m.meta || "", ...(m.reads?.length ? { reads: m.reads } : {}), ...(m.steps?.length ? { steps: m.steps } : {}), ...(Number.isFinite(m.worked) ? { worked: m.worked } : {}), ...(m.error ? { error: m.error } : {}), ...(typeof m.warning === "string" && m.warning ? { warning: m.warning } : {}), ...(m.unsent === true ? { unsent: true } : {}) }) });
+  /** The conversation to the server, as the chat shows it: what was asked and what came back, only what changed (chat-save.js).
+   *  The chat is its own system's (ask.of), even when another one was opened while it worked. `go`: false puts it in the outbox
+   *  only (the page going, the quit's flush). */
+  function keepChat(go = true) {
+    const id = ask.of || s?.id;
+    if (!id || !deps.chats) return;
+    const key = `ds:${id}`, title = s?.id === id ? s.data.name : "";
+    if (deps.chats.want(key, { url: "/api/system/chat", base: { id, open: ask.open }, title, system: true, reread: () => chatReread(id) }, ask.thread.filter((m) => !m.pending).map(itemOf)) && go) deps.chats.go(key);
+  }
+  /** Another window wrote this system's chat: its messages join this one where the server put them. */
+  async function chatReread(id) {
+    const was = await deps.getJson(`/api/system/chat?id=${encodeURIComponent(id)}`);
+    if (ask.of !== id) return;
+    const messages = Array.isArray(was?.messages) ? was.messages : [];
+    if (deps.chats.took(`ds:${id}`, ask.thread, messages, was.rev, itemOf)) paintChat();
   }
   // ── Works offline (C3 §1): the reason a request can't go, in the spacer's place under the text box, with Model's way on after
   // it, and Send off (aria-disabled, never disabled: it keeps the keyboard and its tooltip). The text box and Attach stay on: a
@@ -1248,7 +1269,7 @@ export function initSystemEditor(deps) {
   let readAsked = null; // the last read asked from outside (app.js waits for it before it opens a component on the canvas)
   return { node, side, open: (id, by) => (readAsked = open(id, by)), ready: () => readAsked || Promise.resolve(), theme: () => (s ? shown() : null), show, save, confirmClose: async () => (s?.dirty ? !!(await askSave({ closing: true })) : true), busy: () => !!ask.busy, dirty: () => !!s?.dirty, modelMoved: paintReady,
     // The server started again under the page: a chat save that failed meanwhile is sent again (Shell, 2026-12-17; F16).
-    keepChatAgain: () => { if (ask.thread.length) keepChat(); },
+    keepChatAgain: (go = true) => { if (ask.thread.length) keepChat(go); },
     name: () => s?.data.name || "", focusPrompt: () => side.querySelector("#sys-prompt")?.focus(),
     // The canvas on a component (app.js, the component host; canvas-ds-edit-eng.md §2): its draft text, written only on a real
     // edit, which marks the system unsaved as a Preview markup edit does (one dirty, so Shell's saving listener is unchanged).

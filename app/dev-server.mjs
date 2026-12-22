@@ -20,7 +20,7 @@
 //   /api/destinations?flow=        Share's destinations for a file (app/destinations/), each with its state and last sync (&quick=1: without asking whether each can be used)
 //   POST /api/destination/sync     publish the file to one of them; POST /api/destination/forget, /done, /connect
 //   /api/chat?flow=                the conversation kept with a flow
-//   POST /api/chat                 replace it: <files>/<project>/<flow>/chat.json (a model answer keeps what it is, `kind`; a build's screens, `built`; and the ids a Fix all sent, `sent`)
+//   POST /api/chat                 merge into it, message by message: <files>/<project>/<flow>/chat.json (see "A chat, merged by message", and fileMark; a model answer keeps what it is, `kind`; a build's screens, `built`; and the ids a Fix all sent, `sent`)
 //   POST /api/save                 write one screen: <files>/<project>/<flow>/screens/<file>
 //   POST /api/screen/put-back      write one screen back as one of its kept versions, byte for byte (Undo of “Take the code out”)
 //   POST /api/project/create       create a project with a profile
@@ -81,6 +81,7 @@ import { loadFolderProfiles, readSystem, PROPS, RULES, bakerOf } from "./profile
 import { tokensFromCss, readTokens } from "./profiles/tokens.mjs";
 import { plainProfile } from "./profiles/plain.mjs";
 import { DESIGN_TYPE, toCanvas, namespaceOf, bodyHash, textHash, fromArtboard, artboardTitle, fileOf, layerAtPath } from "./design-canvas.mjs";
+import { leftOutPictures } from "./pictures-left-out.mjs";
 import { screenNames, readable, titleIn } from "./renderer/src/names.mjs"; // one rule, the page's own file
 import { pictureName, checkPicture, pictureRefs, replacePictureRefs, pictureSrc, pictureShown, PICTURE_NAME, PICTURE_TYPES, PICTURE_MAX, PICTURE_PATH } from "./pictures.mjs"; // a file's own pictures (C9 step 1): one rule for the store, the export and the zip's import
 import { drawInstances, mainOf, versionOf, systemCopies } from "./instance-fill.mjs"; // what Baker draws for instances, for the HTML export (the page's own rule); a system component's main, its version and the file's checked copies (canvas-ds-library-contract.md)
@@ -257,6 +258,9 @@ async function reloadSystem(id) {
 // folders are made if they are not there, and the design systems that come with the app (BAKER_SEED) are copied in
 // once. One that is already there, or that its user set aside, is left alone.
 await fs.mkdir(FILES, { recursive: true });
+// The files folder this server works on, as a one-way fingerprint (no path, no person: D7): a page keeps it from its start, and
+// a chat write that names another folder is refused, never written into a file of the same name here (found fault, 2026-12-22).
+const PLACE = crypto.createHash("sha256").update(realpathSync(FILES)).digest("hex").slice(0, 16);
 await fs.mkdir(PROFILE_DIR, { recursive: true });
 await fs.mkdir(path.dirname(MODELS), { recursive: true });
 if (process.env.BAKER_SEED) {
@@ -1154,18 +1158,228 @@ function cleanChat(messages) {
   return out;
 }
 
+// ── A chat, merged by message (found fault, 2026-12-22) ──
+// A chat is written by message, never whole: each window sends only what it made or changed (`put`), and the server merges it into
+// the file in one queue per chat, so two windows never erase each other's messages and a write is small enough to go as the page
+// closes. Each message has an id that never changes (made by the page; one read from a file saved without ids is o<its place>,
+// the same at every read until the first write stores it). A window names itself (`window`, random for each page, never a
+// person: D7) and counts each message's copies (`v`, only up in that window): a copy whose v isn't above the last one taken from
+// that window is the same or older and changes nothing (a retry, a request that overtook it); between windows the last arrival
+// wins. A new message goes in at its time (`at`), after the last message not later than it (a tie keeps the arrival order), so
+// both windows get one order and an answer that waited for its screens lands before the request that followed it. Nothing a
+// write doesn't name is removed; the cap (300 a file, 200 a design system) drops the oldest, and a message of this write it drops
+// is named in `gone`. A pending answer is never written (named in `pending`). The write names the files folder it belongs to
+// (`place`): another folder's is refused (409, folder). The whole-chat form of a page from before this (`messages`) is merged
+// too: it adds what it has that the disk hasn't, and replaces only messages it wrote itself or that were saved without ids.
+const CHAT_ID = /^(?:o\d{1,4}|[a-z][a-z0-9]{9,23})$/, CHAT_WINDOW = /^[a-z0-9]{8,24}$/, OLD_WRITER = "old", CHAT_WINDOWS_KEPT = 4;
+const chatWrites = new Map(); // a chat file, by its lower-cased path → the last write queued on it
+function inChatQueue(file, run0) {
+  const key = file.toLowerCase(), before = chatWrites.get(key) || Promise.resolve();
+  const run = before.then(run0), settled = run.catch(() => {});
+  chatWrites.set(key, settled);
+  settled.then(() => { if (chatWrites.get(key) === settled) chatWrites.delete(key); });
+  return run;
+}
+const chatRev = (text) => crypto.createHash("sha256").update(text ?? "").digest("hex").slice(0, 16);
+/** The last copy taken from each window (at most 4, the newest kept): window → v. */
+function chatSeen(vs, window, v) {
+  const out = {};
+  for (const [w, n] of Object.entries(vs && typeof vs === "object" && !Array.isArray(vs) ? vs : {})) if (CHAT_WINDOW.test(w) && Number.isInteger(n) && n >= 1 && n < 1e9 && w !== window) out[w] = n;
+  if (window) out[window] = v;
+  const keys = Object.keys(out);
+  for (const w of keys.slice(0, Math.max(0, keys.length - CHAT_WINDOWS_KEPT))) delete out[w];
+  return out;
+}
+/** A kept list as the disk holds it: each message cleaned by `clean(m)` (→ the kept message, or null to leave it out), with its
+ *  id (stored, else o<its place in the file>, the same at every read), who wrote it last (w) and the copies seen (vs). */
+function chatOnDisk(raw, clean) {
+  const out = [], seen = new Set();
+  (Array.isArray(raw) ? raw : []).forEach((m, i) => {
+    const kept = clean(m);
+    if (!kept) return;
+    const id = m && typeof m.id === "string" && CHAT_ID.test(m.id) && !seen.has(m.id) ? m.id : `o${i}`;
+    if (seen.has(id)) return;
+    seen.add(id);
+    out.push({ ...kept, id, w: typeof m?.w === "string" && (CHAT_WINDOW.test(m.w) || m.w === OLD_WRITER) ? m.w : "", vs: chatSeen(m?.vs) });
+  });
+  return out;
+}
+/** Where a new message goes: after the last one whose time is not later than its own (a tie keeps the arrival order; one without a
+ *  time is never passed over, and one without a time goes last). */
+function chatInsert(list, m) {
+  let i = list.length;
+  if (typeof m.at === "string") while (i > 0 && typeof list[i - 1].at === "string" && list[i - 1].at > m.at) i--;
+  list.splice(i, 0, m);
+}
+/** The new form's puts merged into `list` (changed in place). → what the answer says, and whether anything changed. */
+function chatMerge(list, puts, window, cap) {
+  const ids = [], same = [], pending = [], touched = [];
+  for (const p of puts) {
+    if (p.pending) { pending.push(p.id); continue; }
+    const at = list.findIndex((m) => m.id === p.id);
+    if (at < 0) { chatInsert(list, { ...p.kept, id: p.id, w: window, vs: chatSeen(null, window, p.v) }); ids.push(p.id); touched.push(p.id); continue; }
+    const was = list[at];
+    if (p.v > (was.vs[window] || 0)) { list[at] = { ...p.kept, id: p.id, w: window, vs: chatSeen(was.vs, window, p.v) }; ids.push(p.id); touched.push(p.id); } else same.push(p.id);
+  }
+  const over = Math.max(0, list.length - cap), dropped = new Set(list.splice(0, over).map((m) => m.id));
+  return { ids: ids.filter((id) => !dropped.has(id)), same, gone: touched.filter((id) => dropped.has(id)), pending, changed: touched.length > 0 || over > 0 };
+}
+/** The whole-chat form (a page from before this): what it has that the disk hasn't is added; a message it matches (role and
+ *  time, or role and text without a time) is replaced only if it wrote it or it was saved without ids. Nothing else is touched. */
+function chatMergeOld(list, messages, cap) {
+  const used = new Set();
+  let changed = false;
+  for (const m of messages) {
+    const at = list.findIndex((d) => !used.has(d.id) && d.role === m.role && (typeof m.at === "string" ? d.at === m.at : typeof d.at !== "string" && d.text === m.text));
+    if (at >= 0) {
+      const d = list[at];
+      used.add(d.id);
+      if (d.w !== OLD_WRITER && d.w !== "") continue; // written by a window of this version: not the old page's to change
+      const next = { ...m, id: d.id, w: d.w, vs: d.vs };
+      if (JSON.stringify(next) !== JSON.stringify(d)) { list[at] = { ...next, w: OLD_WRITER }; changed = true; }
+      continue;
+    }
+    const id = `x${crypto.randomBytes(8).toString("hex").slice(0, 12)}`;
+    chatInsert(list, { ...m, id, w: OLD_WRITER, vs: {} }); used.add(id); changed = true;
+  }
+  if (list.length > cap) { list.splice(0, list.length - cap); changed = true; }
+  return changed;
+}
+/** A put, read: [{ id, v, kept, pending }], or null when one isn't a message (the whole request is then refused). */
+function chatPuts(put, clean) {
+  if (!Array.isArray(put) || put.length > 400) return null;
+  const out = [], seen = new Set();
+  for (const m of put) {
+    if (!m || typeof m !== "object" || typeof m.id !== "string" || !CHAT_ID.test(m.id) || seen.has(m.id) || !Number.isInteger(m.v) || m.v < 1 || m.v >= 1e9) return null;
+    seen.add(m.id);
+    if (m.pending === true) { out.push({ id: m.id, v: m.v, pending: true }); continue; }
+    const kept = clean(m);
+    if (!kept) return null;
+    out.push({ id: m.id, v: m.v, kept });
+  }
+  return out;
+}
+const fileChatMessage = (m) => { const k = cleanChat([m]); return k && k.length ? k[0] : null; };
+/** Write a chat file through a hidden file renamed over it, into its own folder only (one gone meanwhile is not made again).
+ *  → null when written, else the error. */
+async function writeChatFile(target, text) {
+  const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${crypto.randomBytes(6).toString("hex")}.tmp`);
+  try { await fs.writeFile(tmp, text, "utf8"); await fs.rename(tmp, target); return null; } catch (e) { await fs.rm(tmp, { force: true }).catch(() => {}); return e || new Error("not written"); }
+}
+/** A chat read: { text } (null when there is none yet), or { error } when it is there and can't be read (never taken as empty). */
+const readChatFile = (target) => fs.readFile(target, "utf8").then((text) => ({ text }), (e) => (e?.code === "ENOENT" ? { text: null } : { error: e }));
+/** A chat file that is there and holds something, but isn't a chat (it can't be parsed, or isn't a chat's shape): kept once beside
+ *  it, under a dated dot-name, before the write that replaces it, and said in Baker's log (its kept name and size, never the
+ *  file's name or what it held). A dot path is never read as a chat, and a zip, a copy, a share, an export and a sync leave it
+ *  out, as they leave .chat.json and .history. At most 3 are kept beside a chat, the oldest going first. → null when kept (or
+ *  nothing needed keeping), else the error: the write then doesn't happen, so nothing is lost silently. */
+const UNREADABLE_CHAT = /^\.chat-unreadable-[0-9TZ-]{20,30}\.json$/, UNREADABLE_KEPT = 3;
+async function keepUnreadableChat(target, text, where) {
+  if (typeof text !== "string" || !text.trim()) return null;
+  const dir = path.dirname(target), name = `.chat-unreadable-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+  for (const f of (await fs.readdir(dir).catch(() => [])).filter((f) => UNREADABLE_CHAT.test(f))) if ((await fs.readFile(path.join(dir, f), "utf8").catch(() => null)) === text) return null; // kept already (a write that failed after it, tried again)
+  try { await fs.writeFile(path.join(dir, name), text, { encoding: "utf8", flag: "wx" }); } catch (e) { if (e?.code !== "EEXIST") return e; }
+  const kept = (await fs.readdir(dir).catch(() => [])).filter((f) => UNREADABLE_CHAT.test(f)).sort();
+  for (const f of kept.slice(0, Math.max(0, kept.length - UNREADABLE_KEPT))) await fs.rm(path.join(dir, f), { force: true }).catch(() => {});
+  logEvent("chat unreadable", { where, kept: name, bytes: Buffer.byteLength(text), dropped: Math.max(0, kept.length - UNREADABLE_KEPT) });
+  return null;
+}
+// The answers of a chat write that didn't happen: gone (the file or system isn't there: stop) or write (it is, and the disk refused:
+// keep trying, and say why in these words, the screens' own: full, denied, other).
+const chatGone = (res, what) => send(res, 404, what, undefined, { "x-baker-reason": "gone" });
+const chatNotWritten = (res, why) => send(res, 500, why, undefined, { "x-baker-reason": "write" });
+const chatReason = (reason) => ({ "x-baker-reason": reason });
+// A write whose mark isn't the file's at that address (fileMark): the file it was meant for was deleted and another made there.
+// Final: stop at once, with no second try, and say it once; nothing was written.
+const chatReplaced = (res) => send(res, 404, "Another file is at this address now.", undefined, { "x-baker-reason": "replaced" });
+/** Whether a file is there for its chat to be written: null when it is (its screens read); "gone" only when its folder isn't
+ *  there (moved, put in the Trash, removed); else the error that kept it from being read (no permission, a file not downloaded,
+ *  too many open files, a record that can't be parsed), which is said as a write that failed, never as a file gone. */
+async function chatFileState(flow) {
+  if (await screenFiles(flow).then(() => true, () => false)) return null;
+  const st = await fs.stat(inFiles(flow)).then(() => null, (e) => e);
+  if (st && (st.code === "ENOENT" || st.code === "ENOTDIR")) return "gone";
+  if (st) return st;
+  for (const f of [path.join(FILES, flow.split("/")[0], "project.json"), inFiles(flow, "screens.json")]) {
+    const e = await fs.readFile(f, "utf8").then(() => null, (x) => x);
+    if (e) return e;
+  }
+  return new Error("not readable as a file");
+}
+/** A file's mark: which file is at its address, so a chat write meant for a file that was deleted never lands in another made
+ *  later at the same address (an address is its name's slug). It is the file's folder's own identity (its inode and birth time),
+ *  read from the disk and never written: a rename (the title), a move to another folder in Baker, the Trash and a restore from
+ *  it, and a save keep it, since each keeps the folder (a rename of it, or writes inside it); a restart reads the same. A
+ *  duplicate and a zip taken in are folders of their own: another mark. A copy made outside Baker (Finder, a backup restored)
+ *  gives a new one too; a page holding the old mark is then refused (404, replaced) and says so once, never silently.
+ *  16 hex, or null when the folder can't be read. */
+const FILE_MARK = /^[a-f0-9]{16}$/;
+async function fileMark(flow) {
+  const st = await fs.stat(inFiles(flow), { bigint: true }).catch(() => null);
+  if (!st || !st.isDirectory()) return null;
+  return crypto.createHash("sha256").update(`file:${st.ino}:${st.birthtimeNs > 0n ? st.birthtimeNs : ""}`).digest("hex").slice(0, 16);
+}
+/** A write's mark against the file at its address, read now: { mark } when it is that file (or the write carries none), {
+ *  replaced } when another file's mark is read there. A folder that can't be read at this moment has no mark and is never taken
+ *  for another file: the same file moved or put in the Trash in the middle of the write (by this page, another window or Finder)
+ *  answers as chatFileState says, { gone } (the page tries again at the new address, with its mark) or { failed }. Reading no
+ *  mark as a mismatch answered “replaced” for the same file moved mid-write, and its chat stopped for good (B8, seed 922150795). */
+async function chatMarkCheck(flow, want) {
+  const now = await fileMark(flow);
+  if (!want || now === want) return { mark: now };
+  if (now) return { replaced: true };
+  const st = await chatFileState(flow);
+  return st && st !== "gone" ? { failed: await diskWhy(st, flow, "save") } : { gone: true };
+}
 async function saveChat(req, res, origin) {
-  const body = await ownRequest(req, res, origin, "flow,messages", MAX_SAVE);
+  // `mark` (optional, the new form only): the file's mark from when the page read its chat (GET /api/chat); a write whose mark
+  // isn't the file's now is refused (404, replaced), nothing written. A file moved in Baker keeps its mark.
+  const body = await ownRequest(req, res, origin, ["flow,messages", "flow,place,put,window"], MAX_SAVE, ["mark"]);
   if (!body) return;
-  const flow = flowRef(body.flow), messages = cleanChat(body.messages);
-  if (!flow || !messages) return send(res, 400, "Bad request");
-  if (!(await screenFiles(flow).catch(() => null))) return send(res, 404, "No such flow");
+  const flow = flowRef(body.flow), old = "messages" in body;
+  if ("mark" in body && (old || typeof body.mark !== "string" || !FILE_MARK.test(body.mark))) return send(res, 400, "Bad request", undefined, chatReason("bad"));
+  const messages = old ? cleanChat(body.messages) : null, puts = old ? null : chatPuts(body.put, fileChatMessage);
+  if (!flow || (old ? !messages : !puts || typeof body.window !== "string" || !CHAT_WINDOW.test(body.window) || typeof body.place !== "string")) return send(res, 400, "Bad request", undefined, chatReason("bad"));
+  const there = await chatFileState(flow);
+  if (there === "gone") return send(res, 404, "No such flow", undefined, chatReason("gone"));
+  if (!old && body.place !== PLACE) return send(res, 409, "This chat belongs to another files folder.", undefined, chatReason("folder"));
+  if (there) return chatNotWritten(res, await diskWhy(there, flow, "save"));
+  if (body.mark) { // another file at this address, or the same one gone from it meanwhile
+    const m = await chatMarkCheck(flow, body.mark);
+    if (m.replaced) return chatReplaced(res);
+    if (m.gone) return chatGone(res, "No such flow");
+    if (m.failed) return chatNotWritten(res, m.failed);
+  }
   const target = under(FILES, `${flow}/chat.json`);
-  const tmp = `${target}.${crypto.randomBytes(6).toString("hex")}.tmp`;
-  // Into the file's own folder only: one that went to the Trash meanwhile is not made again for its chat.
-  try { await fs.writeFile(tmp, JSON.stringify(messages, null, 1) + "\n", "utf8"); } catch { return send(res, 404, "No such flow"); }
-  await fs.rename(tmp, target);
-  json(res, { saved: messages.length });
+  const out = await inChatQueue(target, async () => {
+    const still = await chatFileState(flow);
+    if (still === "gone") return null; // moved, removed or put in the Trash while it waited
+    if (still) return { failed: await diskWhy(still, flow, "save") };
+    const first = await chatMarkCheck(flow, body.mark); // the file at this address replaced, or gone, while it waited
+    if (first.gone) return null;
+    if (!("mark" in first)) return first;
+    const mark = first.mark;
+    const read = await readChatFile(target);
+    if (read.error) return { failed: await diskWhy(read.error, flow, "save") };
+    const text = read.text;
+    let raw = null;
+    try { raw = text == null ? [] : JSON.parse(text); } catch {}
+    const unreadable = text != null && !Array.isArray(raw); // kept beside it before anything replaces it
+    const list = chatOnDisk(raw, fileChatMessage), before = chatRev(text);
+    const said = old ? { changed: chatMergeOld(list, messages, CHAT_KEPT) } : chatMerge(list, puts, body.window, CHAT_KEPT);
+    if (!said.changed) return { ...said, count: list.length, before, rev: before, mark }; // nothing new: nothing written
+    if (body.mark) { const m = await chatMarkCheck(flow, body.mark); if (m.gone) return null; if (!("mark" in m)) return m; } // replaced or gone while its chat was read: nothing written into the new file
+    const k = unreadable ? await keepUnreadableChat(target, text, "a file's chat") : null;
+    if (k) return { failed: await diskWhy(k, flow, "save") };
+    const next = JSON.stringify(list, null, 1) + "\n", e = await writeChatFile(target, next);
+    if (e) return (await chatFileState(flow)) === "gone" ? null : { failed: await diskWhy(e, flow, "save") }; // the file left meanwhile, or the disk refused
+    return { ...said, count: list.length, before, rev: chatRev(next), mark };
+  });
+  if (!out) return chatGone(res, "No such flow");
+  if (out.replaced) return chatReplaced(res);
+  if (out.failed) return chatNotWritten(res, out.failed);
+  if (old) return json(res, { saved: out.count });
+  json(res, { ids: out.ids, same: out.same, gone: out.gone, pending: out.pending, count: out.count, before: out.before, rev: out.rev, ...(out.mark ? { mark: out.mark } : {}) });
 }
 
 // ── Export ──────────────────────────────────────────────────────────────────
@@ -1589,7 +1803,10 @@ async function canvasSync(flow) {
   // of the same version goes instead (a system that follows its artifact is not edited in Baker, so it is the same files).
   const local = twoWay && dsChanged ? { ...own, ...dsOwn, ...gone } : null;
   const record = { files: now, bodies: Object.fromEntries(file.screens.map((s) => [s.file, bodyHash(s.html)])), assets: { ...(kept?.assets || {}), ...out.assets }, canvas: JSON.parse(out.files["project/canvas.json"]), ds: dsKey, twoWay, components: out.components };
-  return { title: file.title, files: out.files, changed, remove, publish, lean, local, dsFiles: dsChanged ? dsFiles : {}, record, ds: file.ds, twoWay, existing: kept };
+  // The file's own pictures (/_asset/… or assets/…) the canvas doesn't get yet: read on the screens toCanvas was given, every screen of the
+  // file, for the result's sentence (pictures-left-out.mjs; PLAN.md, "Pictures a sync leaves out"). Nothing sent changes.
+  const pictures = leftOutPictures(file.screens.map((s) => s.html));
+  return { title: file.title, files: out.files, changed, remove, publish, lean, local, dsFiles: dsChanged ? dsFiles : {}, record, ds: file.ds, twoWay, existing: kept, pictures };
 }
 /** Whether a file's canvas goes both ways: its design system is a Claude Design System artifact. */
 async function twoWayOf(flow) {
@@ -1899,7 +2116,7 @@ async function syncCanvas(flow, rawLabel, who, origin) {
   // Inside the Claude desktop app Claude Code can publish unattended; anywhere else, it is asked in a window of its own.
   if (!process.env.CLAUDE_CODE_DESKTOP_APP_VERSION) {
     const done = await syncInTerminal(flow, sync, label, origin);
-    return done.refuse ? { code: done.refuse[0], text: done.refuse[1], ...(done.refuse[2] ? { reason: done.refuse[2] } : {}) } : { data: { flow, ...done } };
+    return done.refuse ? { code: done.refuse[0], text: done.refuse[1], ...(done.refuse[2] ? { reason: done.refuse[2] } : {}) } : { data: { flow, ...done }, pictures: sync.pictures }; // pictures: for Share's result line only, never the route's answer
   }
   if (syncing) return { code: 409, text: "Another file is being synced: try again in a moment" };
   syncing = true;
@@ -1911,7 +2128,7 @@ async function syncCanvas(flow, rawLabel, who, origin) {
     // Only an artifact's address is kept, and a file's canvas does not change under it.
     if (!ARTIFACT_URL.test(done.url) || (sync.existing && done.url !== sync.existing.url)) return { code: 502, text: `It was not published: ${canvasFailed("sync", "wrong-address", null, done.url).why}` };
     await keepArtifact(flow, done.url, done.version, label, "", sync.record, (await accountNow()) || sync.existing?.account || null); // MS-2
-    return { data: { flow, artifact: publicArtifact(await artifactOf(flow), who), first: !sync.existing, sent: sync.changed.length, costUsd: done.costUsd } };
+    return { data: { flow, artifact: publicArtifact(await artifactOf(flow), who), first: !sync.existing, sent: sync.changed.length, costUsd: done.costUsd }, pictures: sync.pictures };
   } finally {
     syncing = false;
     fs.rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -5243,15 +5460,43 @@ function cleanSystemChat(v) {
   const open = v.open && typeof v.open === "object" && typeof v.open.request === "string" ? { request: v.open.request.slice(0, 4000), questions: list(v.open.questions, 6, 400) } : null;
   return { messages, open };
 }
+const SYSTEM_CHAT_KEPT = 200;
+const systemChatMessage = (m) => cleanSystemChat({ messages: [m] })?.messages[0] || null;
+const systemOpen = (v) => cleanSystemChat({ messages: [], open: v }).open;
 async function saveSystemChat(req, res, origin) {
-  const body = await ownRequest(req, res, origin, "id,messages,open", 2 * 1024 * 1024);
+  // The same contract as a file's chat ("A chat, merged by message"): `put` by message with `place` and `window`, and `open` (the
+  // question chain) when it changed, the last arrival winning; the whole form of a page from before this is merged.
+  const body = await ownRequest(req, res, origin, ["id,messages", "id,place,put,window"], 2 * 1024 * 1024, ["open"]);
   if (!body) return;
   const id = typeof body.id === "string" && SYSTEM_ID.test(body.id) && Object.hasOwn(PROFILES, body.id) && !BUILT_IN.has(body.id) ? body.id : null;
-  if (!id) return send(res, 404, "No such design system");
-  const kept = cleanSystemChat(body);
-  if (!kept) return send(res, 400, "Bad request");
-  await fs.writeFile(path.join(PROFILE_DIR, id, ".chat.json"), JSON.stringify(kept) + "\n", "utf8");
-  json(res, { kept: kept.messages.length });
+  const old = "messages" in body, kept = old ? cleanSystemChat(body) : null, puts = old ? null : chatPuts(body.put, systemChatMessage);
+  if (old ? !kept || !("open" in body) : !puts || typeof body.window !== "string" || !CHAT_WINDOW.test(body.window) || typeof body.place !== "string") return send(res, 400, "Bad request", undefined, chatReason("bad"));
+  if (!id) return send(res, 404, "No such design system", undefined, chatReason("gone"));
+  if (!old && body.place !== PLACE) return send(res, 409, "This chat belongs to another files folder.", undefined, chatReason("folder"));
+  const target = path.join(PROFILE_DIR, id, ".chat.json");
+  const out = await inChatQueue(target, async () => {
+    if (!Object.hasOwn(PROFILES, id)) return null;
+    const read = await readChatFile(target);
+    if (read.error) return { failed: systemWriteWhy(read.error) };
+    const text = read.text;
+    let raw = null;
+    try { raw = text == null ? null : JSON.parse(text); } catch {}
+    const unreadable = text != null && !(raw && typeof raw === "object" && !Array.isArray(raw) && Array.isArray(raw.messages));
+    const list = chatOnDisk(raw?.messages, systemChatMessage), before = chatRev(text);
+    const wasOpen = raw && typeof raw === "object" && "open" in raw ? systemOpen(raw.open) : null;
+    const said = old ? { changed: chatMergeOld(list, kept.messages, SYSTEM_CHAT_KEPT) } : chatMerge(list, puts, body.window, SYSTEM_CHAT_KEPT);
+    const open = old ? kept.open : "open" in body ? systemOpen(body.open) : wasOpen;
+    if (!said.changed && JSON.stringify(open) === JSON.stringify(wasOpen)) return { ...said, count: list.length, before, rev: before };
+    const k = unreadable ? await keepUnreadableChat(target, text, "a design system's chat") : null;
+    if (k) return { failed: systemWriteWhy(k) };
+    const next = JSON.stringify({ messages: list, open }) + "\n", e = await writeChatFile(target, next);
+    if (e) return Object.hasOwn(PROFILES, id) && existsSync(path.dirname(target)) ? { failed: systemWriteWhy(e) } : null;
+    return { ...said, count: list.length, before, rev: chatRev(next) };
+  });
+  if (!out) return chatGone(res, "No such design system");
+  if (out.failed) return chatNotWritten(res, out.failed);
+  if (old) return json(res, { kept: out.count });
+  json(res, { ids: out.ids, same: out.same, gone: out.gone, pending: out.pending, count: out.count, before: out.before, rev: out.rev });
 }
 async function askSystem(req, res, origin) {
   // Documents, pictures and code may go with a request (owner, 2026-12-02: "I give documents and images for the model to study
@@ -7434,7 +7679,7 @@ async function handle(req, res, port, ctx) {
   if (pathname.startsWith("/d/")) return sharedSystemPage(req, res, pathname);
   if (req.method !== "GET") return send(res, 405, "Method not allowed");
   if (pathname === CALLBACK_PATH) { const out = await finishSignIn(url.searchParams); await recheckProvider(MODELS, null).catch(() => {}); return signedInPage(res, out); } // back from OpenAI's sign-in: the state decides whether it is ours; the sign-in is written into the model state at once
-  if (pathname === "/api/session") return json(res, { token: TOKEN });
+  if (pathname === "/api/session") return json(res, { token: TOKEN, place: PLACE }); // place: read once at the page's start (the chat's writes name it)
   // Where this Baker keeps its files, for the person to see (the app is where it is chosen); and whose Claude account syncs.
   if (pathname === "/api/place") return json(res, Object.assign(who.local ? { files: FILES, chosen: !!process.env.BAKER_FILES, platform: process.platform, ...await readChecklist().then((checklist) => (checklist === undefined ? {} : { checklist })) } : { files: "", chosen: true, checklist: null }, await firstRunOf(who).then((firstRun) => (firstRun === null ? {} : { firstRun })))); // platform: Settings offers Show in Finder only on "darwin"; checklist: the first-run list's state for this folder (4b.2), own computer only; firstRun: Claudesign's first run (firstRunOf), left out where it is null
   if (pathname === "/api/claude") return json(res, who.local ? { ...await claudeAccount(url.searchParams.get("fresh") === "1"), install: await installOutcome(), update: await updateOutcome() } : { installed: false, signedIn: false });
@@ -7480,9 +7725,13 @@ async function handle(req, res, port, ctx) {
     const flow = flowRef(url.searchParams.get("flow"));
     if (!flow) return send(res, 400, "Bad request");
     if (!(await screenFiles(flow).catch(() => null))) return send(res, 404, "No such flow");
-    let messages = [];
-    try { messages = cleanChat(JSON.parse(await fs.readFile(inFiles(flow, "chat.json"), "utf8"))) || []; } catch {}
-    return json(res, { messages });
+    const text = await fs.readFile(inFiles(flow, "chat.json"), "utf8").catch(() => null);
+    let raw = null;
+    try { raw = text == null ? [] : JSON.parse(text); } catch {}
+    // Each message with its id, for the page's writes (see "A chat, merged by message"); who wrote it (w, vs) is the server's own.
+    const messages = chatOnDisk(raw, fileChatMessage).slice(-CHAT_KEPT).map(({ w, vs, ...m }) => m);
+    const mark = await fileMark(flow); // which file this is: the page sends it back with each write (fileMark)
+    return json(res, { messages, rev: chatRev(text), ...(mark ? { mark } : {}) });
   }
 
   if (pathname === "/api/revisions" || pathname === "/api/revision") {
@@ -7522,8 +7771,11 @@ async function handle(req, res, port, ctx) {
   if (pathname === "/api/system/chat") { // a design system's conversation, kept with it (owner, 2026-12-02)
     const id = url.searchParams.get("id") || "";
     if (!SYSTEM_ID.test(id) || !Object.hasOwn(PROFILES, id) || BUILT_IN.has(id)) return send(res, 404, "No such design system");
-    const kept = await readJson(path.join(PROFILE_DIR, id, ".chat.json"));
-    return json(res, cleanSystemChat(kept) || { messages: [], open: null });
+    const text = await fs.readFile(path.join(PROFILE_DIR, id, ".chat.json"), "utf8").catch(() => null);
+    let raw = null;
+    try { raw = text == null ? null : JSON.parse(text); } catch {}
+    const messages = chatOnDisk(raw?.messages, systemChatMessage).slice(-SYSTEM_CHAT_KEPT).map(({ w, vs, ...m }) => m);
+    return json(res, { messages, open: raw && "open" in raw ? systemOpen(raw.open) : null, rev: chatRev(text) }); // each message with its id (the file chat's contract)
   }
   if (pathname === "/api/system/share") { // a design system's view link, for the one who may change design systems
     const id = url.searchParams.get("id") || "";

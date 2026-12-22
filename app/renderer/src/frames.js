@@ -815,11 +815,13 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
    *  typed just before the press was kept here, and lost). late: keys typed before the press that reached the shell from here
    *  before this editing opened ("late"), pressed first. Of what was kept since the blur, a key typed before the press (its time,
    *  sent with "finish") was the text's: the blur came first only because it took another way here. Pressed into the text with
-   *  what came before the blur; the rest goes back. */
+   *  what came before the blur; the rest goes back, before anything that ends the editing is said: the shell writes the text at that
+   *  word and draws this frame again, its port closed in the same turn, so keys sent after it reached no one (Shell's QA, 2026-12-22). */
   function finishNow(m, late) {
     let after = away < 0 ? [] : early.splice(away);
     if (Number.isFinite(m.at)) { early.push(...after.filter((k) => k.at <= m.at)); after = after.filter((k) => !(k.at <= m.at)); }
     away = -1;
+    if (after.length) send({ type: "keys", keys: after });
     if (editing && editing.n === m.n) {
       lateTaken = 0;
       for (const k of late.slice(0, 2000)) { if (!editing) break; lateTaken++; if (press([k]) === false) break; }
@@ -827,7 +829,6 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
       lateTaken = null;
     }
     else send({ type: "text", n: m.n, done: "end" }); // ended already (Esc or a key of Baker's among the kept keys)
-    if (after.length) send({ type: "keys", keys: after });
     stopEditing();
     early = []; catching = false; asked = false; clearTimeout(catchTimer); composing = false; later = [];
   }
@@ -926,8 +927,10 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
     }, true);
   }
   // Text that comes with no key while keys are kept: kept after them.
+  // Only what the designer types or pastes, as with a key: a screen's own script can make either event, and what is kept can go to
+  // the next text, in another screen too.
   addEventListener("beforeinput", (e) => {
-    if (!editing || !catching || composing || pressing || e.inputType !== "insertText" || typeof e.data !== "string" || !e.cancelable) return;
+    if (!editing || !catching || composing || pressing || !e.isTrusted || e.inputType !== "insertText" || typeof e.data !== "string" || !e.cancelable) return;
     e.preventDefault(); e.stopImmediatePropagation();
     if (early.length < 2000) early.push({ k: "text", t: e.data, at: stamp(e) }); // its time, as a key's: before a press, the text's
   }, true);
@@ -976,7 +979,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
     if (!editing) return;
     e.preventDefault(); // as plain text, its line breaks as line breaks
     const text = (e.clipboardData && e.clipboardData.getData("text/plain")) || "";
-    if (catching) { if (text && early.length < 2000) early.push({ k: "text", t: text, at: stamp(e) }); return; } // after what is kept
+    if (catching) { if (text && e.isTrusted && early.length < 2000) early.push({ k: "text", t: text, at: stamp(e) }); return; } // after what is kept
     const r = selected();
     if (r && !r.collapsed && kept(r)) return;
     text.replace(/\r\n?/g, "\n").split("\n").forEach((line, i) => { if (i) document.execCommand("insertLineBreak"); if (line) document.execCommand("insertText", false, line); });
@@ -1086,6 +1089,8 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
       // shell gone for good ends the wait in 10 s.
       if (Number.isFinite(m.at) && editing && editing.n === m.n) {
         if (finishing) clearTimeout(finishing.timer);
+        // From here, as from a blur: a key can come before this window's blur does, and one typed after the press isn't this text's.
+        if (away < 0) { away = early.length; catching = true; }
         // No timeout of its own while the shell is merely busy (the coordinator, 2026-12-20): the shell alone decides, by "late" or
         // "stop". 10 s is a safety, for a shell gone for good.
         finishing = { m, timer: setTimeout(() => { const f = finishing; finishing = null; if (f) finishNow(f.m, []); }, 10000) };

@@ -706,6 +706,8 @@ export function initSettings(deps) {
       const failed = await bounded(saveOnce(), tell);
       if (!failed && told && ui) say("folder", ""); // saved: the line no longer holds
       if (failed === "late") return refuse(() => "The folder wasn’t changed: saving your changes is taking too long. Wait a moment, then try again.", "");
+      // Only a chat isn't saved, the screens are (canvas-chat-save-words.md, “Changing the files folder”): refused as a screen is.
+      if (failed?.chat) return refuse((n) => `The folder wasn’t changed: ${failed.chat.n === 1 ? `the chat in “${n}”` : `the chats in ${failed.chat.n} files`} couldn’t be saved. ${failed.why ? sentence(failed.why) : "Wait a moment, then try again."}`, failed.title);
       if (failed?.title) hush?.told(); // this row is the telling: the autosave's toast for that file closes, and counts it as said
       if (failed) return failed.title ? refuse((n) => `The folder wasn’t changed: “${n}” couldn’t be saved. ${sentence(failed.why)}`, failed.title)
         : refuse(() => "The folder wasn’t changed: your open files couldn’t be saved. Something went wrong. Wait a moment, then try again.", "");
@@ -764,15 +766,28 @@ export function initSettings(deps) {
         if (failed === "cancel") return false; // the save goes on as any save does
         if (!failed) { await box.close(); break; }
         if (failed !== "late" && failed.why === MODEL_AT_WORK) return await model(failed.title);
+        const buttons = [[reload ? "Reload anyway" : "Quit anyway", true, "danger quiet"], [], ["Cancel", false], ["Try again", "again", "primary", true]];
+        // Only a chat isn't saved, the screens are (canvas-chat-save-words.md, ux, 2026-12-22): its own title and words.
+        const chatLate = failed === "late" && !!deps.savingChat?.(), chat = failed !== "late" && failed.chat ? failed.chat : null;
+        if (chatLate || chat) {
+          const one = chat?.n === 1, why = chat && failed.why ? ` ${sentence(failed.why)}` : "";
+          const hint = chatLate ? `Saving the chat is taking too long. If you ${verb} now, its latest messages are lost.`
+            : `${one ? `The chat in “${failed.title}” couldn’t be saved.` : `The chats in ${chat.n} files couldn’t be saved.`}${why} If you ${verb} now, ${one ? "its" : "their"} latest messages are lost.${chat.systems ? "" : " Your screens are saved."}`;
+          if (chatLate) failed = { title: "", why: "Saving the chat is taking too long.", chat: { sheet: "Saving the chat is taking too long." } };
+          const choice = await box.show("Your latest messages aren’t saved", [hint], buttons);
+          if (choice !== "again") return choice;
+          continue;
+        }
         const title = failed === "late" ? "" : failed.title; // which file is slow isn't known here: the hint says “your changes”
         const hint = failed === "late" ? "Saving your changes is taking too long." : title ? `“${title}” couldn’t be saved. ${sentence(failed.why || "Something went wrong.")}` : "Your open files couldn’t be saved. Something went wrong.";
         if (failed === "late") failed = { title, why: "Saving it is taking too long." };
-        const choice = await box.show("Your latest changes aren’t saved", [`${hint} If you ${verb} now, the changes are lost.`], [[reload ? "Reload anyway" : "Quit anyway", true, "danger quiet"], [], ["Cancel", false], ["Try again", "again", "primary", true]]);
+        const lost = failed.chatToo ? "the changes and the latest chat messages are lost" : "the changes are lost"; // the chat failed too (ux)
+        const choice = await box.show("Your latest changes aren’t saved", [`${hint} If you ${verb} now, ${lost}.`], buttons);
         if (choice !== "again") return choice;
       }
       for (const d of deps.drafts?.() || []) if (d.unsaved() && !(await (d.confirmClose ? d.confirmClose() : d.save().then((out) => out === "saved")))) return false;
       return true;
-    } catch { return failed && failed !== "late" && failed !== "cancel" ? { title: failed.title || "", why: failed.why || "" } : { title: "", why: "" }; } // no dialog could be drawn: the app's own sheet says it
+    } catch { return failed?.chat ? { title: "", why: failed.chat.sheet } : failed && failed !== "late" && failed !== "cancel" ? { title: failed.title || "", why: failed.why || "" } : { title: "", why: "" }; } // no dialog could be drawn: the app's own sheet says it
     finally { box.close(true); }
   }
   /** The quit's dialog (§3): one at a time, each state drawn in place and anchored at its top (L1). show() resolves with the

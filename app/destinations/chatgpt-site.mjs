@@ -17,6 +17,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { refusal, readRecord, writeRecord, forgetRecord, rootOf, folderOf, shellWord, openTerminal, closeTerminal, windowAlive } from "./index.mjs";
 import { sayFor } from "../renderer/src/model-words.mjs";
+import { siteLine } from "../renderer/src/missing-words.mjs";
 
 const ID = "chatgpt-site";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -179,7 +180,36 @@ async function keep(flow, job, answer) {
     syncedAt: new Date().toISOString(), by: job.by || "", sent: job.sent,
   };
   await writeRecord(ctx, ID, flow, record);
-  return { message: job.first ? "Published. The Site is private until you share it on ChatGPT." : "Synced: the Site has a new version, the file as saved." };
+  // What the export left out (its missing list, as ⌘E's x-baker-missing), after the result's own sentence, in Shell's words.
+  return { message: resultLine(job.first ? "Published. The Site is private until you share it on ChatGPT." : "Synced: the Site has a new version, the file as saved.", job.missing) };
+}
+
+/** The result line: the lead, then what the export couldn't show, one sentence per kind (pictures, changes, held, others), whole
+ *  sentences within the job's 400 characters (missing-words.mjs siteLine, ux 2026-12-21). missing: { list, count, names } as
+ *  missingOf keeps it; none, or nothing in it, gives the lead alone (W3). */
+function resultLine(lead, missing) {
+  const list = Array.isArray(missing?.list) ? missing.list : [], count = Number.isInteger(missing?.count) ? missing.count : list.length;
+  if (!list.length && count < 1) return lead;
+  const names = missing?.names && typeof missing.names === "object" ? missing.names : {};
+  return siteLine(list, count, { lead, screen: (f) => (typeof names[f] === "string" && names[f] ? names[f] : String(f).split("/").pop().replace(/\.html$/, "")) }).text || lead;
+}
+
+/** What exportFlow left out, kept on the job for the result line: its list and count as they are (pictures, then changes, then
+ *  held, cut as x-baker-missing is), and each screen's name as Layers shows it, read from the export's own data (a frame by its
+ *  own name, else the screen's), so the line names a screen as the designer reads it, never its file (W1). */
+function missingOf(out) {
+  const list = Array.isArray(out?.missing) ? out.missing : [], count = Number.isInteger(out?.missingCount) && out.missingCount >= list.length ? out.missingCount : list.length;
+  const names = {};
+  if (list.length) {
+    try {
+      const data = JSON.parse(String(out.html).match(/<script id="data" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+      for (const x of Array.isArray(data?.screens) ? data.screens : []) if (typeof x?.file === "string" && typeof x?.name === "string" && x.name.trim()) names[x.file] = x.name.trim();
+      // A frame by its own name, as Layers and ⌘E name it (the screens' names above come from their titles).
+      for (const p of Array.isArray(data?.pages) ? data.pages : []) for (const sec of Array.isArray(p?.sections) ? p.sections : []) for (const f of Array.isArray(sec?.frames) ? sec.frames : [])
+        if (f?.kind === "frame" && typeof f.file === "string" && typeof f.name === "string" && f.name.trim()) names[f.file] = f.name.trim();
+    } catch {} // no names: each screen by its file's stem
+  }
+  return { list, count, names };
 }
 
 /** Hand the publish to Codex in a Terminal window, where the person approves; Codex ends by running Baker's command. */
@@ -255,7 +285,9 @@ export default {
     await fs.writeFile(path.join(site, "dist", "index.html"), page);
     if (rec?.site) await fs.mkdir(path.join(dir, "checkout"));
     await fs.writeFile(path.join(dir, "answer.schema.json"), JSON.stringify(SCHEMA), "utf8");
-    Object.assign(job, { dir, siteId: rec?.site || null, label: plain(label, 60), by: who.email || "", bin: codexPath(), sent: { screens: out.states, bytes: page.length, sha256: sha256(page) } });
+    Object.assign(job, { dir, siteId: rec?.site || null, label: plain(label, 60), by: who.email || "", bin: codexPath(), sent: { screens: out.states, bytes: page.length, sha256: sha256(page) },
+      // What the export couldn't show (exportFlow's missing and missingCount, in process): the one source (PLAN.md, "Pictures a sync leaves out").
+      missing: missingOf(out) });
     if (!job.bin) throw no("not-installed", SAY["not-installed"]);
     // Once Codex has said it cannot publish unattended, every sync goes to the window at once.
     if (await exists(path.join(rootOf(ctx, ID), ".attended"))) return inWindow(flow, job, origin);

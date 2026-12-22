@@ -39,6 +39,7 @@ import { setOf, placeIn, shownOption, nextValue, frameName, valueWhy, PROPERTY, 
 import { imeCatch } from "./ime-catch.js"; // an input method's word before the frame has the keyboard (ux ruling (a), 2026-12-20)
 import { useLibrary, setSystemCopies, takeSystemCopies, insertCard, placeOf as insertPlaceOf, cardRows, drewFrom, systemCopiesOf, systemMainOf, INSERT_WORDS, updateRows, updatedSaid, systemDrawnOf, setDrawn, UPDATE_WORDS, NOTICE_WORDS, REVIEW_WORDS, pendingRows, toTell, sameMarkup, REMOVED_WORDS, removedNames, drawnInForce, drawnEverywhere, MIXED_WORDS, SYSTEM_MISSING } from "./library.js"; // a system's components as linked instances: the take at save (canvas-ds-library-contract.md §5)
 import { authorIdsBefore, authorMap, writtenBody, previewText, mainIn } from "./component-host.mjs"; // a design system's component on the canvas (canvas-ds-edit-spec.md)
+import { makeChatSaver, newId } from "./chat-save.js"; // the chat kept message by message (the chat save contract, 2026-12-22)
 import { roundCheck, takeCodeOut } from "./round-check.mjs"; // #39, the open side: a screen that fails it is held (shell-39-spec.md §1)
 
 const $ = (id) => document.getElementById(id);
@@ -616,7 +617,7 @@ async function start() {
     // A system that was set aside: its tab goes with it.
     systemGone: (id) => { tabs = tabs.filter((r) => r !== DS + id); systemEditors.delete(id); if (state.view === "system" && state.system === id) { state.system = null; showDashboard(); dashboard.show({ systems: true }); } },
     modelsChanged: refreshModels,
-    drafts: systemDrafts, saveFiles: saveOpenFiles, hush: hushRefusals, unsavedFiles: () => unsavedFiles(), restarted: () => serverRestarted(), home: () => showDashboard(), log: logToBaker, // Shell 3.4: Settings saves what is unsaved before the files folder changes; 3.3: openAction logs an unknown action
+    drafts: systemDrafts, saveFiles: saveOpenFiles, hush: hushRefusals, savingChat: () => chatSaving, unsavedFiles: () => unsavedFiles(), restarted: () => serverRestarted(), home: () => showDashboard(), log: logToBaker, // Shell 3.4: Settings saves what is unsaved before the files folder changes; 3.3: openAction logs an unknown action
     dialog: $("manage"), post, getJson, refusal, notify, withReason, asSentence, refresh: refreshProjects, busy: busyFlows, busyWhy: (test) => busyOf(test)?.why ?? null, moved: flowMoved, gone: flowsGone,
   });
   for (const b of $("theme").children) b.addEventListener("click", () => { state.mode = b.dataset.mode; build(); });
@@ -705,7 +706,8 @@ function flowSwitch(from, to, by) {
 function flowMoved(from, to) {
   if (state.flow === from) flowSwitch(from, to, "a move to another folder");
   tabs = tabs.map((r) => (r === from ? to : r));
-  for (const kept of [sessions, chats, chatSaved]) if (kept.has(from)) { kept.set(to, kept.get(from)); kept.delete(from); }
+  for (const kept of [sessions, chats]) if (kept.has(from)) { kept.set(to, kept.get(from)); kept.delete(from); }
+  chatSaver.move(from, to, { flow: to }); // what waits to be saved goes to the new address
   store.set("baker.recents", recents().map((r) => (r === from ? to : r)));
   if (state.flow === from) state.flow = to;
 }
@@ -713,7 +715,8 @@ function flowMoved(from, to) {
 function flowsGone(test) {
   if (state.flow && test(state.flow)) flowSwitch(state.flow, null, "the Trash");
   tabs = tabs.filter((r) => !test(r));
-  for (const kept of [sessions, chats, chatSaved]) for (const ref of [...kept.keys()]) if (test(ref)) kept.delete(ref);
+  for (const kept of [sessions, chats]) for (const ref of [...kept.keys()]) if (test(ref)) kept.delete(ref);
+  chatSaver.drop(test);
   if (state.flow && test(state.flow)) { state.flow = null; state.screens = []; state.sel = null; }
 }
 
@@ -965,7 +968,7 @@ function systemEditorOf(id, was = null) {
   let editor = systemEditors.get(id);
   if (!editor) {
     // C3 §1: its chat reads the one reason (reason)
-    editor = initSystemEditor({ h, post, getJson, refusal, notify, withReason, state: renderTabs, modelPicker, takeFiles, webPages: makeWebPages, reason: offReason, openAction: (a) => dashboard.openAction(a, { model: state.model }), fitPicker: () => fitPicker(true),
+    editor = initSystemEditor({ h, post, getJson, refusal, notify, withReason, state: renderTabs, chats: chatSaver, modelPicker, takeFiles, webPages: makeWebPages, reason: offReason, openAction: (a) => dashboard.openAction(a, { model: state.model }), fitPicker: () => fitPicker(true),
       details: (which) => dashboard.systemDetails(which), openSystem: (which) => openSystem(which),
       gone: (which) => { const front = (state.view === "system" && state.system === which) || state.host?.id === which; tabs = tabs.filter((r) => r !== DS + which); systemEditors.delete(which); if (front) { state.system = null; showDashboard(); dashboard.show({ systems: true }); } forgetHosts(which); },
       openCanvas: DS_VIEW ? null : (which, name) => pressed(() => openOnCanvas(which, name)), // a card's press and Edit on canvas (canvas-ds-edit-spec.md §1)
@@ -1626,7 +1629,11 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
     if (!tabs.includes(state.flow)) tabs.push(state.flow);
     store.set("baker.recents", [state.flow, ...recents().filter((r) => r !== state.flow)].slice(0, 12));
   };
-  // Back to the flow that is already loaded: nothing to rebuild.
+  // Back to the flow that is already loaded: nothing to rebuild. Unless its chat stopped because another file took its address (backAfresh):
+  // the chat is that file's now, and so are the screens, read below when nothing is unsaved; with unsaved edits they stay as the designer
+  // has them, and the file is read once nothing is unsaved (save, replacedUnder).
+  const other = !fresh && name === state.flow && state.screens.length && !staleOnDisk.has(name) && typeof backAfresh === "function" && (await backAfresh(name)); // the checks run this on its own
+  if (other) (unsaved().length ? replacedUnder : staleOnDisk).add(name);
   if (!fresh && name === state.flow && state.screens.length && !staleOnDisk.has(name)) { // written while on the dashboard or a design system: read again below
     useProfile(state.ds, state.device);
     enter(); applyAccess(); renderTabs(); renderChat(); canvas.draw();
@@ -1682,11 +1689,12 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
     sessions.delete(name);
     // The conversation kept with this flow, unless this page already holds a newer one.
     if (!VIEW && !chats.has(name)) {
-      const kept = await getJson(`/api/chat?flow=${encodeURIComponent(name)}`).then((r) => r.messages, () => []);
-      chats.set(name, kept);
-      chatSaved.set(name, JSON.stringify(kept));
+      const kept = await getJson(`/api/chat?flow=${encodeURIComponent(name)}`).catch(() => null), messages = Array.isArray(kept?.messages) ? kept.messages : [];
+      chats.set(name, messages);
+      if (kept) chatSaver.loaded(name, messages.map(chatItem), kept.rev, undefined, kept.mark); // unread, its rev and mark stay unknown: the first write’s answer gives them, and it reads the chat again
     }
   }
+  if (!VIEW && !same && name !== state.flow && chatSaver.stopped(name)) await chatAfresh(name); // another file opened, never the one on screen
   applyProfile(await loadProfile(loaded.profile), loaded.device);
   // Read again, the file keeps the comments and the undo history (C7). Read again for a model's work or a pull (still), it also
   // keeps the selection (by layer) and the Design tab's place (C6, L5); the designer's own re-reads (a page, a section, Add
@@ -4001,7 +4009,7 @@ const chats = new Map();
 const chat = () => { if (!chats.has(state.flow)) chats.set(state.flow, []); return chats.get(state.flow); };
 /** A model request is at work on this file, open or not: a whole-file or several-screen request, a layer's or a screen's prompt,
  *  a finding's fix, a build or an extend (and a review or a search in its chat). Each says a pending answer into that file's chat
- *  and settles it however it ends (F15); a chat save never writes a pending one (chatData), so none outlives the page. For the
+ *  and settles it however it ends (F15); a chat save never writes a pending one (chatPut), so none outlives the page. For the
  *  dashboard's Move and Trash, refused while it works (owner, 2026-12-20, option b; Shell wires it into busyFlows). */
 export function requestIn(ref) { return typeof ref === "string" && (chats.get(ref) || []).some((m) => m.role === "model" && m.pending); }
 const say = (message) => {
@@ -4014,9 +4022,10 @@ const say = (message) => {
 // The conversation is saved with its flow shortly after it changes: what was said, not the live
 // objects behind it (a finding becomes a line of text; an applied step can no longer be undone
 // from its message after a reload).
-const chatSaved = new Map(); // flow → the text last written
 const chatTimers = new Map(); // flow → its pending save: each file waits only on itself, so a save queued for one never cancels another's
-const chatData = (flow) => (chats.get(flow) || []).filter((m) => !m.pending).map((m) => m.kind === "research" ? webPages.kept(m) : ({ role: m.role, text: m.text, ...(m.role === "edit" && m.detail && { detail: m.detail }), ...(Number.isFinite(m.cost) && { cost: m.cost }), ...(m.scope && { scope: m.scope }), ...(m.role === "you" && m.pages?.length && { pages: m.pages }), ...(m.role === "you" && m.research?.length && { research: m.research }), ...(m.meta && { meta: m.meta }), ...(m.role === "model" && m.of && { of: m.of }), ...(m.at && { at: m.at }), ...(m.error && { error: true }), ...(m.unsent === true && { unsent: true }),
+// A message in its saved form (chatItem), with its id (made once, the first time it is kept; never in what a model is given:
+// conversation()). chatData: a file's chat in that form, pending answers left out.
+const chatData = (flow) => (chats.get(flow) || []).filter((m) => !m.pending).map(chatItem), chatItem = (m) => m.kind === "research" ? { id: (m.id ||= newId()), ...webPages.kept(m) } : ({ id: (m.id ||= newId()), role: m.role, text: m.text, ...(m.role === "edit" && m.detail && { detail: m.detail }), ...(Number.isFinite(m.cost) && { cost: m.cost }), ...(m.scope && { scope: m.scope }), ...(m.role === "you" && m.pages?.length && { pages: m.pages }), ...(m.role === "you" && m.research?.length && { research: m.research }), ...(m.meta && { meta: m.meta }), ...(m.role === "model" && m.of && { of: m.of }), ...(m.at && { at: m.at }), ...(m.error && { error: true }), ...(m.unsent === true && { unsent: true }),
   ...(notesOf(m).length && { notes: notesOf(m) }), ...(m.steps?.length && { steps: m.steps.map(({ label, status, reason, kind }) => ({ label, status, ...(reason && { reason }), ...(typeof kind === "string" && kind && { kind }) })) }), ...(m.reads?.length && { reads: m.reads }),
   ...(m.role === "model" && typeof m.warning === "string" && m.warning && { warning: m.warning }), // M-1's sentence, drawn under the answer; never in a request's conversation
   ...(m.role === "model" && Number.isFinite(m.worked) && m.worked >= 0 && { worked: m.worked }), // the progress block's (canvas-progress-block-ux.md §2.6): a step's kind, the request's own time
@@ -4027,7 +4036,7 @@ const chatData = (flow) => (chats.get(flow) || []).filter((m) => !m.pending).map
   // A build answer (C2 step 6, §1): that it is one and the screens it built, in its order; a repair's ids it sent (contract §1).
   // Kept for /api/chat only: a request's conversation is conversation()'s, which takes none of them (the server refuses them there).
   ...(m.role === "model" && (m.kind === "build" || m.kind === "repair") && { kind: m.kind, ...(m.kind === "build" && m.built?.length && { built: m.built.slice(0, 40) }), ...(m.kind === "build" && m.taken?.length && { taken: m.taken.slice(0, 40) }) }), // taken: F after a reload (§4.5)
-  ...(m.role === "model" && m.kind === "repair" && sentOf(m).length && { sent: sentOf(m) }) })); // as it stands now: an undo of a screen's step un-sends it (§4.4)
+  ...(m.role === "model" && m.kind === "repair" && sentOf(m).length && { sent: sentOf(m) }) }); // as it stands now: an undo of a screen's step un-sends it (§4.4)
 function queueChatSave(of, wait = 400) {
   const flow = of || state.flow; // a build may end while another file, or the dashboard, is open: its file's chat is still kept
   if (looking() || !flow || !chats.has(flow)) return; // a shared link keeps no conversation
@@ -4035,12 +4044,70 @@ function queueChatSave(of, wait = 400) {
   chatTimers.set(flow, setTimeout(async () => {
     chatTimers.delete(flow);
     if (!chats.has(flow)) return; // moved or deleted meanwhile
-    if (answerUnsaved(flow)) return void chatHeld.add(flow); // its screens' save writes it, at once (writeScreens)
-    const messages = chatData(flow), text = JSON.stringify(messages);
-    if (chatSaved.get(flow) === text) return;
-    try { if ((await post("/api/chat", { flow, messages })).ok) chatSaved.set(flow, text); } catch {}
+    if (chatPut(flow)) chatSaver.go(flow);
   }, wait));
 }
+/** The file's chat as it is now, into its outbox: every message but a pending one and an answer held for its screens. That
+ *  answer stays out until its screens are saved (writeScreens queues the chat again then); what came after it goes at once. */
+function chatPut(flow) {
+  if (answerUnsaved(flow)) chatHeld.add(flow);
+  return chatSaver.want(flow, { url: "/api/chat", base: { flow }, title: flowTitle(flow), reread: () => chatReread(flow) }, (chats.get(flow) || []).filter((m) => !m.pending && !m.unsaved).map(chatItem)); // chatData's, less the held answers
+}
+/** Another window wrote this file's chat: it is read again, and its messages join this page's where the server put them. */
+async function chatReread(flow) {
+  const r = await getJson(`/api/chat?flow=${encodeURIComponent(flow)}`);
+  const list = chats.get(flow), messages = Array.isArray(r?.messages) ? r.messages : [];
+  if (!list) return;
+  if (chatSaver.took(flow, list, messages, r.rev, chatItem) && state.view === "editor" && state.flow === flow) renderChat();
+}
+/** Back in the file already loaded, from the dashboard or a design system's page, with its chat stopped as gone or replaced: its
+ *  chat is read afresh, as at any other open (chatAfresh). True when another file is at its address now, whose screens are then read
+ *  (openFlowNow); the same file back, nothing there, or a request running in it: false, and nothing else changes. A press on the tab
+ *  of the file on screen never comes here: nothing changes under the designer. */
+async function backAfresh(name) {
+  if (VIEW || state.view === "editor" || !chatSaver.stopped(name)) return false;
+  return (await chatAfresh(name)) === "other";
+}
+/** Files whose address another file took, come back to with unsaved edits (backAfresh): read whole once nothing is unsaved (save). */
+const replacedUnder = new Set();
+/** A chat that stopped because its file went away or another file took its address (chat-save.js, “gone”, “replaced”), opened
+ *  again: read afresh. The same file back (its mark as before) keeps this page's messages and sends them as before; another
+ *  file shows its own chat and saves it, and the old one's waiting messages, said when it stopped, are never put in it. Only
+ *  at an open of it, never under the open file, and not while a request runs in it (at its next open, then). */
+async function chatAfresh(name) {
+  const running = () => (chats.get(name) || []).some((m) => m.pending);
+  if (running()) return;
+  const r = await getJson(`/api/chat?flow=${encodeURIComponent(name)}`).catch(() => null);
+  if (!r || running() || !chatSaver.stopped(name)) return; // unread: it stays as it was, already said
+  const messages = Array.isArray(r.messages) ? r.messages : [];
+  if (chatSaver.reopen(name, r.mark) === "same") { if (chats.has(name)) chatSaver.took(name, chats.get(name), messages, r.rev, chatItem); queueChatSave(name, 0); return "same"; }
+  chats.set(name, messages);
+  chatSaver.loaded(name, messages.map(chatItem), r.rev, undefined, r.mark);
+  return "other";
+}
+// The files folder the page started on, read once (the server refuses a chat write meant for another folder: 409, “folder”).
+// If it couldn't be read then, it is read again before the next write.
+let chatPlace = null;
+const chatPlaceOf = () => getJson("/api/session").then((r) => (chatPlace ||= typeof r?.place === "string" ? r.place : null), () => null);
+const chatPlaceRead = VIEW || DS_VIEW ? Promise.resolve(null) : chatPlaceOf();
+const chatSaver = makeChatSaver({
+  place: async () => chatPlace ?? (await chatPlaceRead) ?? (VIEW || DS_VIEW ? null : await chatPlaceOf()),
+  ready: () => !!session, // a keepalive can't wait for the token
+  async send(url, body, keepalive) {
+    if (!keepalive) session ||= (await getJson("/api/session")).token;
+    return fetch(url, { method: "POST", keepalive, headers: { "content-type": "application/json", "x-baker-token": session || "" }, body: JSON.stringify(body) });
+  },
+  quiet: () => !!document.getElementById("server-stopped")?.open, // M2: nothing is said or counted while Baker's server is stopped
+  waiting: (key) => key === state.flow && saveFailed, // the file's screens were refused: their message is the one told
+  // Only a reason the server gave in the designer's words: a failed write's sentence (500, “write”, a full disk).
+  reasonOf: async (res) => (res.headers.get("x-baker-reason") === "write" ? (await res.text()).slice(0, 600).trim() : ""),
+  final: (res) => res.headers.get("x-baker-reason") === "bad" || res.status === 413, // the server can't take it: sending it again can't help
+  gone: (res) => res.status === 404 && res.headers.get("x-baker-reason") === "gone", // the file or system went away: stop
+  goneWhy: (system) => (system ? "The design system isn’t in Claudesign anymore." : "The file was moved or deleted."), // said once, if messages were waiting
+  forgot: (res) => { const out = res.status === 403 && !res.headers.get("x-baker-reason"); if (out) session = null; return out; }, // a token from before a restart
+  tell: tellChatSaves,
+  log: logToBaker,
+});
 // A Fix all's or a file build's answer says screens were changed: the chat that holds it is written only once those screens are,
 // so a reload never finds the chat claiming a change the files on disk don't have (owner, 2026-12-14, "Yes, fix in C2"). Each such
 // answer keeps the screens it changed (m.unsaved, never saved itself); a screen leaves the set once it has nothing unsaved. If their
@@ -8843,8 +8910,8 @@ async function save({ auto = false } = {}) {
   })();
   let failed = null;
   try { failed = await saving; } finally { saving = null; }
-  // Written meanwhile and kept off while edits were unsaved (staleIfAway): read now, the view and the selection kept (C6).
-  if (staleOnDisk.has(flow) && inEditorOf(flow) && !unsaved().length) await openFlow(flow, true, true);
+  if (typeof replacedUnder !== "undefined" && replacedUnder.has(flow) && inEditorOf(flow) && !unsaved().length) { replacedUnder.delete(flow); staleOnDisk.add(flow); } // a file another took the address of, come back to with unsaved edits (backAfresh), read as one written meanwhile; the checks run save on its own
+  if (staleOnDisk.has(flow) && inEditorOf(flow) && !unsaved().length) await openFlow(flow, true, true); // written meanwhile and kept off while edits were unsaved (staleIfAway): read now, the view and the selection kept (C6)
   return failed ? { failed } : undefined;
 }
 // The take at save asks with the per-run token, and names a screen and the file's system as the designer reads them.
@@ -9011,9 +9078,18 @@ export async function saveOpenFiles() {
     }); // a refused screen: the short form (#39 §1)
     try { await saving; } finally { saving = null; }
     if (front) { if (!why) saveFailed = false; renderEdits(why ? "" : "Saved", false); savedInPlace(); } else renderTabs();
-    if (why) { openRefused = out; return { title: flowTitle(ref), why }; } // the bare reason: Shell's folder row writes the lead
+    if (why) { openRefused = out; return { title: flowTitle(ref), why, ...((await flushChats()) && { chatToo: true }) }; } // the bare reason: Shell's folder row writes the lead; chatToo: the quit's last sentence names the chat too
   }
-  return null;
+  chatSaving = true;
+  try { const left = await flushChats(); return left && chatFailed(left); } finally { chatSaving = false; } // the screens are saved first: “Your screens are saved.” is true
+}
+let chatSaving = false; // saveOpenFiles is writing the chats, its screens saved: the quit's “taking too long” is the chat's
+/** The chats a save couldn't write, for the quit's dialog and the folder change (canvas-chat-save-words.md): one chat's title,
+ *  the reason when all share one, how many, whether they are all design systems' (no “Your screens are saved.”), and the
+ *  Mac app's own sheet's reason, for when the page can't draw its dialog. */
+function chatFailed(left) {
+  const one = left.length === 1 ? { ...left[0], title: chatTitle(left[0]) } : null, reasons = [...new Set(left.map((x) => x.reason || ""))], reason = reasons.length === 1 ? reasons[0] : "";
+  return { title: one ? one.title : "", why: reason, chat: { n: left.length, systems: left.every((x) => x.system), sheet: one ? `The chat in “${one.title}” isn’t saved.` : `The chats in ${left.length} files aren’t saved.` } };
 }
 // Export downloads the flow as it is on disk. Unsaved edits would silently be left out, so it
 // asks for a save first rather than exporting something other than what is on the canvas.
@@ -9927,6 +10003,41 @@ async function exportFlow() {
     if (left) notify(left.text, null, null, left.full !== left.text ? left.full : "");
   } finally { exporting = false; }
 }
+// A chat not saved yet (canvas-chat-save-words.md, ux, 2026-12-22): told once its first automatic retry has failed too, once per
+// chat until a save succeeds. “Baker will keep trying” stays true after the file's tab is closed: its outbox is kept (chat-save.js).
+const chatName = (t) => (t.length > 28 ? `${t.slice(0, 27)}…` : t);
+/** A chat's name in what is said: its file's, or its design system's (one written while another was open has no title of its own). */
+const chatTitle = (x) => x.title || (x.key.startsWith("ds:") ? state.profiles?.find((p) => p.id === x.key.slice(3))?.name : flowTitle(x.key)) || "Untitled";
+function tellChatSaves(list) {
+  const said = (one, cut) => { const name = cut ? chatName(chatTitle(one)) : chatTitle(one), why = asSentence(one.reason);
+    return one.final ? `The chat in “${name}” isn’t saved.${why ? ` ${why}` : ""}` : `The chat in “${name}” isn’t saved yet.${why ? ` ${why}` : ""} Claudesign will keep trying.`; };
+  const finals = list.filter((x) => x.final), rest = list.filter((x) => !x.final);
+  for (const one of finals) notify(said(one, true), null, null, said(one, false));
+  if (rest.length === 1) notify(said(rest[0], true), null, null, said(rest[0], false));
+  else if (rest.length > 1) notify(`The chats in ${rest.length} files aren’t saved yet. Claudesign will keep trying.`);
+}
+/** Every chat into its outbox and written now, for the quit and the folder change: null when all are saved, or what isn't. */
+async function flushChats() {
+  for (const [flow, t] of chatTimers) { clearTimeout(t); chatTimers.delete(flow); }
+  for (const flow of chats.keys()) if (!looking()) chatPut(flow);
+  for (const editor of systemEditors.values()) editor.keepChatAgain?.(false);
+  const left = await chatSaver.flush();
+  return left.length ? left : null;
+}
+addEventListener("focus", () => chatSaver.nudge()); // the window came back: what waits is tried now
+// The page goes (a reload, the window closed): what waits, held answers apart, is sent with keepalive.
+addEventListener("pagehide", () => {
+  for (const [flow, t] of chatTimers) { clearTimeout(t); chatTimers.delete(flow); if (!looking() && chats.has(flow)) chatPut(flow); }
+  for (const editor of systemEditors.values()) editor.keepChatAgain?.(false);
+  chatSaver.leave();
+});
+// The page's end can't send all that waits (more than the keepalive takes, or the token or folder not known): the browser's
+// own question, only then. Nothing waiting, no question.
+addEventListener("beforeunload", (e) => {
+  for (const [flow, t] of chatTimers) { clearTimeout(t); chatTimers.delete(flow); if (!looking() && chats.has(flow)) chatPut(flow); }
+  for (const editor of systemEditors.values()) editor.keepChatAgain?.(false);
+  if (chatSaver.waitingAny() && !chatSaver.fits()) e.preventDefault();
+});
 addEventListener("beforeunload", (e) => { if ([...systemEditors.values()].some((x) => x.dirty()) || unsavedNow().length || [...sessions].some(([ref, s]) => ref !== state.flow && dirtyIn(s))) e.preventDefault(); });
 /** The Mac app started Baker's server again under this page, kept with its unsaved edits (Shell, shell-keep-edits-spec.md §3;
  *  owner, 2026-12-17, "take all"; settings.js calls it on { do: "server", state: "started" }). The token is per run: the old
@@ -9951,6 +10062,8 @@ function serverRestarted() {
   if (settled && state.view === "editor") renderChat();
   // Each chat's save that failed while the server was down was swallowed and never queued again: sent again now, only what
   // differs from what was saved (F16; Canvas's review). A design system's chat the same, in its editor.
+  getJson("/api/session").then((r) => { session ||= r.token; }, () => {}); // the token at once: a keepalive as the page goes can't wait for it
+  chatSaver.restarted(); // the toast's rule starts fresh (canvas-chat-save-words.md)
   for (const ref of chats.keys()) queueChatSave(ref, 0);
   for (const editor of systemEditors.values()) editor.keepChatAgain?.();
   if (autosaving() && unsaved().length) save({ auto: true }).catch((e) => logToBaker("save after a restart failed", String(e?.message || e))); // a refusal is said by save itself
@@ -10479,7 +10592,7 @@ async function pickNow(hold, item, x, y, deep, byName = false, shift = false, in
     let chain = null, ended = null;
     if (typing) {
       if (item && !byName && !item.bitmap && !item.frame?.unloaded && !item.held && !item.frame.stuck) chain = await hitTest(item.frame, x, y);
-      ended = (await finishEdit(hold?.at))?.redraw || Promise.resolve(); // keys typed before this press are the text's (its time)
+      ended = (await finishEdit(hold?.at, hold))?.redraw || Promise.resolve(); // keys typed before this press are the text's (its time)
     }
     // A click on a comment's pin opens that comment, whatever the sidebar shows.
     const pin = item && pinAt(item, x, y);
@@ -10743,17 +10856,22 @@ addEventListener("paste", (e) => {
 /** Keys for the press's hold: kept until it has a frame (before what it holds, as strays), or given to the frame it has.
  *  Nothing opening: they were typed for a text no longer edited (its frame kept the keyboard after a change ended the
  *  editing). Never Baker's keys: a Backspace meant for the text would delete the layer. As before, nothing is done. */
-function strayInto(keys) {
-  if (held && !held.frame) { held.keys.splice(held.stray, 0, ...keys); held.stray += keys.length; }
-  else if (held) typeText(held.frame, keys);
+function strayInto(keys, hold = held) {
+  if (hold && !hold.frame) { hold.keys.splice(hold.stray, 0, ...keys); hold.stray += keys.length; }
+  else if (hold) typeText(hold.frame, keys);
 }
 onStrayKeys((frame, keys) => {
   // Typed before the press that opened the newest hold, in the frame of the text still edited: that text's, given to it before
   // the press ends it (its "type" goes ahead of the press's "finish"). Not the next text's (“Cz1234” for “Sâxyz”, suite74). Once
   // its "finish" is sent, a "type" would come after it: such keys are kept for that text (late), and the frame, ending, asks
   // for them first (onFinishing). What it never confirms is dealt with when the text is written (commitEdit, keysLeft).
-  const at = held?.at, mine = Number.isFinite(at) && typing && typing.item.frame === frame && held.edit !== typing ? keys.filter((k) => k.at <= at) : [];
+  const t = typing?.item.frame === frame ? typing : null, next = t?.finishing ? t.next : null; // next: the hold of the press that ends it, when another press came since
+  const at = (next || held)?.at, mine = Number.isFinite(at) && t && held?.edit !== t ? keys.filter((k) => k.at <= at) : [];
   if (mine.length) { if (typing.finishing) (typing.late ||= []).push(...mine); else typeText(frame, mine); keys = keys.filter((k) => !mine.includes(k)); if (!keys.length) return; }
+  // The rest comes before that text's last word (finishNow). Nothing pressed that could take them: they are said, never dropped (F6).
+  if (t?.finishing && (!held || held.edit === t)) return void missedKeys(t, keys);
+  // Typed between the press that ends it and a newer one: the first press's, not the newest's.
+  if (next && next !== held && Number.isFinite(held?.at)) { const its = keys.filter((k) => k.at <= held.at); if (its.length) { strayInto(its, next); keys = keys.filter((k) => !its.includes(k)); if (!keys.length) return; } }
   strayInto(keys);
 });
 // The frame of the text being ended asks for the keys kept for it ("finishing"): given once, in the order they came. They stay
@@ -10856,7 +10974,7 @@ function commitEdit(answered = false, drop = false) { // answered: by the frame'
 function keysLeft(t, answered, lost = false) { // lost: lostText says them, with its own (returned)
   const left = [...(t.handed?.splice(0) || []), ...(t.late?.splice(0) || [])];
   if (!left.length) return [];
-  if (answered) strayInto(left); else if (lost) return left; else missedKeys(t, left);
+  if (answered) strayInto(left, t.next || held); /* the press that ended it, not a newer one's */ else if (lost) return left; else missedKeys(t, left);
   return [];
 }
 const MISSED = {
@@ -10916,11 +11034,11 @@ function waitAwake(t, fn, ms, tries = 5) {
  *  be on their way to it, or kept there until the shell's "flush" (qa under load, 2026-12-08: a letter lost). It is asked for
  *  its last word, then the text is written (commitEdit), whichever way the editing ends meanwhile. Resolves to { redraw }.
  *  A frame that does not answer within 1 s has what it said last written. */
-function finishEdit(at = null) { // at: the time of the press that ends it
+function finishEdit(at = null, next = null) { // at: the time of the press that ends it; next: that press's hold
   const t = typing;
   if (!t) return Promise.resolve({ redraw: null });
   t.finishing ||= new Promise((resolve) => {
-    t.finished = resolve;
+    t.finished = resolve; t.next = next;
     waitAwake(t, () => { if (typing === t) commitEdit(); }, 1000);
     if (held?.edit === t) ime.shut(true); // a word being composed in the catch field is the text's, ahead of its finish
     finishText(t.item.frame, at);

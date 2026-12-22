@@ -933,6 +933,16 @@ export function initDashboard(root, deps) {
     if (e.key === "F2") { e.preventDefault(); rename(t); }
     if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); picked.clear(); trash(t); }
   });
+  // An Esc with nothing to close on Files, any of its views, is marked handled and changes nothing: the Mac app's WebKit gives
+  // an Esc no one handled back to macOS, which beeps (owner, 2026-12-22, "esc beeps on dashboard and design system"), as the
+  // canvas's Esc in Select does (app.js). It runs on the window, after every handler above and the page's own, and leaves alone
+  // an Esc one of them took, an Esc in a field (the field's own, C5), and an Esc while a dialog, menu or popover is open, whose
+  // own cancel a preventDefault here would stop (2026-12-21, the Share dialog on the canvas).
+  addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || document.body.dataset.view !== "dashboard") return;
+    if (e.target.closest?.("input, select, textarea, [contenteditable], dialog, .menu") || document.querySelector("dialog[open], .menu, .color-pop, .web-pop")) return;
+    e.preventDefault();
+  });
 
   /** Empty Trash: Delete forever for every item listed at that moment, the same dialog (S4a §3.1). */
   const emptyTrash = () => deleteForever(view.trashed || []);
@@ -1102,7 +1112,7 @@ export function initDashboard(root, deps) {
   let checklist = null; // the first-run list (4b.2, checklist.js), where it was loaded
   let shapeNow = { empty: false, key: "" }; // the view as last drawn, for the checklist's form (draw)
   const settings = initSettings({ h, dialog, post, refusal, notify, getJson: deps.getJson, me: deps.me, byPointer: () => byPointer, place: () => view.place, loadPlace, modelsChanged: deps.modelsChanged,
-    drafts: deps.drafts, saveFiles: deps.saveFiles, hush: deps.hush, unsavedFiles: deps.unsavedFiles, restarted: deps.restarted, checklist: () => checklist });
+    drafts: deps.drafts, saveFiles: deps.saveFiles, hush: deps.hush, savingChat: deps.savingChat, unsavedFiles: deps.unsavedFiles, restarted: deps.restarted, checklist: () => checklist });
   settings.onFoot((text) => { const el = root.querySelector("#claude-account span"); if (el && el.textContent !== text) el.textContent = text; });
   /** Where a model's action leads (S3 step 3.3, spec §4), read from ACTION_TARGET: Settings ▸ Accounts at the account's row, or
    *  Settings ▸ Models at the model (else the first ChatGPT-account model for sign-in-chatgpt, else the head and Add model).

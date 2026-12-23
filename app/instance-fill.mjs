@@ -12,11 +12,12 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { ENTITIES, LEGACY } from "./html-entities.mjs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { heldByText } from "./strip-code.mjs";
 
 // ── The page's modules, loaded as they are. They are .js files of the page (no "type" here, and a .js import would warn): each is
 // read and imported as a data: module, its relative imports of the page's other .js files loaded the same way.
-const PAGE_SRC = path.join(path.dirname(new URL(import.meta.url).pathname), "renderer", "src"), urls = new Map();
+const PAGE_SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), "renderer", "src"), urls = new Map();
 function moduleUrl(file) {
   if (urls.has(file)) return urls.get(file);
   const text = fs.readFileSync(path.join(PAGE_SRC, file), "utf8").replace(/(\bfrom\s+")\.\/([A-Za-z0-9_-]+\.js)(")/g, (m, a, f, z) => `${a}${moduleUrl(f)}${z}`);

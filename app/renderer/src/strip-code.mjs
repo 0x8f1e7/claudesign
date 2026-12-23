@@ -140,6 +140,46 @@ export function heldByText(html) {
   return runsCode(h, { allowShellScript: true }) || h.includes("\x1b") || (FOREIGN.test(h) && textCouldTurn(h));
 }
 
+// ── The join: words the gate reads as code, told apart from it (owner, 2026-12-15: `words` alone never refuses) ──
+// An invisible word joiner (U+2060) goes before the "=" of "online = yes" and the ":" of "javascript:". It shows nothing and is
+// not read as a space. The rule for one text or value is here, once; the walk over a document is round-check.mjs's (joinWords),
+// which the save gate uses too. Until 2026-12-23 it was written in both, and it parted every "data:", so a save that joined any
+// words broke every picture and font kept in the screen, without a word (V12, D4, F6). Now "data:" is joined only where the gate
+// can read it as code, wherever it stands; a picture's or a font's never is. The "=" is joined as before, in an address too:
+// a link such as https://x.test/once=2 is still written into (a known fault, to be settled apart).
+// The join decides nothing about safety: what it gives is read by the round check again, whole, before it is trusted.
+const JOINER = "\u2060";
+const JOINS = /([\s/"'](?:on[a-z]+|srcdoc|http-equiv)\s*)=|((?:java|vb|live)script|data):/gi;
+const JOIN_READ = 1000, CODE_DATA = ["data:text/html", "data:application/xhtml"]; // how far "data:" is read on; what SCRIPT_ADDRESS looks for
+/** Whether the gate can read a text that starts with a scheme as code there, as markup or as a style. more: the text goes on past
+ *  what is given; what was read of it then counts when it can still become code. So no words the join parted before are refused now. */
+const mayReadAsCode = (t, more) => [t.replace(/[\t\n\r\0]/g, ""), readRefs(t), readCss(t)].some((r) => SCRIPT_ADDRESS.exec(r)?.index === 0
+  || (more && CODE_DATA.some((c) => c.startsWith(r.toLowerCase().replace(/&#?\w*$|\\[\da-f]*$/, "")))));
+/** One text joined: { text, joined }. after(): the text that follows it in the file with no tag between. */
+export function joinText(s, after = null) {
+  let joined = 0;
+  const text = s.replace(JOINS, (m, name, scheme, at) => {
+    if (scheme !== undefined) {
+      const all = s.slice(at, at + JOIN_READ + 1), t = after && all.length <= JOIN_READ ? all + after() : all;
+      if (!mayReadAsCode(t.slice(0, JOIN_READ), t.length > JOIN_READ)) return m;
+    }
+    joined++;
+    return `${m.slice(0, -1)}${JOINER}${m.slice(-1)}`;
+  });
+  return { text, joined };
+}
+/** The attributes whose value is words a person reads. Every other value may be a name something finds by its exact letters: a layer's
+ *  id, an instance's component and variant (data-bk-variant="Online=Yes"), a class, a system's data- attribute, an option's value, a
+ *  meta's content, an address. */
+const WORDS_ATTRS = new Set(["alt", "title", "placeholder", "label", "summary", "abbr", "aria-label", "aria-description", "aria-roledescription", "aria-valuetext", "aria-placeholder", "aria-braillelabel", "aria-brailleroledescription"]);
+/** One attribute's value joined, the same way. The gate reads alt="online = yes" as a name because of the quote a file writes before
+ *  it: for words that quote is read here too. For any other value it isn't, so one that starts so is refused, as it was, never written into. */
+export function joinValue(name, value) {
+  if (!WORDS_ATTRS.has(String(name).toLowerCase())) return joinText(value);
+  const r = joinText(`"${value}`);
+  return { ...r, text: r.text.slice(1) };
+}
+
 const TAG_RE = /<([a-zA-Z][\w:-]*)((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*(\/?)>/g;
 const ATTR_RE = /([^\s"'>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+))?/g;
 const unquote = (v) => (v == null ? "" : /^["']/.test(v) ? v.slice(1, -1) : v);

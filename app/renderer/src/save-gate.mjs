@@ -4,11 +4,11 @@
 // gate's rule and its words; app.js (writeScreens and its callers) says them where the designer is looking.
 //
 //   gateScreen(doc, html, write)  { html } to write; { joined: true, html } when the words were joined first; { why } refused.
-//   joinWords(doc)                the word joiner put into a live document, as takeCodeOut's join step does.
+//   joinWords(doc)                the word joiner put into a live document (round-check.mjs's own, takeCodeOut's join step).
 //   reasonLine(why)               the one line the gate shows for a refusal: Shell's card line for its first key.
 //   gateText(html)                the same rule for markup put back from the disk (History's restore).
 
-import { roundCheck, takeCodeOut } from "./round-check.mjs";
+import { roundCheck, takeCodeOut, joinWords } from "./round-check.mjs";
 import { CODE_ELEMENTS, styleRuns } from "./strip-code.mjs";
 
 // ── The words (spec §1). Curly ’ and “ ” (W4). The reason lines are Shell's card lines, word for word (shell-39-spec.md §3). ──
@@ -47,33 +47,8 @@ export function textRuns(el) {
   return el.textContent.includes("\x1b") || all.some((e) => CODE_TAGS.has(e.localName) || (e.localName === "style" && styleRuns(e.textContent)));
 }
 
-// ── The join (owner, 2026-12-15: `words` alone never refuses). The same rule as round-check.mjs's joinWords, which is not
-// exported: an invisible word joiner (U+2060) before the "=" of "online = yes" (or the ":" of "javascript:") in text, comments
-// and attribute values, so the text gate no longer reads words as code. Here it is put into the screen's live document, so the
-// canvas and the file agree. Kept in step with round-check.mjs by hand: a change to one is a change to both. ──
-const WORD_JOINER = "⁠";
-const WORDS = /([\s/"'](?:on[a-z]+|srcdoc|http-equiv)\s*)=/gi, ADDRESS_WORDS = /((?:java|vb|live)script|data)(:)/gi;
-function* elements(root) {
-  for (const el of root.querySelectorAll("*")) {
-    yield el;
-    if (el.localName === "template" && el.content) yield* elements(el.content);
-  }
-}
-/** Join a live document's words; the number of places joined. Writes only where it changes something. */
-export function joinWords(doc) {
-  let joined = 0;
-  const fix = (s) => s.replace(WORDS, (_, a) => (joined++, `${a}${WORD_JOINER}=`)).replace(ADDRESS_WORDS, (_, a, c) => (joined++, `${a}${WORD_JOINER}${c}`));
-  const walker = (root) => {
-    const it = doc.createTreeWalker(root, 4 | 128 /* NodeFilter.SHOW_TEXT | SHOW_COMMENT */);
-    for (let n = it.nextNode(); n; n = it.nextNode()) { const v = fix(n.data); if (v !== n.data) n.data = v; }
-  };
-  walker(doc);
-  for (const el of [...elements(doc)]) {
-    if (el.localName === "template" && el.content) walker(el.content);
-    for (const a of [...el.attributes]) { const v = fix(a.value); if (v !== a.value) el.setAttribute(a.name, v); }
-  }
-  return joined;
-}
+// ── The join (owner, 2026-12-15: `words` alone never refuses) is round-check.mjs's joinWords, on the screen's live document. ──
+export { joinWords };
 
 /**
  * The gate for one screen about to be written.

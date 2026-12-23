@@ -8,13 +8,14 @@
 //                     and trusts it only if the second writing is the first (a fixed point: every later open reads the same
 //                     document), that text passes runsCode, and neither document holds code. Reads only; never edits.
 //   takeCodeOut(html) the markup without what runs, written so that it passes roundCheck; or null when it cannot be made to.
+//   joinWords(doc)    words that only read as code, told apart from it in a document (the save gate's join, and takeCodeOut's).
 //
 // Where: in the page (DOMParser), for Canvas's save point (before the POST, so the disk never holds such markup) and Shell's
 // open point (before a frame is drawn, so a file from outside is never live). Not on the server: it has no parser, and a
 // hand-written one would drift from the browser's, which is exactly the hole. The server's text gates stay the first lock.
 // No network, no I/O: a parser can be passed in (a test's, or another window's); by default the page's own DOMParser.
 
-import { runsCode, heldByText, LT_REFERENCE, styleRuns, CODE_ELEMENTS, SHELL_SCRIPT, SCRIPT_ADDRESS, readRefs } from "./strip-code.mjs";
+import { runsCode, heldByText, LT_REFERENCE, styleRuns, CODE_ELEMENTS, SHELL_SCRIPT, SCRIPT_ADDRESS, readRefs, joinText, joinValue } from "./strip-code.mjs";
 
 /** The screen as a file, exactly as the page writes it (frames.js, serialize). */
 const write = (doc) => `<!doctype html>\n${doc.documentElement.outerHTML}`;
@@ -138,21 +139,25 @@ function settleText(el, taken) {
   if (css !== el.textContent) el.textContent = css;
 }
 
-const WORD_JOINER = "⁠";
-const WORDS = /([\s/"'](?:on[a-z]+|srcdoc|http-equiv)\s*)=/gi, ADDRESS_WORDS = /((?:java|vb|live)script|data)(:)/gi;
-/** Words the text gate cannot tell from code ("online = yes" beside a quote): an invisible word joiner (U+2060) put before
- *  the "=" (or the ":" of "javascript:"), in text, comments and attribute values. It shows nothing and is not read as a space. */
-function joinWords(doc) {
+/** The text that follows a text node in the file with no tag between (typing can leave a text in several nodes). */
+const following = (n) => { let t = ""; for (let s = n.nextSibling; s?.nodeType === 3; s = s.nextSibling) t += s.data; return t; };
+/** Join a document's words: those the text gate cannot tell from code ("online = yes" beside a quote), in text, comments and
+ *  attribute values, by strip-code.mjs's rule (joinText, joinValue). The number of places joined; writes only where it changes
+ *  something. The save gate joins a screen's live document with it, so the canvas and the file agree. */
+export function joinWords(doc) {
   let joined = 0;
-  const fix = (s) => s.replace(WORDS, (_, a) => (joined++, `${a}${WORD_JOINER}=`)).replace(ADDRESS_WORDS, (_, a, c) => (joined++, `${a}${WORD_JOINER}${c}`));
-  const walker = (root) => {
+  const texts = (root) => {
     const it = doc.createTreeWalker(root, 4 | 128 /* NodeFilter.SHOW_TEXT | SHOW_COMMENT */);
-    for (let n = it.nextNode(); n; n = it.nextNode()) { const v = fix(n.data); if (v !== n.data) n.data = v; }
+    for (let n = it.nextNode(); n; n = it.nextNode()) {
+      const r = joinText(n.data, n.nodeType === 3 ? () => following(n) : null);
+      joined += r.joined;
+      if (r.text !== n.data) n.data = r.text;
+    }
   };
-  walker(doc);
+  texts(doc);
   for (const el of [...elements(doc)]) {
-    if (el.localName === "template" && el.content) walker(el.content);
-    for (const a of [...el.attributes]) { const v = fix(a.value); if (v !== a.value) el.setAttribute(a.name, v); }
+    if (el.localName === "template" && el.content) texts(el.content);
+    for (const a of [...el.attributes]) { const r = joinValue(a.name, a.value); joined += r.joined; if (r.text !== a.value) a.value = r.text; }
   }
   return joined;
 }

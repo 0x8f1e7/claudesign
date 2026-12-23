@@ -145,18 +145,31 @@ function systemTurn(run) {
 }
 /** Read the design-system folders again: the list changes without a restart when one is added or removed. A system that was read
  *  before and can't be read now, its folder still there, keeps its last good version, said in its notes. Each folder's signature
- *  is taken before it is read, so a change landing during the read is read again when its watcher tells. */
-async function reloadSystems() {
-  const was = { ...PROFILES }, sigs = new Map();
+ *  is taken before it is read, so a change landing during the read is read again when its watcher tells.
+ *  Every folder is read first and the list is swapped in one go, with nothing awaited between: a request never finds the list
+ *  empty (it was, for 36 to 87 ms, and every system's stylesheet answered 404; found fault, 2026-12-23). Two re-reads are taken
+ *  in order, the later one last. */
+let systemReloads = Promise.resolve();
+function reloadSystems() {
+  const run = systemReloads.then(reloadSystemsNow, reloadSystemsNow);
+  systemReloads = run.catch(() => {});
+  return run;
+}
+async function reloadSystemsNow() {
+  const sigs = new Map(), notes = new Map();
   for (const e of await fs.readdir(PROFILE_DIR, { withFileTypes: true }).catch(() => [])) if (e.isDirectory() && !e.name.startsWith(".")) sigs.set(e.name, await signatureOf(path.join(PROFILE_DIR, e.name)));
-  for (const id of Object.keys(PROFILES)) if (!BUILT_IN.has(id)) delete PROFILES[id];
-  systemNotes.clear();
-  Object.assign(PROFILES, await loadFolderProfiles(PROFILE_DIR, { types: TYPES, under }, (note) => {
+  const read = await loadFolderProfiles(PROFILE_DIR, { types: TYPES, under }, (note) => {
     console.warn(`[baker] ${note}`);
     const about = /^design system "([^"]+)": (.*)$/.exec(note);
-    if (about) systemNotes.set(about[1], [...(systemNotes.get(about[1]) || []), about[2]]);
-  }));
-  for (const [id, p] of Object.entries(was)) if (!BUILT_IN.has(id) && !Object.hasOwn(PROFILES, id) && sigs.has(id)) { PROFILES[id] = p; systemNotes.set(id, [...(systemNotes.get(id) || []), READ_FAILED]); }
+    if (about) notes.set(about[1], [...(notes.get(about[1]) || []), about[2]]);
+  });
+  // The swap: from here to its end nothing is awaited.
+  const was = { ...PROFILES };
+  for (const id of Object.keys(PROFILES)) if (!BUILT_IN.has(id)) delete PROFILES[id];
+  Object.assign(PROFILES, read);
+  for (const [id, p] of Object.entries(was)) if (!BUILT_IN.has(id) && !Object.hasOwn(PROFILES, id) && sigs.has(id)) { PROFILES[id] = p; notes.set(id, [...(notes.get(id) || []), READ_FAILED]); }
+  systemNotes.clear();
+  for (const [id, n] of notes) systemNotes.set(id, n);
   signatures.clear();
   for (const [id, sig] of sigs) signatures.set(id, sig);
   if (watching) watchSystems();

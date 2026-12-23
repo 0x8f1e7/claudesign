@@ -87,13 +87,13 @@ import { locked as frameLocked } from "./renderer/src/frame-lock.mjs"; // the fr
 import { isBaker } from "./renderer/src/own-address.mjs"; // the page's own rule, for /go
 import { screenNames, readable, titleIn } from "./renderer/src/names.mjs"; // one rule, the page's own file
 import { pictureName, checkPicture, pictureRefs, replacePictureRefs, pictureSrc, pictureShown, PICTURE_NAME, PICTURE_TYPES, PICTURE_MAX, PICTURE_PATH } from "./pictures.mjs"; // a file's own pictures (C9 step 1): one rule for the store, the export and the zip's import
-import { drawInstances, mainOf, versionOf, systemCopies } from "./instance-fill.mjs"; // what Baker draws for instances, for the HTML export (the page's own rule); a system component's main, its version and the file's checked copies (canvas-ds-library-contract.md)
+import { drawInstances, untakenIn, mainOf, versionOf, systemCopies } from "./instance-fill.mjs"; // what Baker draws for instances, for the HTML export (the page's own rule); a system component's main, its version and the file's checked copies (canvas-ds-library-contract.md)
 import { neutralRoles } from "./profiles/neutral.mjs";
 import { loadProviders, describe, canAddKey, needsKey, forgetKey, keyScript, runModel, PRESETS, allowedHosts, locked, hasFile, addProvider, removeProvider, makeDefault, startSignIn, CLAUDE_MODELS, CLAUDE_EFFORTS, ANTHROPIC_MODELS, CLAUDE_SIGNED_OUT, CLAUDE_LIMIT, CLAUDE_OLD, CLAUDE_OFFLINE, CLAUDE_TLS, limitUntil,
   modelState, PROGRAM_IDS, checkNow, forceCheck, refreshIfStale, recheckProvider, forgetClaude, setBusy, refusalOf, offlineGate, claudeIdentity, programGate, failureReason, learnClaudeCode, claudeUpdated, watchClaudeCode,
   programOff, providerOff, terminalOff, modelSpawn, accountMismatch, accountNow, accountOfRecord, fingerprintOf, trustThisMac, familyOf, runResearch } from "./models.mjs"; // MS-7: real model calls are off unless Baker is told
 import { MODEL_WORDS, REFUSED_SAID, sayFor } from "./renderer/src/model-words.mjs"; // the words for every refusal and failure of a model (MS-3 §4)
-import { stripCode, runsCode, heldByText, quietCode, quietReference } from "./strip-code.mjs"; // what a model may not put in a screen: code that runs (one rule with Shell's import gate); heldByText, #39's text rule (one rule with the page's round check); quietCode, what a model is told of a hand edit (D12, one rule with the page)
+import { stripCode, runsCode, heldByText, onlyRecords, wordsInText, joinRuns, quietCode, quietReference } from "./strip-code.mjs"; // what a model may not put in a screen: code that runs (one rule with Shell's import gate); heldByText, #39's text rule (one rule with the page's round check); quietCode, what a model is told of a hand edit (D12, one rule with the page)
 import { heldPreviews, markedPreviews, heldComponentsSaid, markedComponentsSaid, heldPages, heldPagesSaid } from "./system-held.mjs"; // what a system's save takes into a component (S1, S2)
 import { systemAskInput } from "./system-ask.mjs";
 import { readPage, webAddress, readPages, pagesText, chatPages } from "./web-read.mjs"; // a web page the designer added to a request, read as text (web access, phase 1; M4)
@@ -885,7 +885,7 @@ function followShell(html, profile) {
   if (typeof html !== "string" || !profile?.client?.shell) return html;
   const base = `/profiles/${profile.id}/project/`, shell = profile.client.shell;
   const ours = (re, text) => [...text.matchAll(re)].map((m) => m[1]).filter((u) => u.startsWith(base));
-  const SHEET = /<link\b[^>]*\brel="stylesheet"[^>]*\bhref="([^"]+)"[^>]*>/gi, SCRIPT = /<script\b[^>]*\bsrc="([^"]+)"[^>]*><\/script>/gi;
+  const SHEET = /<link(?=[\s/>])[^>]*\brel="stylesheet"[^>]*\bhref="([^"]+)"[^>]*>/gi, SCRIPT = /<script(?=[\s/>])[^>]*\bsrc="([^"]+)"[^>]*><\/script>/gi;
   const sheets = ours(SHEET, shell), scripts = ours(SCRIPT, shell);
   const headEnd = html.search(/<\/head>/i), bodyEnd = html.toLowerCase().lastIndexOf("</body>");
   if (headEnd < 0 || bodyEnd < 0) return html;
@@ -893,10 +893,10 @@ function followShell(html, profile) {
   if (had.join("\n") === sheets.join("\n") && hadScripts.join("\n") === scripts.join("\n")) return html;
   const tag = (re, text) => { re.lastIndex = 0; const m = re.exec(text); return m && m[1].startsWith(base); };
   let first = -1;
-  const newHead = head.replace(/[ \t]*<link\b[^>]*>\n?/gi, (t, at) => { if (!tag(SHEET, t)) return t; if (first < 0) first = at; return ""; });
+  const newHead = head.replace(/[ \t]*<link(?=[\s/>])[^>]*>\n?/gi, (t, at) => { if (!tag(SHEET, t)) return t; if (first < 0) first = at; return ""; });
   const lines = sheets.map((u) => `<link rel="stylesheet" href="${u}">\n`).join("");
   const keptHead = first < 0 ? newHead + lines : newHead.slice(0, first) + lines + newHead.slice(first);
-  let rest = html.slice(headEnd).replace(/[ \t]*<script\b[^>]*><\/script>\n?/gi, (t) => (tag(SCRIPT, t) ? "" : t));
+  let rest = html.slice(headEnd).replace(/[ \t]*<script(?=[\s/>])[^>]*><\/script>\n?/gi, (t) => (tag(SCRIPT, t) ? "" : t));
   const end = rest.toLowerCase().lastIndexOf("</body>");
   rest = rest.slice(0, end) + scripts.map((u) => `<script src="${u}"></script>\n`).join("") + rest.slice(end);
   return keptHead + rest;
@@ -924,13 +924,17 @@ async function writeScreen(flow, file, html, by = {}, exact = false) {
 }
 async function writeScreenOn(flow, page, file, html, by, exact = false) {
   const target = path.join(await pageDir(flow, page), file);
+  if (!exact) { // a put-back writes its kept bytes as they were
+    html = followShell(html, await profileOfFlow(flow).catch(() => null));
+    if ((await heldAmong(flow, [[file, html]])).length) throw heldError([heldAs((await screenLabels(flow)).get(file) || file, html)]); // the text that would be written, read before anything is (D9)
+  }
   // A copy saved before revisions existed has none: keep it as the first one, under its own date.
   const previous = await fs.readFile(target, "utf8").catch(() => null), ids = previous == null ? [] : await revisionIds(flow, file, page);
   if (previous != null && !ids.length) await addRevision(flow, file, previous, (await fs.stat(target)).mtime, {}, page);
   // A held screen's text on disk (#39: imported, or put back) is kept as a revision before anything replaces it, unless the
   // newest already is it, so that Undo of “Take the code out” can write it back (putBack). Dated between the newest and now.
-  else if (previous != null && heldByText(previous)) await addRevision(flow, file, previous, new Date(Math.max(Date.parse(revisionDate(ids.at(-1))) + 1, Math.min((await fs.stat(target)).mtimeMs, Date.now() - 1))), {}, page);
-  if (!exact) html = followShell(html, await profileOfFlow(flow).catch(() => null)); // a put-back writes its kept bytes as they were
+  // Held by any of the save's rules (heldAmong), read only for a text that isn't the newest; one that can't be judged is kept.
+  else if (previous != null && previous !== (await fs.readFile(path.join(await historyDir(flow, file, page), `${ids.at(-1)}.html`), "utf8").catch(() => null)) && (await heldAmong(flow, [[file, previous]]).catch(() => [file])).length) await addRevision(flow, file, previous, new Date(Math.max(Date.parse(revisionDate(ids.at(-1))) + 1, Math.min((await fs.stat(target)).mtimeMs, Date.now() - 1))), {}, page);
   const tmp = `${target}.${crypto.randomBytes(6).toString("hex")}.tmp`;
   try { await fs.writeFile(tmp, html, "utf8"); await fs.rename(tmp, target); }
   catch (e) { await fs.rm(tmp, { force: true }).catch(() => {}); throw e; }
@@ -968,12 +972,13 @@ async function save(req, res, origin) {
   if (!file) return send(res, 404, files ? WHY.deleted : await diskWhy({ code: "ENOENT" }, flow, "save").then((why) => (why === WHY.other ? WHY.deleted : why))); // the file itself gone: said as such
   // Markup the text rule holds is refused (D9, D11): the disk keeps the last good file and no revision is added. The page's round
   // check holds the same first, so this answers only a page fault or a caller other than the page.
-  if (heldByText(body.html)) return sendHeld(res, 422, [(await screenLabels(flow)).get(file) || file]);
+  if (heldByText(body.html)) return sendHeld(res, 422, [heldAs((await screenLabels(flow)).get(file) || file, body.html)]);
   // The pictures it names that the file doesn't keep yet are copied in first (a paste from another file); one found nowhere is
   // given as data for the page's words (missingPictures: [{ screen, src, shown }], ux's toast), and the screen is still saved:
   // nothing the designer did is lost (V12).
   const missing = await bringPictures(flow, body.html);
-  const revision = await writeScreen(flow, file, body.html, { by: byOf(req.who), auto: body.auto === true });
+  let revision;
+  try { revision = await writeScreen(flow, file, body.html, { by: byOf(req.who), auto: body.auto === true }); } catch (e) { if (e?.held) return sendHeld(res, 422, e.held); throw e; }
   json(res, { saved: true, revision, ...(missing.length ? { missingPictures: missing.map((name) => ({ screen: file, src: pictureSrc(name), shown: pictureShown(body.html, name, { bare: true }) })) } : {}) });
 }
 
@@ -987,7 +992,7 @@ async function save(req, res, origin) {
 // Old records that hold an email still read; neither is ever shown: shownBy says "you" or "another account".
 const byOf = (who) => (who && !who.local && who.email ? fingerprintOf(who.email) || "" : "");
 const FINGERPRINT = /^[0-9a-f]{32}$/;
-/** A kept `by` on its way out of Baker (D7, the coordinator's reopening, 2026-12-22): an email an older Baker wrote becomes its
+/** A kept `by` on its way out of Baker (D7, the reopening, 2026-12-22): an email an older Baker wrote becomes its
  *  fingerprint, byOf's scheme; a fingerprint, a plain word ("Baker", a pipeline's name) or anything else stays as it is. The disk
  *  is never rewritten: only what leaves. */
 const EMAIL_LIKE = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
@@ -999,14 +1004,14 @@ function indexOut(raw) {
   if (by === undefined || outBy(by) === by) return raw;
   return JSON.stringify({ ...j, lastChange: { ...j.lastChange, by: outBy(by) } }, null, 2) + "\n";
 }
-/** A file's comments as a page shows them, in Baker and on a shared link (D7; the coordinator's ruling on names, 2026-12-22): a
+/** A file's comments as a page shows them, in Baker and on a shared link (D7; the ruling on names, 2026-12-22): a
  *  name the person set (the sign-in's name, Baker's "Designer" and "Anonymous", a Claude canvas author) as written; a comment
  *  with no name, or one an older Baker kept as an email, is worded from its `by`: “You” to the one it is, “another account” to
  *  anyone else, never blank (W3). A `by` kept as an email leaves as its fingerprint. Old names stay on disk as they are. */
 const commentsFor = (list, mine) => list.map((c) => {
   const by = typeof c.by === "string" ? outBy(c.by) : undefined, raw = typeof c.name === "string" ? c.name.trim() : "";
   const name = raw && !EMAIL_LIKE.test(raw) ? raw : mine && by && by === mine ? "You" : "another account";
-  // A reply's name (a Claude canvas thread's author) that is an email leaves as “another account” (coordinator, 2026-12-22).
+  // A reply's name (a Claude canvas thread's author) that is an email leaves as “another account” (2026-12-22).
   const replies = Array.isArray(c.replies) ? c.replies.map((r) => (r && typeof r.name === "string" && EMAIL_LIKE.test(r.name.trim()) ? { ...r, name: "another account" } : r)) : undefined;
   return { ...c, ...(by !== undefined ? { by } : {}), name, ...(replies ? { replies } : {}) };
 });
@@ -1059,8 +1064,9 @@ async function addRevision(flow, file, html, when, { by = "", auto = false } = {
   await mkdirIn(inFiles(flow, "pages", page), "history", file.replace(/\.html$/, "")); // never makes the page's folder again
   // Saving as one works would fill history with every keystroke's worth. A run of such saves by one person is one
   // revision, brought up to date, until ten minutes have passed or someone says "save now".
-  // A held one is never written over: it is what Undo of “Take the code out” puts back (putBack).
-  if (auto && last && last.auto === true && last.by === by && when - new Date(revisionDate(newest)) < AUTOSAVE_STEP && !(newestText != null && heldByText(newestText))) {
+  // A held one is never written over: it is what Undo of “Take the code out” puts back (putBack). Held by any of the save's
+  // rules (heldAmong), read last, for a version about to be written over; one that can't be judged is kept.
+  if (auto && last && last.auto === true && last.by === by && when - new Date(revisionDate(newest)) < AUTOSAVE_STEP && !(newestText != null && (await heldAmong(flow, [[file, newestText]]).catch(() => [file])).length)) {
     await fs.writeFile(path.join(dir, `${newest}.html`), html, "utf8");
     return newest;
   }
@@ -1500,8 +1506,22 @@ function exportPages(pages, screens) {
 /** A name inside a refusal: no markup, no control character, curly quotes only (W1, W4), at most 60 characters. */
 const heldName = (v) => { const c = [...String(v).replace(/[\u0000-\u001f\u007f<>]/g, " ").replace(/'/g, "’").replace(/"/g, "”").replace(/\s+/g, " ").trim()]; return c.length > 60 ? c.slice(0, 60).join("").trimEnd() + "…" : c.join(""); };
 // The words: spec-39-held-words.md (ux-designer, 2026-12-15), one sentence for every path, 409 and 422 alike; the page puts what
-// did not happen before it. One name, two names, or the first name and a count.
+// did not happen before it. One name, two names, or the first name and a count. A screen held only for an instance's change that
+// can't be read is given as { record: its name } (heldAs) and said in words of its own (ux, 2026-12-23), after those that hold code.
 function heldSaid(names) {
+  const records = names.filter((x) => typeof x?.record === "string"), rest = names.filter((x) => !records.includes(x));
+  if (!records.length) return codeSaid(rest);
+  const list = [...new Set(records.map((x) => heldName(x.record)).filter(Boolean))], n = list.length, shown = list.slice(0, 3).map((x) => `“${x}”`);
+  const said = !n ? "A change on a screen in this file can’t be read. Take it out on the canvas first."
+    : n === 1 ? `A change in ${shown[0]} can’t be read. Take it out on the canvas first.`
+    : `Changes in ${n} screens can’t be read: ${n > 3 ? `${shown.join(", ")} and ${n - 3} more` : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`}. Take them out on the canvas first.`;
+  return rest.length ? `${codeSaid(rest)} ${said}` : said;
+}
+/** A held screen's name, as heldSaid takes it. */
+const heldAs = (name, html) => (heldForRecord(html) ? { record: name } : name);
+/** Whether a held screen is held only for a change of an instance that can't be read: by the text rule, or by untakenIn alone. */
+const heldForRecord = (html) => !!html && (onlyRecords(html) || !heldByText(html));
+function codeSaid(names) {
   const list = [...new Set(names.map(heldName).filter(Boolean))];
   if (!list.length) return "A screen in this file holds code. Take the code out of it first.";
   if (list.length === 1) return `“${list[0]}” holds code. Take the code out of it first.`;
@@ -1528,14 +1548,33 @@ function shownScreen(labels, file) {
   const stem = String(file).replace(/\.html$/, ""), [slug, state] = stem.split("--");
   return labels.get(`${stem}.html`) || (state !== undefined ? [readable(slug), readable(state)].filter(Boolean).join(" · ") : readable(stem)) || "A screen";
 }
-/** The file's screens on disk that are held, by file name, in the file's order. */
-async function heldIn(flow) {
+/** Those of a file's screens, given as [[file, html]], that are held, by file name, in the order given: by the text rule, or for an
+ *  instance's words the layer they are for doesn't take (instance-fill.mjs untakenIn). The file's components are read only when a
+ *  screen's instances keep words at all. */
+async function heldAmong(flow, screens) {
+  let from = null;
   const held = [];
-  for (const file of await screenFiles(flow)) { const html = await fs.readFile(await screenPath(flow, file), "utf8").catch(() => null); if (html != null && heldByText(html)) held.push(file); }
+  for (const [file, html] of screens) if (heldByText(html) || (wordsInText(html) && untakenIn(html, { file, ...(from ||= await mainsOf(flow)) }))) held.push(file);
   return held;
 }
+/** What a file's instances are written from, as the export draws them: { frames, htmlOf, rule, copies }. */
+async function mainsOf(flow) {
+  const pages = (await ownFlow(flow)) ? await pagesOf(flow) : [], frames = framesOf(pages), mains = frames.filter((x) => x.component || x.variant), html = new Map(), client = (await profileOfFlow(flow).catch(() => null))?.client || {};
+  // The page list is read once for all of them, and once more at the end: a list damaged meanwhile throws, as it does at the start.
+  // One that can't be read by it is read by the list as it is then.
+  const pageOf = new Map(); for (const p of pages) for (const x of p.sections.flatMap((s) => s.frames)) if (!pageOf.has(x.file)) pageOf.set(x.file, p.id); // the page pageIdOf gives
+  for (const { file } of mains) html.set(file, await fs.readFile(inFiles(flow, "pages", pageOf.get(file), file), "utf8").catch(async () => fs.readFile(await screenPath(flow, file), "utf8").catch(() => null)));
+  if (mains.length) await pagesOf(flow);
+  return { frames, htmlOf: (f) => html.get(f) ?? null, rule: { layers: client.layers, standIn: client.standIn }, copies: systemCopies(await flowMeta(flow)) };
+}
+/** The file's screens on disk that are held, by file name, in the file's order. */
+async function heldIn(flow) {
+  const screens = [];
+  for (const file of await screenFiles(flow)) { const html = await fs.readFile(await screenPath(flow, file), "utf8").catch(() => null); if (html != null) screens.push([file, html]); }
+  return heldAmong(flow, screens);
+}
 /** The names of a file's held screens, or null when none is held. */
-const heldNamesOf = async (flow) => { const held = await heldIn(flow); if (!held.length) return null; const labels = await screenLabels(flow); return held.map((f) => labels.get(f) || f); };
+const heldNamesOf = async (flow) => { const held = await heldIn(flow); if (!held.length) return null; const labels = await screenLabels(flow); return Promise.all(held.map(async (f) => heldAs(labels.get(f) || f, await fs.readFile(await screenPath(flow, f), "utf8").catch(() => "")))); };
 
 // ── A design system's components as linked instances (canvas-ds-library-contract.md in the Canvas notes; owner, 2026-12-20,
 // "yes to all, take the recommendations": 1A, 2A, 3C, 4A, 6A). The library is the file's own system (6A); a component is what
@@ -1648,11 +1687,14 @@ async function exportFlow(flow) {
     const open = html.search(/<body[^>]*>/i), close = html.toLowerCase().lastIndexOf("</body>");
     if (open < 0 || close < 0) continue;
     // The screen is what sits in <body>, without the tag that loads the kit: the export supplies it. The <body> tag's own
-    // attributes go with it (D2: its margin, height and a system's frame variables, as Baker draws the whole document); the
-    // text can hold no ">", so it stays inside the tag, and a screen with code in it never gets here (held, D11).
+    // attributes go with it (D2: its margin, height and a system's frame variables, as Baker draws the whole document).
     const tag = html.slice(open, open + html.slice(open).indexOf(">") + 1);
     let body = html.slice(open + tag.length, close), bodyAttrs = /^<body\s/i.test(tag) ? tag.slice(5, -1).replace(/\/$/, "") : "";
     if (kit.strip) body = body.replace(kit.strip, "");
+    // The drawn screen as it leaves, read by the text rule after the tag it follows, before its pictures go in (D11). Words a
+    // component's own part makes the rule read as a name ("online = yes" beside a textarea) are joined, as a save joins them.
+    if (heldByText(`>${body}`)) body = joinRuns(`>${body}`).slice(1);
+    if (heldByText(`>${body}`)) throw heldError([(await screenLabels(flow)).get(file) || file]);
     for (const url of new Set(profile.assetUrl ? (body + bodyAttrs).match(profile.assetUrl) || [] : [])) {
       if (!uris.has(url)) uris.set(url, await profile.inlineAsset(url));
       if (uris.get(url)) { body = body.split(url).join(uris.get(url)); bodyAttrs = bodyAttrs.split(url).join(uris.get(url)); } else miss(file, url);
@@ -1837,7 +1879,7 @@ const refusal = (why) => Object.assign(new Error(why), { refusal: true });
 async function canvasOfFlow(flow, { pulling = false } = {}) {
   // Nothing held leaves Baker (D11): a sync, Share's Claude canvas and ?for=canvas lay out nothing for a file with a held screen.
   // A pull only reads Baker's screens to compare (pullReview), and gates what it brings back itself.
-  if (!pulling) { const held = await heldNamesOf(flow).catch(() => null); if (held) throw heldError(held); }
+  if (!pulling) { const held = await heldNamesOf(flow); if (held) throw heldError(held); }
   const profile = await profileOfFlow(flow), id = profile.id, source = folderSystem(id) && (await systemSource(id));
   const project = path.join(PROFILE_DIR, id, "project"), base = `/profiles/${id}/project/`;
   const linked = [...new Set([...profile.client.shell.matchAll(/(?:href|src)="([^"]+)"/g)].map((m) => m[1]).filter((u) => u.startsWith(base)).map((u) => u.slice(base.length)))];
@@ -1867,7 +1909,8 @@ async function canvasOfFlow(flow, { pulling = false } = {}) {
 async function canvasSync(flow) {
   const file = await canvasOfFlow(flow), kept = await artifactOf(flow), twoWay = file.ds.twoWay, ns = file.ds.namespace;
   // One way, the index is laid out afresh: nothing added on the canvas is kept in it.
-  const out = toCanvas(file, twoWay ? kept?.canvas || null : null);
+  let out;
+  try { out = toCanvas(file, twoWay ? kept?.canvas || null : null); } catch (e) { throw e?.held ? heldError(e.held) : e; } // a board the text rule holds: named (D11)
   const now = Object.fromEntries(Object.entries(out.files).map(([p, t]) => [p, textHash(typeof t === "string" ? t : t.base64)])), before = kept?.files || {};
   const changed = Object.keys(out.files).filter((p) => p === "project/canvas.json" || before[p] !== now[p] || (!twoWay && !p.startsWith("project/ds/")));
   const remove = Object.keys(before).filter((p) => !(p in now));
@@ -2303,7 +2346,7 @@ async function pullReview(flow, dir, version) {
     if (back.html === html) { items.push({ file: screenFile, board, status: "same", html, hash }); continue; } // only spacing differed
     // A canvas edit that holds code is not brought back (D11, #39 decision 3): a row says why, never an item, and the disk keeps
     // the last good screen. Its hash is not recorded, so the next pull shows it again until it is mended on the canvas.
-    if (heldByText(back.html)) { notes.push(`The edits to ${nameOf(board, dc)} are not brought back: they hold code. Take it out on the canvas and pull again, or make the change in Claudesign.`); continue; } // spec-39-held-words.md §3.2
+    if ((await heldAmong(flow, [[screenFile, back.html]])).length) { notes.push(`The edits to ${nameOf(board, dc)} are not brought back: ${heldForRecord(back.html) ? "a change of a component in them can’t be read. Make" : "they hold code. Take it out on the canvas and pull again, or make"} the change in Claudesign.`); continue; } // spec-39-held-words.md §3.2
     items.push({ file: screenFile, board, status: bodyHash(html) === kept.bodies[screenFile] ? "canvas" : "both", missing: back.missing.length ? back.missing : undefined, html: back.html, hash });
   }
   return { version, items, notes, canvas, at: new Date().toISOString(), dsNote };
@@ -2371,15 +2414,21 @@ async function applyPull(req, res, origin) {
   if (!body.files.length && body.drop === true) return json(res, { flow, applied: 0 });
   const kept = await artifactOf(flow), take = new Set(body.files), files = { ...kept.files }, bodies = { ...kept.bodies };
   let applied = 0;
+  const labels = await screenLabels(flow), left = []; // what was asked for and not written, each with why (V12, F6)
   for (const it of p.items) {
     if (it.status === "same") { files[`project/${it.board}`] = it.hash; continue; }
     if (!take.has(it.file)) continue; // left as it is: the next pull shows it again
-    if (heldByText(it.html)) continue; // never written (D11): pullReview made it a row; a second lock, as the save's
-    await writeScreen(flow, it.file, it.html, { by: byOf(req.who) });
+    // Each screen on its own: one that can't be written stays as it is, named, and the others go on. Its hash is not recorded, so
+    // the next pull shows it again.
+    const name = labels.get(it.file) || readable(it.file.replace(/\.html$/, ""));
+    try {
+      if (heldByText(it.html)) throw heldError([heldAs(name, it.html)]); // never written (D11)
+      await writeScreen(flow, it.file, it.html, { by: byOf(req.who) });
+    } catch (e) { left.push({ screen: name, file: it.file, why: e?.held ? e.message : `“${heldName(name)}” ${e?.pagesRefused ? "is no longer in Claudesign." : "couldn’t be written. Pull again."}` }); continue; }
     files[`project/${it.board}`] = it.hash; bodies[it.file] = bodyHash(it.html); applied++;
   }
   await keepArtifact(flow, kept.url, p.version || kept.version, kept.label, kept.by, { files, bodies, assets: kept.assets, canvas: p.canvas, ds: kept.ds, components: kept.components }, kept.account);
-  json(res, { flow, applied, artifact: publicArtifact(await artifactOf(flow), req.who) });
+  json(res, { flow, applied, ...(left.length ? { left } : {}), artifact: publicArtifact(await artifactOf(flow), req.who) });
 }
 
 // ── Comments made on the Claude canvas, brought into Baker ──────────────────
@@ -2758,7 +2807,7 @@ async function addCommentNow(flow, body, who, shared = false) {
   if (l !== null && (x === null || typeof l !== "object" || Array.isArray(l) || !["lx,ly,name,path,sig,tag", "id,lx,ly,name,path,sig,tag"].includes(Object.keys(l).sort().join()) || ("id" in l && (typeof l.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(l.id))) || !part(l.lx) || !part(l.ly) || typeof l.name !== "string" || l.name.length > 80 || /[\u0000-\u001f]/.test(l.name)
     || !Array.isArray(l.path) || l.path.length > 40 || !l.path.every((i) => Number.isInteger(i) && i >= 0 && i < 2000) || typeof l.sig !== "string" || l.sig.length > 120 || /[\u0000-\u001f]/.test(l.sig) || typeof l.tag !== "string" || !/^[a-z][a-z0-9-]{0,30}$/.test(l.tag))) return { refuse: [400, "Bad request"] };
   const layer = l && { ...(l.id ? { id: l.id } : {}), path: l.path, tag: l.tag, sig: l.sig, name: l.name, lx: Math.round(l.lx * 10000) / 10000, ly: Math.round(l.ly * 10000) / 10000 };
-  // Signed by who is signed in, never by what the page typed (D7; the coordinator's ruling, 2026-12-22): a person signed in to this
+  // Signed by who is signed in, never by what the page typed (D7; the ruling, 2026-12-22): a person signed in to this
   // Baker by the name their sign-in gives, else by no name and their fingerprint only (an email's part before the @ is the email);
   // on this computer the Claude account Baker works with, by its fingerprint only; with none, "Designer"; a guest on a shared link,
   // Anonymous. The page words a comment with no name “You” or “another account” (commentsFor).
@@ -3432,7 +3481,7 @@ async function refuseHeldInput(res, flow, items) {
   const held = items.filter((x) => typeof x.html === "string" && heldByText(x.html));
   if (!held.length) return false;
   const labels = held.some((x) => x.file) ? await screenLabels(flow) : new Map();
-  sendHeld(res, 422, held.map((x) => (x.file ? labels.get(x.file) || readable(x.file.replace(/\.html$/, "")) : x.name)));
+  sendHeld(res, 422, held.map((x) => heldAs(x.file ? labels.get(x.file) || readable(x.file.replace(/\.html$/, "")) : x.name, x.html)));
   return true;
 }
 
@@ -4866,8 +4915,8 @@ async function duplicateOne(who, from) {
   try { meta = JSON.parse(bakeText); } catch { meta = null; }
   if (!isObj(meta)) return refuse("disk", "Its page list can’t be read.", { title });
   // A held screen: refused and named, and nothing written (D11).
-  const held = screens.filter((x) => heldByText(x.data.toString("utf8")));
-  if (held.length) { const labels = await screenLabels(ref), names = held.map((x) => labels.get(x.file) || readable(x.file.replace(/\.html$/, ""))); return refuse("held", heldSaid(names), { title, screens: names }); }
+  const held = await heldAmong(ref, screens.map((x) => [x.file, x.data.toString("utf8")]));
+  if (held.length) { const labels = await screenLabels(ref), names = held.map((f) => labels.get(f) || readable(f.replace(/\.html$/, ""))); return refuse("held", heldSaid(names.map((n, i) => heldAs(n, screens.find((x) => x.file === held[i]).data.toString("utf8")))), { title, screens: names }); }
   // The pictures its screens use, by the zip's rule (filePictures): each checked again, never a link or a file put there by hand,
   // so the copy still shows them once the original is gone. One that can't be copied is said with the copy (F6).
   const pictures = await filePictures(ref, screens.map((x) => ({ file: x.file, html: x.data.toString("utf8") })));
@@ -5276,7 +5325,7 @@ async function importZip(req, res, origin) {
 /** A design system as one zip, in the layout it is kept in: to hand to someone, or to add to another Baker. */
 /** Other HTML in a system's folder (any .html under project/ but a component's preview) that the code rule holds (system-held.mjs,
  *  heldPages): kept as it came (D4) and never shown, it stops a zip, a copy and a publish until it is taken out (D11; the
- *  coordinator's ruling, 2026-12-21). Read from `project`, the system's project/ folder, as paths in the system's folder; `keep`
+ *  ruling, 2026-12-21). Read from `project`, the system's project/ folder, as paths in the system's folder; `keep`
  *  picks the ones the caller would send. Hidden names and node_modules are left, as every walk of a system's folder leaves them. */
 async function heldPagesIn(project, keep = () => true) {
   const files = {};
@@ -5405,7 +5454,7 @@ async function importFiles(res, files, way, tooLarge = [], pageLeft = null) {
   // The one record (§3.2): kept in its baker.json as origin.leftOut and answered as leftOut, the same; neither when nothing was left out (W3).
   const leftOut = mergeLeftOut(own, pageLeft);
   // Other HTML the code rule holds is kept as it came (D4) and said once, in the import's toast: it isn't shown, and it stops a
-  // zip, a copy or a publish until it is taken out (the coordinator's ruling, 2026-12-21).
+  // zip, a copy or a publish until it is taken out (2026-12-21).
   const heldHere = await heldPagesIn(path.join(dir, "project")), keptHeld = heldHere.paths.length ? { held: { files: heldHere.paths, said: heldPagesSaid(heldHere.paths, { from: "import", system: title, titles: heldHere.titles }) } } : {};
   if (!leftOut) return takeIn(res, dir, title, { way }, keptHeld);
   await takeIn(res, dir, title, { way, leftOut }, { leftOut, ...keptHeld });
@@ -6235,8 +6284,8 @@ async function askFile(req, res, origin) {
       const onHeld = ((kind === "edit" || kind === "link") && held.has(file)) || (kind === "copy" && held.has(from));
       if (onHeld) {
         dropped++;
-        const on = kind === "copy" ? from : file;
-        droppedWhy.push(`${text(shownScreen(await labels(), on), 80)}: it holds code. Take the code out of it on the canvas first`); // spec-39-held-words.md §3.3: the display name
+        const on = kind === "copy" ? from : file, unread = onlyRecords(await fs.readFile(await screenPath(flow, on), "utf8").catch(() => ""));
+        droppedWhy.push(`${text(shownScreen(await labels(), on), 80)}: ${unread ? "a change in it can’t be read. Take it out on the canvas first" : "it holds code. Take the code out of it on the canvas first"}`); // spec-39-held-words.md §3.3: the display name
         continue;
       }
       if (!fits) {
@@ -6563,7 +6612,7 @@ async function pulledSystem(req, res, origin) {
   const heldParts = heldPreviews(await previewsIn(staged)), heldWhy = heldParts.length ? heldComponentsSaid(heldParts, { from: "artifact", system: PROFILES[id]?.name }) : "";
   if (heldParts.length) summary.held = { components: heldParts, why: heldWhy };
   // Other pages that hold code are kept as they came (D4) and never shown; they stop an export, a publish, a zip or a copy until
-  // taken out (D11; the coordinator's ruling, 2026-12-21). Said once, first among the notes: only the pages not already held on
+  // taken out (D11; the ruling, 2026-12-21). Said once, first among the notes: only the pages not already held on
   // disk, so a repeat pull of the same artifact says nothing. The words are the import's (heldPagesSaid, from "import").
   const pagesHere = new Set((await heldPagesIn(path.join(current, "project"))).paths), pagesCome = await heldPagesIn(path.join(staged, "project")), newPages = pagesCome.paths.filter((p) => !pagesHere.has(p));
   const keptSaid = newPages.length ? heldPagesSaid(newPages, { from: "import", system: name, titles: pagesCome.titles }) : "";
@@ -7122,7 +7171,7 @@ async function publishedSystem(req, res, origin) {
 // zip: the largest zip a download makes, so that Baker always imports its own: the import's body is the zip in base64 (4
 // characters for 3 bytes) inside the same 48 MB bound as a design system's, so 37,747,968 bytes (36 MB).
 // version: the newest this Baker reads; v2 adds assets/<name>, the pictures its screens use (PLAN.md, "The file zip and a
-// file's own pictures"). file: one entry's bound, a picture's (10 MB, coordinator 2026-12-21); a screen stays bound by
+// file's own pictures"). file: one entry's bound, a picture's (10 MB, 2026-12-21); a screen stays bound by
 // MAX_SAVE and the brief by LIMITS.brief. A design system's import keeps SYSTEM_LIMITS.file.
 const FILE_ZIP = { format: "baker-file", version: 2, files: SYSTEM_LIMITS.files, file: PICTURE_MAX, total: SYSTEM_LIMITS.unpacked, zip: Math.floor((SYSTEM_LIMITS.body - 1024) / 4) * 3 };
 // A file imported with a design system this Baker does not have keeps what it asked for beside it (this Baker's working data,
@@ -7218,8 +7267,8 @@ async function fileZip(flow) {
   const onDisk = new Map();
   for (const file of screens) { const data = await fs.readFile(await screenPath(flow, file)).catch(() => null); if (data != null) onDisk.set(file, data); }
   // Nothing held leaves Baker (D11, #39 decision 2): a Baker without the round check would draw it live. Refused before anything is read into the zip.
-  const held = [...onDisk].filter(([, data]) => heldByText(data.toString("utf8"))).map(([file]) => file);
-  if (held.length) { const labels = await screenLabels(flow); return { refuse: [409, heldSaid(held.map((f) => labels.get(f) || readable(f.replace(/\.html$/, "")))), "text/plain; charset=utf-8", { "x-baker-reason": "held" }] }; }
+  const held = await heldAmong(flow, [...onDisk].map(([file, data]) => [file, data.toString("utf8")]));
+  if (held.length) { const labels = await screenLabels(flow); return { refuse: [409, heldSaid(held.map((f) => heldAs(labels.get(f) || readable(f.replace(/\.html$/, "")), onDisk.get(f).toString("utf8")))), "text/plain; charset=utf-8", { "x-baker-reason": "held" }] }; }
   const pictures = await filePictures(flow, [...onDisk].map(([file, data]) => ({ file, html: data.toString("utf8") })));
   // The design system the file is written with. One whose own system is not on this Baker keeps the record of it, not the
   // folder's system it falls back to here.
@@ -7359,8 +7408,11 @@ async function takeFile(project, folder, buf) {
     const html = c.data.length > MAX_SAVE ? null : utf8(c.data), title = titleIn(html ?? utf8(c.data.subarray(0, 64 * 1024)) ?? "");
     const why = !(STATE_FILE.test(c.file) ? planned.has(c.file) : frames.has(c.file)) || c.page !== home(c.file) ? "page"
       : c.data.length > MAX_SAVE ? "size" : html == null || !/^<!doctype html>/i.test(html) ? "unread" : runsCode(html, { allowShellScript: true }) ? "code" : null; // the gate a model's answer passes (strip-code.mjs); an import keeps its system's own script
-    if (why) dropped.push({ page: c.page, file: c.file, reason: why, title }); else kept.push(c);
+    if (why) dropped.push({ page: c.page, file: c.file, reason: why, title }); else kept.push(Object.assign(c, { html, title }));
   }
+  // An instance's words the layer they are for doesn't take (untakenIn), read with the zip's own components.
+  const htmlOf = (f) => kept.find((c) => c.file === f)?.html ?? null, untaken = kept.filter((c) => untakenIn(c.html, { file: c.file, frames: [...frames.values()], htmlOf, copies: systemCopies(meta) }));
+  for (const c of untaken) { kept.splice(kept.indexOf(c), 1); dropped.push({ page: c.page, file: c.file, reason: "code", title: c.title }); }
   // A screen left out is named as the editor names it (names.mjs), a frame by its name; with the page it was on.
   const named = screenNames(dropped.filter((d) => STATE_FILE.test(d.file)).map((d) => ({ file: d.file, title: d.title })), { plan: plan.filter(isObj), fileTitle: typeof about.name === "string" ? about.name : "" });
   const pageName = new Map(pages.map((p) => [p.id, p.name]));

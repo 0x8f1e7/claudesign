@@ -12,9 +12,14 @@
 import { DEVICE } from "./frames.js";
 import { iconPaths } from "./icons.js";
 import { HELD_SHORT } from "./save-gate.mjs"; // a held place's words (#39 §2)
+import { unchecked, damaged } from "./round-check.mjs";
 import { THRESHOLD } from "./move.js";
 import { arrowRoute } from "./arrow-route.mjs"; // where an arrow between two frames runs (the owner's “point to the center”)
 const STUCK_SHORT = "Keeps leaving"; // a stuck place's, when its card doesn't fit (frame-block Addendum 1, A2)
+const UNCHECKED_SHORT = "Couldn’t be checked"; // the same, for one Baker couldn't read to the end, held or covered (ux, 2026-12-23)
+const DAMAGED_SHORT = "Can’t be read"; // the same, for one held for an instance's change Baker can't read; with code there too, its code (ux, 2026-12-23)
+/** The short line of a place whose screen is held, or covered for what was put into it, by why (round-check.mjs). */
+const heldShort = (why) => (unchecked(why) ? UNCHECKED_SHORT : damaged(why) ? DAMAGED_SHORT : HELD_SHORT);
 const RELOAD_SHORT = "Keeps reloading"; // the same, for a screen stuck because it keeps reloading itself (frameblock-formleft-design.md, R4)
 
 let W = DEVICE.width, H = DEVICE.height; // the profile's screen size; re-read whenever frames are set
@@ -361,7 +366,7 @@ export class Canvas {
       ctx.beginPath(); ctx.roundRect(l, t, hw, hh, Math.min(12, 24 * z));
       ctx.globalAlpha = 0.05; ctx.fillStyle = proto; ctx.fill();
       ctx.globalAlpha = 1; ctx.setLineDash([6, 6]); ctx.lineWidth = 1; ctx.strokeStyle = proto; ctx.stroke(); ctx.setLineDash([]);
-      if (hw >= 120 && !this.heldCardFits(it)) { ctx.fillStyle = proto; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(it.held ? HELD_SHORT : it.frame.stuck === "reload" ? RELOAD_SHORT : STUCK_SHORT, l + hw / 2, t + hh / 2); }
+      if (hw >= 120 && !this.heldCardFits(it)) { ctx.fillStyle = proto; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(it.held || it.frame.stuck === "code" ? heldShort(it.held ? it.why : it.frame.why) : it.frame.stuck === "reload" ? RELOAD_SHORT : STUCK_SHORT, l + hw / 2, t + hh / 2); }
       ctx.restore();
     }
     ctx.textAlign = "start"; ctx.textBaseline = "bottom";

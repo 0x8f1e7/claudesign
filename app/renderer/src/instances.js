@@ -35,6 +35,7 @@
 // Edit component, and Detach (the instance becomes plain markup).
 
 import { ruleLayer } from "./layers.js";
+import { plainName, plainValue, takesWords } from "./strip-code.mjs"; // which names, values and words an override may put on (one rule with the gates)
 
 export const INSTANCE = "data-bk-instance";
 export const OF = "data-bk-of";
@@ -50,7 +51,7 @@ export const SRC = "data-bk-src";
 const LAYER = "data-layer";
 export const COMPONENT_NAME = /^[A-Z][A-Za-z0-9]{0,39}$/;
 
-const ownAttr = (name) => name !== LAYER && !name.startsWith("data-bk-");
+const ownAttr = (name) => { const k = String(name).toLowerCase(); return k !== LAYER && !k.startsWith("data-bk-"); };
 /** Text, and line breaks: what an override of an element's words may change. Any other element inside keeps it the component's. */
 export const onlyText = (el) => [...el.children].every((c) => c.localName === "br");
 /** Its words, a string a line ([""] when empty). */
@@ -103,7 +104,7 @@ const placeOf = (el) => Object.fromEntries([...declarationsOf(el.getAttribute("s
 function ownAsOverride(el, top) {
   const attrs = {}, style = {}, add = [], mine = (top.getAttribute("class") || "").split(/\s+/);
   for (const a of el.attributes) {
-    if (!ownAttr(a.name)) continue;
+    if (!ownAttr(a.name) || !plainName(a.name)) continue;
     if (a.name === "style") { for (const [k, v] of declarationsOf(a.value)) if (!PLACE.test(k)) style[k] = v; }
     else if (a.name === "class") add.push(...a.value.split(/\s+/).filter((n) => n && !mine.includes(n)));
     else attrs[a.name] = a.value;
@@ -157,7 +158,7 @@ export const isPlaceholder = (el) => el.hasAttribute(INSTANCE) && !el.hasAttribu
  *  differs in as its overrides (app.js writeOutComponents). A model's change made in place is kept the same way (owner, 2026-12-22,
  *  “Keep the look”). One rule for the page (followComponents) and the server (instance-fill.mjs drawInstances).
  *  An empty data-bk-overrides ("{}", or no value), which Baker never writes but a hand-made or model-made file can, reads the same
- *  as none (the coordinator, 2026-12-22): before, the open's fill dropped it and marked the file unsaved (C8). */
+ *  as none (2026-12-22): before, the open's fill dropped it and marked the file unsaved (C8). */
 export const lookAsWritten = (wrap) => wrap.getAttribute(SRC) === "system" && noneStored(wrap.getAttribute(OVERRIDES));
 const noneStored = (v) => {
   if (v == null || !v.trim()) return true;
@@ -219,11 +220,12 @@ function rekey(body) {
 export const partByKey = (body, key) => keyed(body).get(rekey(body)(key)) || null;
 
 /** The overrides an instance carries: as recorded, or, given the component as it was when the instance was last
- *  written, everything the instance now differs from it in. */
+ *  written, everything the instance now differs from it in. One that was never filled (a model's, on a screen opened by taking its
+ *  code out) shows nothing to compare: it has what is recorded, so a save doesn't lose it (D4). */
 export function overridesOf(wrap, before) {
   let kept = {};
   try { const o = JSON.parse(wrap.getAttribute(OVERRIDES) || "{}"); if (o && typeof o === "object" && !Array.isArray(o)) kept = o; } catch {}
-  if (!before) return kept;
+  if (!before || (isPlaceholder(wrap) && !wrap.textContent.trim())) return kept;
   const out = {}, then = keyed(before), named = rekey(before), layer = formOf(wrap, before) === "layer";
   // In the layer form the instance's own element is the component's top element: compared too, under that element's key (in
   // another instance its data-bk-of is that instance's key, so the key is read from the component).
@@ -233,13 +235,17 @@ export function overridesOf(wrap, before) {
     const k = el === wrap ? rootKey : el.getAttribute(OF), id = named(k), was = then.get(id);
     if (!was) { if (kept[k]) out[k] = kept[k]; continue; }
     const o = {};
-    if (onlyText(el) && onlyText(was)) {
+    const mine = kept[k] || kept[id], unput = mine && (typeof mine.text === "string" || Array.isArray(mine.lines)) && !takesWords(was.localName, mine);
+    if (unput) { // words the layer doesn't take are put on nothing (fillInstance): kept as recorded (D4)
+      if (typeof mine.text === "string") o.text = mine.text;
+      if (Array.isArray(mine.lines)) o.lines = mine.lines;
+    } else if (onlyText(el) && onlyText(was)) {
       const a = linesOf(el), b = linesOf(was);
       if (a.length !== b.length || a.some((l, i) => l !== b[i])) { if (a.length > 1) o.lines = a; else o.text = a[0]; }
     }
     const attrs = {}, perName = (n) => n === "style" || n === "class";
-    for (const a of el.attributes) if (ownAttr(a.name) && !perName(a.name) && was.getAttribute(a.name) !== a.value) attrs[a.name] = a.value;
-    for (const a of was.attributes) if (ownAttr(a.name) && !perName(a.name) && !el.hasAttribute(a.name)) attrs[a.name] = null;
+    for (const a of el.attributes) if (ownAttr(a.name) && plainName(a.name) && !perName(a.name) && was.getAttribute(a.name) !== a.value) attrs[a.name] = a.value;
+    for (const a of was.attributes) if (ownAttr(a.name) && plainName(a.name) && !perName(a.name) && !el.hasAttribute(a.name)) attrs[a.name] = null;
     if (Object.keys(attrs).length) o.attrs = attrs;
     // style by declaration and class by name (Q1): the instance's own element leaves out where it sits in its screen (ruling 2).
     const style = styleDiff(el.getAttribute("style") || "", was.getAttribute("style") || "", el === wrap && layer);
@@ -296,24 +302,29 @@ export function fillInstance(wrap, body, overrides = {}, { form = null } = {}) {
   // instance had it yet: so a fill of what is already filled writes the same bytes (C8), and a re-read finds nothing to follow
   // (a first write-out put it after the style and the next fill moved it, so a re-read dropped the screen's undo steps: C7).
   if (!el.hasAttribute(OVERRIDES)) el.setAttribute(OVERRIDES, "");
-  const seen = new Set();
+  const seen = new Set(), held = new Set();
   for (const [id, part] of parts) {
     seen.add(id);
     const o = overrides[id];
     if (!o) continue;
-    if (Array.isArray(o.lines) && o.lines.length <= LINES_MAX && o.lines.every((l) => typeof l === "string") && onlyText(part)) putLines(part, o.lines);
-    else if (typeof o.text === "string" && onlyText(part)) part.textContent = o.text;
-    for (const [name, value] of Object.entries(o.attrs || {})) {
-      if (!ownAttr(name) || !safe(name, value)) continue;
-      try { value === null ? part.removeAttribute(name) : part.setAttribute(name, String(value)); } catch {} // a name no element can have
+    const lines = Array.isArray(o.lines) && o.lines.length <= LINES_MAX && o.lines.every((l) => typeof l === "string"), text = lines || typeof o.text === "string";
+    if (text && onlyText(part)) {
+      if (!takesWords(part.localName, o)) held.add(id); // kept in the overrides, put on nothing: said (D4, F6)
+      else if (lines) putLines(part, o.lines);
+      else part.textContent = o.text;
+    }
+    for (const [name, value] of o.attrs && typeof o.attrs === "object" && !Array.isArray(o.attrs) ? Object.entries(o.attrs) : []) {
+      if (!plainValue(value) || !ownAttr(name) || !plainName(name) || !safe(name, value)) continue;
+      try { value === null ? part.removeAttribute(name) : part.setAttribute(name, String(value)); } catch {}
     }
     putStyle(part, o.style); putClasses(part, o.classes);
   }
   if (place && Object.keys(place).length) putStyle(el, place);
-  // Every override stays in the attribute as it was given, one for a part the component no longer has included: it is applied to
-  // nothing and said (lost), never dropped by a write-out (D4, C8: a fill of what is filled writes the same bytes).
+  // Every override stays in the attribute as it was given, one for a part the component no longer has, or words its part
+  // doesn't take (takesWords), included: it is applied to nothing and said (lost), never dropped by a write-out (D4, C8: a fill of what is
+  // filled writes the same bytes).
   if (Object.keys(overrides).length) el.setAttribute(OVERRIDES, JSON.stringify(overrides)); else el.removeAttribute(OVERRIDES);
-  return { el, lost: Object.keys(overrides).filter((id) => !seen.has(id)) };
+  return { el, lost: Object.keys(overrides).filter((id) => !seen.has(id) || held.has(id)) };
 }
 
 /** A component's markup as a model is shown it: each element with the key an instance gives it (data-bk-of), which is

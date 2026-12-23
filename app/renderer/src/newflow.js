@@ -4,7 +4,7 @@
 // state), or as one empty screen to be designed by prompt and by hand. From a request, nothing
 // is written before approval, and every built screen passes the same gate as a prompt edit.
 
-import { whileBusy } from "./busy.js";
+import { whileBusy, realPress } from "./busy.js";
 
 /** The screen file: the profile's file shell around the built root element. */
 function screenFile(profile, root, title) {
@@ -90,7 +90,7 @@ export function initNewFlow(dialog, deps) {
     // "yes, revise"). Approve is a plain button: the form's implicit submit never reaches it; it runs from a press, or Enter on itself.
     let revise = null;
     const questions = plan.openQuestions.map((q) => {
-      const input = h("input", { type: "text", "aria-label": q, placeholder: "Your answer", onkeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); revise?.click(); } } });
+      const input = h("input", { type: "text", "aria-label": q, placeholder: "Your answer", onkeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); if (realPress(e)) revise?.click(); } } });
       inputs.push([q, input]);
       return h("label", { class: "question" }, h("span", {}, q), input);
     });
@@ -109,7 +109,7 @@ export function initNewFlow(dialog, deps) {
         // “already a file” over the build it had started (Canvas's send-once read, 2026-12-17). Revise also keeps a mark while it
         // runs: its redraw detaches the button at once, and Enter in an answer clicks it where the page's press guard can't see.
         questions.length ? (revise = h("button", { type: "button", onclick: press((e) => { if (r.asking) return; r.asking = true; whileBusy(e.currentTarget, () => writeBrief(r.request, collect(), r.spent, r.project, r.profile, r.device, r.files, r.gate)).finally(() => { r.asking = false; }); }) }, "Revise with answers")) : null,
-        h("button", { type: "button", class: "primary", onclick: press((e) => whileBusy(e.currentTarget, () => approve(r))) }, `Approve and build ${plan.screens.length} ${plan.screens.length === 1 ? "state" : "states"}`)));
+        h("button", { type: "button", class: "primary", onclick: press((e) => realPress(e) && whileBusy(e.currentTarget, () => approve(r))) }, `Approve and build ${plan.screens.length} ${plan.screens.length === 1 ? "state" : "states"}`)));
     // The keyboard on the first answer once the brief is in (owner, 2026-12-17, "take all"), the ring as the browser decides (F2).
     // The view stays at the brief's top unless the first question is below the fold; then it scrolls only far enough to show it (ux). With no question, the focus is left as it was.
     const first = inputs[0]?.[1];

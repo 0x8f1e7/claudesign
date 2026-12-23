@@ -11,6 +11,7 @@ import { assetPaths } from "./picture-path.mjs";
 import { ADDRESS, cleanDrawn } from "./drawn.js";
 import { LAYOUT_KINDS, sideMarginsOf } from "./layout.js";
 import { locked } from "./frame-lock.mjs"; // the frame lock (D10)
+import { drawnRuns, isShellScript, checkFailed, unchecked } from "./round-check.mjs"; // what a screen may not hold when it is drawn: the open's and the save's own rule (D8, D9)
 
 // The layout probe (layout.js, the Model squad's item 7; Canvas wires it, 2026-12-07): the frame runs the page's own layout.js,
 // and the layers.js it names layers with, unchanged. A frame's policy runs no code it is sent (no eval), and adding a script to
@@ -480,7 +481,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
   // mouseup, click, and the focus moves they make), from Baker's first listener on the window to its last. A screen's own
   // timers (a countdown, a marquee) run in tasks of their own and are not counted, however long the press (review, 2026-12-07).
   // A change is the DOM (a MutationObserver), a field's value or checked state, or where the keyboard is: a keypad may only set
-  // input.value, and no event says so (coordinator, 2026-12-07). The keyboard the browser moves by itself (to the control
+  // input.value, and no event says so (2026-12-07). The keyboard the browser moves by itself (to the control
   // pressed) moves between events, so it is not counted.
   // The frame says how far the pointer moved (frame px) and where the linked layers are; the shell weighs the move at its scale
   // (5 window px or less is a tap) and draws the hint. Nothing here writes into the screen: it reads boxes and computed style.
@@ -540,7 +541,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
     hintUntil = performance.now() + 1100; // a scroll while a hint may show ends it
     return out;
   };
-  // A tap given late (focus, the coordinator's ruling, 2026-12-21; F6): one the page held while this document took no pointer
+  // A tap given late (focus, the ruling, 2026-12-21; F6): one the page held while this document took no pointer
   // ("tap"), or one this document took before it was played (below). On a linked layer it goes there, as a tap does; anywhere
   // else it is answered as a missed tap (the hint). The screen's own handlers are sent no event of Baker's making (D2): only
   // Baker's part of the tap is played. "ready" is said from the head, before the screen is parsed: the tap is weighed once the
@@ -1108,7 +1109,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
         if (finishing) clearTimeout(finishing.timer);
         // From here, as from a blur: a key can come before this window's blur does, and one typed after the press isn't this text's.
         if (away < 0) { away = early.length; catching = true; }
-        // No timeout of its own while the shell is merely busy (the coordinator, 2026-12-20): the shell alone decides, by "late" or
+        // No timeout of its own while the shell is merely busy (2026-12-20): the shell alone decides, by "late" or
         // "stop". 10 s is a safety, for a shell gone for good.
         finishing = { m, timer: setTimeout(() => { const f = finishing; finishing = null; if (f) finishNow(f.m, []); }, 10000) };
         send({ type: "finishing", n: m.n });
@@ -1388,7 +1389,40 @@ const EMPTY_TEXT = ':where([data-bk-empty])::after { content: "\\200b"; }\n'
 // scroll bar rule doesn't bring the room back. In the frame's copy only: no save or export has it (D3, C8).
 const NO_SCROLLBARS = "* { scrollbar-width: none !important; }\n::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }";
 
-/** The markup a frame renders: the source, stamped with ids, themed, with the probe. */
+/** Every <noscript> under root swapped for an empty <template>: nothing is shown for either, and :nth-child counts it all the same. Its attributes go with it, but the layer's own id.
+ *  The records a save worked out from an instance's layers (app.js, writeOutComponents) are left out of the copy too, so one that stays
+ *  on the screen after an undo doesn't cover it: screen.ownRecords holds each as the layer's id, a space and the record, for this page's
+ *  time. The screen is the one its layers were just named for (idFor). */
+function swapNoscripts(root) {
+  const own = idFor.screen?.ownRecords;
+  if (own) for (const el of root.querySelectorAll("[data-bk-overrides]")) if (own.has(`${el.getAttribute("data-layer")} ${el.getAttribute("data-bk-overrides")}`)) el.removeAttribute("data-bk-overrides");
+  for (const el of root.querySelectorAll("noscript, template")) {
+    if (el.localName !== "noscript") { if (el.content) swapNoscripts(el.content); continue; }
+    const t = el.ownerDocument.createElement("template"), id = el.getAttribute("data-bk-id");
+    if (id) t.setAttribute("data-bk-id", id);
+    el.replaceWith(t);
+  }
+}
+/** A frame's text for a screen, or null when it may not be drawn. An error on the way is that screen's alone: it isn't drawn, "unread",
+ *  and the other screens and their file go on. Its layers have their ids all the same, so an edit or an undo finds them. */
+function textFor(screen, theme, token) {
+  try { return frameMarkup(screen, theme, token); } catch (e) {
+    const judged = (screen.judged ||= new Map());
+    judged.set(theme, { text: null, why: judged.get(theme)?.text === null ? judged.get(theme).why : checkFailed(e) }); // told once, until it can be read again
+    for (const el of screen.doc.querySelectorAll("*")) screen.byId.set(idFor(screen, el), el);
+    return null;
+  }
+}
+/** Why a screen can't be drawn as it is now (the round check's keys), or null. Reads only (C8). */
+export function whyNotDrawn(screen, theme = PROFILE.themes?.values[0] ?? "default") {
+  textFor(screen, theme, "");
+  return screen.judged.get(theme).why;
+}
+
+/** The markup a frame renders: the source, stamped with ids, themed, with the probe; or null when it may not be drawn, for the
+ *  code in it (screen.judged says why).
+ *  Only the policy, the <base>, the probe and the frame lock are put in after the reading. The answer is kept per theme, for that
+ *  very text. */
 function frameMarkup(screen, theme, token) {
   const copy = screen.doc.cloneNode(true);
   const a = screen.doc.querySelectorAll("*"), b = copy.querySelectorAll("*");
@@ -1397,6 +1431,7 @@ function frameMarkup(screen, theme, token) {
   a.forEach((el, i) => {
     const id = idFor(screen, el);
     screen.byId.set(id, el);
+    if (!screen.host && isShellScript(el)) return; // the system's own script is known by its exact tag, so it gets no id; it is no layer
     b[i].setAttribute("data-bk-id", id);
     if (!el.textContent.trim() && isText(el)) b[i].setAttribute("data-bk-empty", ""); // a text emptied by hand: see EMPTY_TEXT
   });
@@ -1406,6 +1441,27 @@ function frameMarkup(screen, theme, token) {
   const root = copy.documentElement;
   if (PROFILE.themes) root.setAttribute(PROFILE.themes.attr, theme);
   for (const [name, value] of Object.entries(DEVICE.rootStyle)) root.style.setProperty(name, value);
+  swapNoscripts(copy); // a frame never shows what a <noscript> holds
+  // A design system's component on the canvas (app.js, the component host): its system's sheets and script go in where the probe
+  // will be (its tag stands there meanwhile), before the preview page's own head, and its theme and notes on the copy, as the
+  // system's own preview draws it (system-editor.js, frameHeadFor; D2). A file's screen has none, and its frame is as before.
+  const script = copy.createElement("script");
+  copy.head.prepend(script);
+  const own = typeof screen.frameHead === "function" ? screen.frameHead(copy, script) || [] : []; // the system's own stylesheet and script, there
+  script.remove();
+  // A profile may swap links for local ones (a web font for Baker's bundled copy), so the frame
+  // makes no outside request. Only this rendered copy changes; the screen file keeps its own shell.
+  for (const link of copy.querySelectorAll("link[href]")) if (PROFILE.dropLinks.some((part) => link.getAttribute("href").includes(part))) link.remove();
+  if (PROFILE.fontCss) {
+    const font = copy.createElement("link");
+    font.rel = "stylesheet"; font.href = PROFILE.fontCss;
+    copy.head.append(font);
+  }
+  if (copy.querySelector("[data-bk-empty]")) copy.head.append(Object.assign(copy.createElement("style"), { textContent: EMPTY_TEXT }));
+  copy.head.append(Object.assign(copy.createElement("style"), { textContent: NO_SCROLLBARS })); // last in the head: no scroll bar takes room
+  const text = `<!doctype html>\n${root.outerHTML}`, judged = (screen.judged ||= new Map());
+  if (judged.get(theme)?.text !== text) { const why = drawnRuns(text, { allowShellScript: !screen.host, own: own.map((el) => el.outerHTML) }); judged.set(theme, { text, why: why.length ? why : null }); }
+  if (judged.get(theme).why) return null;
   // The frame has an opaque origin: resolve the screen's root-relative paths against ours.
   const base = copy.createElement("base");
   base.href = location.origin + "/";
@@ -1421,23 +1477,8 @@ function frameMarkup(screen, theme, token) {
   // The probe is the head-first script (item BK, the BK pass): right after <base>, before the screen's own head, so it runs
   // before any script of the screen's. It holds the token, takes the port, says "ready", guards the form methods (guard) and
   // the fragment-only history calls (fragmentHistory), then removes itself. Nothing of it is in the screen's source (D3).
-  const script = copy.createElement("script");
   script.textContent = `(${probe})(${JSON.stringify(token)}, ${JSON.stringify(location.origin)}, (${tokenResolver})(), ${LAYOUT_KIT || "null"}, ${linkOf}, ${guard}, ${fragmentHistory}, ${blankFrames});`;
   base.after(script);
-  // A design system's component on the canvas (app.js, the component host): its system's sheets and script go right after the
-  // probe, before the preview page's own head, and its theme and notes on the copy, as the system's own preview draws it
-  // (system-editor.js, frameHeadFor; D2). A file's screen has none, and its frame is as before.
-  if (typeof screen.frameHead === "function") screen.frameHead(copy, script);
-  // A profile may swap links for local ones (a web font for Baker's bundled copy), so the frame
-  // makes no outside request. Only this rendered copy changes; the screen file keeps its own shell.
-  for (const link of copy.querySelectorAll("link[href]")) if (PROFILE.dropLinks.some((part) => link.getAttribute("href").includes(part))) link.remove();
-  if (PROFILE.fontCss) {
-    const font = copy.createElement("link");
-    font.rel = "stylesheet"; font.href = PROFILE.fontCss;
-    copy.head.append(font);
-  }
-  if (copy.querySelector("[data-bk-empty]")) copy.head.append(Object.assign(copy.createElement("style"), { textContent: EMPTY_TEXT }));
-  copy.head.append(Object.assign(copy.createElement("style"), { textContent: NO_SCROLLBARS })); // last in the head: no scroll bar takes room
   return locked(`<!doctype html>\n${root.outerHTML}`); // the frame lock runs first of all, and leaves nothing of itself in the page
 }
 
@@ -1621,7 +1662,7 @@ function watchBlocks(iframe) {
 /** How the page hears of a screen that tried to leave: { before(frame) → true if the page draws it again itself (a text being
  *  edited, written first), told({ frames, unnamed, kind }), stuck(frame) → frame.stuck changed: cover it, or show it again }. frames: those found, on show, each once (a screen may have several);
  *  unnamed: a refusal no frame was found for (WebKit); kind: "leave", "form", "reload" or "blank". frame.stuck: true (it keeps trying
- *  to leave), "reload" (it keeps reloading), or false. */
+ *  to leave), "reload" (it keeps reloading), "code" (it may not be drawn, frame.why: draw), or false. */
 export function onFrameBlocked(side) { Object.assign(blockSide, side); }
 const waiting = new Map(); // seq → { frame, resolve, props, post, timer, posts }
 let seq = 0;
@@ -1640,7 +1681,7 @@ function drawingUntilLoad(frame) {
   const done = new Promise((resolve) => {
     const timer = setTimeout(() => {
       resolve();
-      if (frame.token === token && byToken.get(token) === frame && !frame.letGo && !frame.parked && !frame.stuck && !frame.unloaded && !gone(frame)) { frame.unloaded = true; unloadHook?.(frame); }
+      if (frame.token === token && byToken.get(token) === frame && !frame.letGo && !frame.parked && (!frame.stuck || frame.stuck === "code") && !frame.unloaded && !gone(frame)) { if (frame.stuck) uncover(frame); frame.unloaded = true; unloadHook?.(frame); } // covered for its code, and drawn since: no longer covered
     }, 8000);
     frame.iframe.addEventListener("load", () => { clearTimeout(timer); resolve(); if (frame.unloaded) { frame.unloaded = false; unloadHook?.(frame); } }, { once: true });
   });
@@ -1676,9 +1717,25 @@ export function createFrame(screen, theme) {
   // probe (the blank one before the screen's, which the page can't reach: the frame is sandboxed) and opens in Baker's window
   // (the owner's Mac test, 2026-12-21). The pointer goes to the page meanwhile, where every outside drag is marked.
   iframe.setAttribute("data-probe-wait", "");
-  iframe.srcdoc = frameMarkup(screen, theme, token);
+  draw(frame, true);
   return frame;
 }
+
+/** Give a frame its document: the one place a screen becomes one, for a new frame (fresh) and for one drawn again, so for every way a
+ *  screen is shown (the canvas, focus and Play, a shared link, a design system's canvas, the thumbnails and the update's review). A
+ *  screen that may not be drawn (textFor) is not: its frame is stuck, "code", with why, on the parked page, until a draw that
+ *  passes has loaded. Its layers got their ids all the same, so an edit or an undo finds them. frame.by: what covered it, "fill"
+ *  (an open put a component's code in: app.js, holdFilled), "change", or "none" (it couldn't be checked, and nothing was changed). fresh: said once the page has placed the frame. */
+function draw(frame, fresh = false) {
+  const { screen } = frame, text = textFor(screen, frame.theme, frame.token);
+  if (text !== null) { screen.codeBy = null; screen.changed = false; frame.iframe.srcdoc = text; return; }
+  if (!screen.codeBy || screen.codeBy === "none") screen.codeBy = screen.filledWith && serialize(screen) === screen.filledWith ? "fill" : screen.changed || !unchecked(screen.judged.get(frame.theme).why) ? "change" : "none";
+  Object.assign(frame, { why: screen.judged.get(frame.theme).why, by: screen.codeBy, stuck: "code" });
+  park(frame);
+  if (fresh) queueMicrotask(() => { if (!frame.letGo) blockSide.stuck(frame); }); else blockSide.stuck(frame);
+}
+/** A covered frame shown again: what covered it is over. */
+function uncover(frame) { frame.stuck = false; frame.why = frame.by = null; blockSide.stuck(frame); }
 
 /** Render the frame again from its (edited) source. Resolves when it has loaded. */
 export function renderFrame(frame) {
@@ -1703,7 +1760,8 @@ export function renderFrame(frame) {
     (frame.renderWaits ||= new Set()).add(end); // what destroyFrame ends
     frame.iframe.addEventListener("load", end, { once: true });
     // A stuck frame (Addendum 1, A3): this redraw is its one in 10 s, and it stays covered until the new document has loaded.
-    if (frame.stuck) { blocks?.drawn(frame); frame.iframe.addEventListener("load", () => { if (frame.stuck) { frame.stuck = false; blockSide.stuck(frame); } }, { once: true }); }
+    // One stuck because it may not be drawn never tried to leave, so its redraw counts toward nothing; parked again, it stays stuck.
+    if (frame.stuck) { if (frame.stuck !== "code") blocks?.drawn(frame); frame.iframe.addEventListener("load", () => { if (frame.stuck && !frame.parked) uncover(frame); }, { once: true }); }
     frame.parked = false; // a parked frame's screen is drawn again (Show again, an edit)
     unport(frame); // the new document gets a port of its own when it says "ready"
     byToken.delete(frame.token);
@@ -1712,13 +1770,14 @@ export function renderFrame(frame) {
     frame.made = madeWith();
     drawingUntilLoad(frame);
     frame.iframe.setAttribute("data-probe-wait", ""); // no pointer until the new document's probe says "ready" (createFrame)
-    frame.iframe.srcdoc = frameMarkup(frame.screen, frame.theme, frame.token);
+    draw(frame);
     // A question the previous document had not answered is asked again of this one, once it is there.
     for (const w of waiting.values()) if (w.frame === frame) w.post();
   });
 }
 
 const idFor = (screen, el) => {
+  idFor.screen = screen; // the last one asked about: swapNoscripts
   let id = screen.ids.get(el);
   if (!id) screen.ids.set(el, (id = String(screen.next++)));
   return id;
@@ -1750,7 +1809,7 @@ export function restoreElement(screen, id, html) {
 // A tap in focus pressed before the frame's document was ready (it takes no pointer until its probe says "ready", so the press
 // reached the page; before that it reached a document not yet playing, which dropped it in silence: F6). The latest one only is
 // kept, and given to the frame at its "ready", at the same point, however long that takes; a frame let go (focus left, or the
-// screen changed) takes it with it (destroyFrame). The coordinator's ruling, 2026-12-21; no time limit since check-all on 9daf66b,
+// screen changed) takes it with it (destroyFrame). The ruling, 2026-12-21; no time limit since check-all on 9daf66b,
 // where under a whole run's load "ready" can come more than a second after the tap.
 export function holdTap(frame, x, y) {
   if (!finite(x) || !finite(y)) return;
@@ -2134,7 +2193,7 @@ function cleanMeasure(d) {
 // A question is posted once the frame's document can hear it (whenDrawn), and its time to answer starts then: a timeout is a
 // frame that did not answer, never one that was being drawn. until (a time, ms since the epoch): the wait for the drawing counts
 // too, so a frame never drawn ends as a timeout by then. Only a caller that holds the designer's presses meanwhile gives it
-// (app.js, Create component; coordinator, 2026-12-21: the hold is bounded).
+// (app.js, Create component; 2026-12-21: the hold is bounded).
 function ask(frame, message, timeout = 1000, { until = 0 } = {}) {
   return new Promise((resolve) => {
     const id = ++seq, w = { frame, resolve, props: message.props, timer: 0, posts: 0 };

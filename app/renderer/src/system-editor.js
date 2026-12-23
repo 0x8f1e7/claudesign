@@ -18,7 +18,7 @@ import { NO_SCROLLBARS } from "./frames.js"; // a preview hides its scroll bars 
 import { markdown, styles, stylesFacts } from "./reading.js";
 import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
 import { newId } from "./chat-save.js"; // the chat kept message by message (the chat save contract, 2026-12-22)
-import { whileBusy, together, SHOW_AFTER } from "./busy.js";
+import { whileBusy, together, SHOW_AFTER, realPress } from "./busy.js";
 import { wordsFor, sayFor } from "./model-words.mjs";
 import { roundCheck } from "./round-check.mjs";
 import { mainChanged, previewLine, filesStay, previewRefused, refusedSaid } from "./component-host.mjs"; // the canvas on a component (canvas-ds-edit-spec.md §6)
@@ -526,10 +526,10 @@ export function initSystemEditor(deps) {
     field.value = ask.text;
     // While the model works the send button stops it, as in the file's chat: one place for both.
     const go = ask.busy ? h("button", { type: "button", id: "sys-send", class: "stop", title: "Stop", onclick: () => { if (ask.busy && Date.now() - ask.busy.since >= SECOND_PRESS) ask.busy.stop(); } }, icon("stop"), h("span", { class: "sr" }, "Stop"))
-      : h("button", { type: "submit", id: "sys-send", disabled: !ask.text.trim() || !editable(), title: "Send (Enter)" }, icon("send"), h("span", { class: "sr" }, "Send"));
+      : h("button", { type: "submit", id: "sys-send", onclick: (e) => { if (!realPress(e)) e.preventDefault(); }, disabled: !ask.text.trim() || !editable(), title: "Send (Enter)" }, icon("send"), h("span", { class: "sr" }, "Send"));
     const grow = () => { field.style.height = "auto"; field.style.height = Math.min(field.scrollHeight, 160) + "px"; };
     field.addEventListener("input", () => { ask.text = field.value; paintReady(); grow(); });
-    field.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+    field.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (realPress(e)) send(); } });
     const pick = side.isConnected ? deps.modelPicker?.() : null; // the model picker, while this chat is the one on screen
     // Documents, pictures and code go with a request, as with a file's (owner, 2026-12-02): to study, and build the system from.
     const take = async (list) => { if (!list.length || !editable()) return; await deps.takeFiles?.(list, ask.files); paintChat(); side.querySelector("#sys-prompt")?.focus(); };
@@ -1188,8 +1188,9 @@ export function initSystemEditor(deps) {
   function systemSheets(doc) {
     const link = (href) => Object.assign(doc.createElement("link"), { rel: "stylesheet", href });
     const from = s.data.sheets, stamp = encodeURIComponent(s.data.stamps["project/tokens.json"] || "");
-    const sheet = editable() || !from ? Object.assign(doc.createElement("style"), { textContent: s.draft.bundleCss }) : link(`${from}/components/bundle.css`);
-    return [...(from ? [link(`${from}/tokens.css?at=${stamp}`)] : []), ...(editable() ? [Object.assign(doc.createElement("style"), { textContent: draftTokensCss() })] : []), sheet];
+    const style = (css) => Object.assign(doc.createElement("style"), { textContent: css.replace(/<\/(?=style)/gi, "<\\/") });
+    const sheet = editable() || !from ? style(String(s.draft.bundleCss ?? "")) : link(`${from}/components/bundle.css`);
+    return [...(from ? [link(`${from}/tokens.css?at=${stamp}`)] : []), ...(editable() ? [style(draftTokensCss())] : []), sheet];
   }
   /** The system's own script, where it has one, at the end of the body, where its screens have it (the server's followShell): the
    *  one rule for the large preview (previewDoc) and the canvas's frame (frameHeadFor), so a system draws the same in both and in a
@@ -1197,7 +1198,10 @@ export function initSystemEditor(deps) {
    *  ran before the body was read and found none (qa on 972c95e). */
   function systemScript(doc) {
     const from = s.data.sheets;
-    if (from && s.data.script) doc.body.append(Object.assign(doc.createElement("script"), { src: `${from}/components/bundle.js` }));
+    if (!from || !s.data.script) return null;
+    const tag = Object.assign(doc.createElement("script"), { src: `${from}/components/bundle.js` });
+    doc.body.append(tag);
+    return tag;
   }
   const PREVIEW_READY = (draw) => `parent.postMessage({ bkPreviewReady: ${Number.isInteger(draw) ? draw : 0} }, "*");`;
   const BLANK_FRAMES = (draw) => ` { const up = parent; (${blankFrames})(() => up.postMessage({ bkPreviewBlank: ${Number.isInteger(draw) ? draw : 0} }, "*")); }`;
@@ -1232,10 +1236,10 @@ export function initSystemEditor(deps) {
   /** The system's page around a component on the canvas (canvas-ds-edit-spec.md §2.1; app.js, the component host): what previewDoc
    *  gives a preview, laid on the frame's own copy of the document (frames.js, frameMarkup's screen.frameHead), never on the
    *  draft: the system's sheets and script (after `after`, the frame's probe, so before the page's own head), the theme shown, the notes hidden unless shown, the body's margin. Not the large
-   *  preview's zoom or height script (D2), nor its ready word or its drag catcher: the frame's probe does both. */
+   *  preview's zoom or height script (D2), nor its ready word or its drag catcher: the frame's probe does both. Answers the tags it put in. */
   function frameHeadFor() {
     return (doc, after) => {
-      if (!s || after?.parentNode !== doc.head) return;
+      if (!s || after?.parentNode !== doc.head) return [];
       const own = systemSheets(doc);
       // Of the page's own head, only its styles, as previewDoc takes them (how its samples are sized and placed); the rest is left out.
       // `after` is the frame's probe; everything after it in the head is the page's own.
@@ -1245,8 +1249,9 @@ export function initSystemEditor(deps) {
       if (/dark|night/i.test(shown())) doc.documentElement.style.colorScheme = "dark";
       for (const at of [...doc.body.attributes]) if (at.name.toLowerCase().startsWith("on")) doc.body.removeAttribute(at.name); // as previewDoc leaves them out
       doc.body.style.margin = "0";
-      systemScript(doc); // at the end of the body, as previewDoc and a screen have it
+      const script = systemScript(doc); // at the end of the body, as previewDoc and a screen have it
       if (s.data.previewNotes && !s.showNotes) doc.head.append(Object.assign(doc.createElement("style"), { textContent: s.data.previewNotes + " { display: none !important; }" }));
+      return [own.at(-1), script].filter((el) => el && el.localName !== "link");
     };
   }
   const stylesheet = () => [section("Stylesheet", h("p", { class: "hint" }, "components/bundle.css: the styles of the components. It is loaded after the tokens, in every screen made with this design system."),

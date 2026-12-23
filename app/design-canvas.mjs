@@ -5,6 +5,8 @@
 
 import crypto from "node:crypto";
 import { readable } from "./renderer/src/names.mjs"; // a stem made readable, as the page does
+import { heldByText, runsCode, changeRuns, attributeValue, RAW_TEXT, takesWords } from "./renderer/src/strip-code.mjs"; // the text rule (D11)
+import { svgHolds } from "./svg-read.mjs";
 
 export const DESIGN_TYPE = "https://claude.ai/artifact/QKN21svewxgyPb6SYRqWnd";
 const ROOT = "data-baker-screen"; // the artboard's root element: the screen's <body>, at the frame's size
@@ -29,10 +31,10 @@ function partsOf(html) {
   if (open < 0 || close < 0) return null;
   const tag = html.slice(open, open + html.slice(open).indexOf(">") + 1);
   const inner = html.slice(open + tag.length, close);
-  const tail = (inner.match(/(?:\s*<script\b[^>]*>[\s\S]*?<\/script>)+\s*$/i) || [""])[0]; // the scripts at the end: the system's, and Baker's own
+  const tail = (inner.match(/(?:\s*<script(?=[\s/>])[^>]*>[\s\S]*?<\/script>)+\s*$/i) || [""])[0]; // the scripts at the end: the system's, and Baker's own
   return {
     head: html.slice(0, open), tag, tail, end: html.slice(close),
-    content: inner.slice(0, inner.length - tail.length).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ""),
+    content: inner.slice(0, inner.length - tail.length).replace(/<script(?=[\s/>])[^>]*>[\s\S]*?<\/script>/gi, ""),
     style: (tag.match(/\sstyle="([^"]*)"/i) || [])[1] || "",
     title: ((html.match(/<title>([^<]*)<\/title>/i) || [])[1] || "").trim(),
     lang: (html.match(/<html[^>]*\slang="([A-Za-z-]{2,12})"/i) || [])[1] || "en",
@@ -90,9 +92,11 @@ const escText = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").re
 const ATTR = /\s+([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/y;
 /** An attribute of an element, as its value (null when it has none): one of its own attributes, never a name that reads like one
  *  inside another's quoted value (title="see alt=x"). */
-function attrOf(el, name) {
+const attrOf = (el, name) => { const v = writtenOf(el, name); return v === null ? null : unesc(v); };
+/** The same, as the file writes it. */
+function writtenOf(el, name) {
   const want = name.toLowerCase(), re = new RegExp(ATTR.source, "y");
-  for (let m; (m = re.exec(el.attrs));) if (m[1].toLowerCase() === want) return unesc(m[2] ?? m[3] ?? m[4] ?? "");
+  for (let m; (m = re.exec(el.attrs));) if (m[1].toLowerCase() === want) return m[2] ?? m[3] ?? m[4] ?? "";
   return null;
 }
 /** The start tag of an element with one attribute set (a value) or taken off (null). One it already has is set where it stands,
@@ -171,7 +175,8 @@ function linesIn(html, el) {
  *  for system components §2), which is filled only from the file's copy, never from a frame of the same name: it goes flat. */
 const fileComponentOf = (el) => (attrOf(el, "data-bk-src") === null ? attrOf(el, "data-bk-instance") : null);
 const instancesOf = (root) => { const out = []; const walk = (el) => { for (const c of el.children) { if (attrOf(c, "data-bk-instance") !== null) out.push(c); else walk(c); } }; walk(root); return out; };
-const overridesIn = (el) => { try { const o = JSON.parse(attrOf(el, "data-bk-overrides") || "{}"); return o && typeof o === "object" && !Array.isArray(o) ? o : {}; } catch { return {}; } };
+/** An instance's overrides; none when a browser reads no record there (attributeValue: its reading of the file's text). */
+const overridesIn = (el) => { try { JSON.parse(attributeValue(writtenOf(el, "data-bk-overrides") || "{}")); const o = JSON.parse(attrOf(el, "data-bk-overrides") || "{}"); return o && typeof o === "object" && !Array.isArray(o) ? o : {}; } catch { return {}; } };
 // An instance's style is overridden declaration by declaration and its classes name by name (instances.js, owner 2026-12-17:
 // { style: { name: value | null }, classes: { add, remove } }), beside { text | lines } and { attrs }. The canvas has no such
 // thing: it takes an element's style and class whole, as a prop (the component's own, then a whole attrs.style or attrs.class,
@@ -242,6 +247,11 @@ export function edited(html, edits) {
   const up = [...edits].sort((a, z) => a.from - z.from || a.to - z.to);
   for (let i = 1; i < up.length; i++) if (up[i].from < up[i - 1].to || up[i].from === up[i - 1].from) throw Object.assign(new Error(OVERLAP), { refusal: true });
   return up.reverse().reduce((t, e) => t.slice(0, e.from) + e.text + t.slice(e.to), html);
+}
+/** Whether an SVG kept as data is only a drawing, and one that can be read whole, as a file's own pictures are judged (pictures.mjs). */
+function drawing(uri) {
+  const [, meta, data] = uri.match(/^data:([^,;]*[^,]*),?([\s\S]*)$/) || [];
+  try { const text = /;base64$/.test(meta) ? Buffer.from(data, "base64").toString("utf8") : decodeURIComponent(data); return !runsCode(text) && !svgHolds(text); } catch { return false; }
 }
 const HOLE = (prop) => `\u0000${prop}\u0000`; // a hole, written as {{ prop }} once the canvas's own braces are escaped
 // "No attribute" on the canvas. Its format (the Design type's format.md) gives a hole that is an attribute's whole value its raw
@@ -376,29 +386,34 @@ export function toCanvas(file, kept = null, now = new Date()) {
     let n = 0, m = 0;
     c.props = {}; c.keyed = keyed;
     for (const [id, k] of [...c.keys].sort(([a], [z]) => (a < z ? -1 : 1))) {
-      const el = keyed.get(k.key);
-      if (!el || replaced(el, c) || (k.kind === "text" && !onlyText(el))) continue; // a change the component has no place for (a text with formatting in it, a component inside it)
+      const el = keyed.get(k.key), raw = k.kind === "text" && el?.name === "style"; // raw: its words are the CSS as it stands
+      if (!el || replaced(el, c) || (k.kind === "text" && (!onlyText(el) || (RAW_TEXT.has(el.name) && !raw)))) continue; // a change the component has no place for (a text with formatting in it, a component inside it)
       const prop = k.kind === "text" ? `t${++n}` : `a${++m}`, had = k.kind === "text" ? null : attrOf(el, k.attr);
       // absent: the component has no such attribute; its hole's default is "", which a pull must not write back as one.
-      c.props[prop] = { ...k, value: k.kind === "text" ? linesIn(master.p.content, el) : had ?? "", ...(k.kind === "text" ? {} : { absent: had === null }), el };
+      c.props[prop] = { ...k, ...(raw ? { raw } : {}), value: raw ? master.p.content.slice(el.inner, el.close) : k.kind === "text" ? linesIn(master.p.content, el) : had ?? "", ...(k.kind === "text" ? {} : { absent: had === null }), el };
       void id;
     }
-    components[c.stem] = { name: c.name, ...(c.variant !== undefined ? { variant: c.variant } : {}), props: Object.fromEntries(Object.entries(c.props).map(([prop, { key, kind, attr, value, absent }]) => [prop, { key, kind, ...(attr ? { attr } : {}), value, ...(absent !== undefined ? { absent } : {}) }])) };
+    components[c.stem] = { name: c.name, ...(c.variant !== undefined ? { variant: c.variant } : {}), props: Object.fromEntries(Object.entries(c.props).map(([prop, { key, kind, attr, raw, value, absent }]) => [prop, { key, kind, ...(attr ? { attr } : {}), ...(raw ? { raw } : {}), value, ...(absent !== undefined ? { absent } : {}) }])) };
   }
   /** A screen's (or a component's) markup with each instance an import of its component, and a component's holes. */
   const linked = (b, raw) => {
     const at = contents.get(b);
-    if (!at || !comps.size) return { content: raw, holes: null };
-    const edits = [], own = all.find((c) => boardOf(c.file) === b);
+    if (!at || !comps.size) return { content: raw, bare: raw, runs: false, holes: null };
+    // bare: the same without the imports' props, for the text rule. A use's words are a prop's whole value there, right after a
+    // quote ("online = yes"), where the rule reads a name; each prop is judged by its own kind instead (runs).
+    let runs = false;
+    const edits = [], bare = [], own = all.find((c) => boardOf(c.file) === b);
     for (const wrap of instancesOf(at.tree)) {
       const c = entryOf(wrap);
       if (!c || c === own) continue;
       const o = overridesOf(wrap, c), props = Object.entries(c.props).map(([prop, k]) => {
-        const v = k.kind === "text" ? wordsOf(o[k.key]) : attrValueOf(o[k.key], k);
+        const v = k.raw ? (takesWords("style", o[k.key]) ? o[k.key].text : undefined) : k.kind === "text" ? wordsOf(o[k.key]) : attrValueOf(o[k.key], k);
+        if (k.kind === "attr" && typeof v === "string" && changeRuns(k.attr, v)) runs = true;
         return typeof v === "string" ? ` ${prop}="${esc(v).replace(/\{\{/g, `{${ZWSP}{`)}"` : v === null && k.kind === "attr" ? ` ${prop}="${HOLE(NONE)}"` : "";
       }).join("");
-      const imp = `<dc-import name="${c.stem}" hint-size="${c.w}px,${c.h}px"${props}></dc-import>`;
-      if (!layerForm(wrap)) { edits.push({ from: wrap.inner, to: wrap.close, text: imp }); continue; }
+      const imp = (given) => `<dc-import name="${c.stem}" hint-size="${c.w}px,${c.h}px"${given}></dc-import>`;
+      const put = (from, to, textOf) => { edits.push({ from, to, text: textOf(imp(props)) }); bare.push({ from, to, text: textOf(imp("")) }); };
+      if (!layerForm(wrap)) { put(wrap.inner, wrap.close, (t) => t); continue; }
       // The layer form: the instance is the component's top element, so the whole element becomes the canvas's wrap of the
       // import (its own style and class are the component's, drawn by the import): Baker's tie on it (D3's file structure), and
       // where it sits in the screen. A pull gives back that wrap, empty, which Baker fills in the layer form again.
@@ -406,37 +421,43 @@ export function toCanvas(file, kept = null, now = new Date()) {
       // Only where it differs from the component's top element: the import draws that element with its own place already.
       const top = c.keyed.get(c.named(attrOf(wrap, "data-bk-of"))), mine = declarationsOf((top && attrOf(top, "style")) || "");
       const place = [...declarationsOf(attrOf(wrap, "style") || "")].filter(([n, v]) => PLACE.test(n) && mine.get(n) !== v).map(([n, v]) => `${n}: ${v}`).join("; ");
-      edits.push({ from: wrap.start, to: wrap.end, text: `<div${tie.map(([n, v]) => ` ${n}="${esc(v)}"`).join("")}${place ? ` style="${esc(place)}"` : ""}>${imp}</div>` });
+      put(wrap.start, wrap.end, (t) => `<div${tie.map(([n, v]) => ` ${n}="${esc(v)}"`).join("")}${place ? ` style="${esc(place)}"` : ""}>${t}</div>`);
     }
     // Several attributes of one element (its style and class, an alt and a link) are holes in one edit of its start tag: edits
     // of the same text would overlap, and only one would be kept.
     const tags = new Map();
     if (own) for (const [prop, k] of Object.entries(own.props)) {
-      if (k.kind === "text") edits.push({ from: k.el.inner, to: k.el.close, text: HOLE(prop) });
+      if ((k.kind === "attr" || k.raw) && changeRuns(k.raw ? "style" : k.attr, k.value)) runs = true;
+      if (k.kind === "text") for (const list of [edits, bare]) list.push({ from: k.el.inner, to: k.el.close, text: HOLE(prop) });
       else { if (!tags.has(k.el)) tags.set(k.el, []); tags.get(k.el).push([k.attr, HOLE(prop)]); }
     }
     for (const [el, holes] of tags) {
       const tag = holes.reduce((t, [attr, hole]) => withAttr(t, { start: 0, inner: t.length }, attr, hole), raw.slice(el.start, el.inner));
-      edits.push({ from: el.start, to: el.inner, text: tag });
+      for (const list of [edits, bare]) list.push({ from: el.start, to: el.inner, text: tag });
     }
-    return { content: edited(raw, edits), holes: own && Object.keys(own.props).length ? own.props : null };
+    return { content: edited(raw, edits), bare: edited(raw, bare), runs, holes: own && Object.keys(own.props).length ? own.props : null };
   };
   // The artboards: each screen's body, at its frame's size, loading the design system from the canvas's own copy.
   const assets = {};
   for (const b of order) {
     const s = byFile.get(fileOf(b)), p = partsOf(s.html), { w, h } = boards[b];
     if (!p) continue;
-    const { content: withImports, holes } = linked(b, p.content);
-    let content = withImports.split(ds.base).join(`ds/${ds.namespace}/`)
+    const { content: withImports, bare, runs, holes } = linked(b, p.content);
+    const finished = (t) => t.split(ds.base).join(`ds/${ds.namespace}/`)
       .replace(/(href=")([^"#?:/]+)\.html(["#?])/g, (m, a, name, z) => (byFile.has(`${name}.html`) ? `${a}${name}.dc.html${z}` : m))
       // A picture's data runs to the end of the attribute (src="…") or of its url(…): it may hold spaces and the other quote.
       .replace(/(=")(data:image\/(svg\+xml|png|jpeg|gif|webp)[;,][^"]*)(")|(url\((?:&quot;|'|))(data:image\/(svg\+xml|png|jpeg|gif|webp)[;,][^)]*?)((?:&quot;|'|)\))/g, (m, a1, u1, t1, z1, a2, u2, t2, z2) => {
-        const uri = u1 || u2, type = t1 || t2, name = `assets/${hash(uri)}.${{ "svg+xml": "svg", jpeg: "jpg" }[type] || type}`;
+        const uri = u1 || u2, type = t1 || t2;
+        if (type === "svg+xml" && !drawing(uri)) return m; // it stays a picture in place
+        const name = `assets/${hash(uri)}.${{ "svg+xml": "svg", jpeg: "jpg" }[type] || type}`;
         assets[name] = uri;
         return `${a1 || a2}${name}${z1 || z2}`;
       })
       .replace(/\{\{/g, `{${ZWSP}{`) // never read as one of the canvas's holes
       .replace(/\u0000([at]\d+|none)\u0000/g, "{{ $1 }}"); // but a component's own ones, and an import's raw null
+    const content = finished(withImports);
+    // The board as it will stand, read by the text rule after the tag it follows; refused by the screen's name (D11).
+    if (runs || heldByText(`>${finished(bare)}`)) throw Object.assign(new Error("held"), { held: [boards[b].title.replace(/^❖ /, "")] });
     // A component's holes are props: each defaults to the component's own text or value.
     // An attribute the component does not have: no default (null), so a use that does not set it draws without it. One that some
     // use takes off: its fallback is the component's own value only when the prop is not given (undefined), so a raw null stays null.
@@ -526,7 +547,7 @@ export function fromArtboard(dc, screen, ds, assets = {}, { components = {}, boa
   const m = tree.match(new RegExp(`^<div\\s[^>]*${ROOT}="[^"]*"[^>]*>`));
   if (!m || !/<\/div>$/.test(tree)) return { why: "its outermost layer was removed or replaced on the canvas. Undo that there and pull again, or make the change in Claudesign." };
   const style = (m[0].match(/\sstyle="([^"]*)"/) || [])[1] || "";
-  const un = (s) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  const un = (s) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
   let content = tree.slice(m[0].length, -"</div>".length);
   const missing = new Set();
   // A component's holes take its own text again: the default the canvas has for it now, else what Baker sent.
@@ -545,6 +566,7 @@ export function fromArtboard(dc, screen, ds, assets = {}, { components = {}, boa
       const k = own.props?.[prop];
       if (!k) return hole;
       const v = valueOf(prop, k);
+      if (k.raw && (v === k.value || takesWords("style", { text: v }))) return v;
       return k.kind === "text" ? escText(v).split(LINE).join("<br>") : esc(v);
     });
   }
@@ -586,7 +608,7 @@ function unlinked(content, components, masterOf = () => null, rule = layerRuleOf
       const props = Object.entries(from.props || {}), base = new Map(); // "key|style" → the component's value the canvas's was made from
       for (const [prop, k] of props) {
         const raw = attrOf(c, prop), off = k.kind === "attr" && raw !== null && NONE_HOLE.test(raw.trim()), v = off ? null : raw;
-        const words = v !== null && k.kind === "text" ? wordsAs(v) : null;
+        const words = v !== null && k.kind === "text" ? (k.raw ? { text: v } : wordsAs(v)) : null;
         if ((v === null && !off) || (k.kind === "text" && !words)) continue;
         const at = (o[key(k.key)] ||= {});
         if (k.kind === "text") Object.assign(at, words);

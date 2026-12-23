@@ -558,14 +558,14 @@ export async function takeSystemCopies(flow, work) {
     if (names.length) uses.set(screen, names);
   }
   if (!uses.size) return out;
-  const want = {}, lost = new Set(), placed = new Set(); // placed: lost with no copy and nothing drawn from (a model's placeholder)
+  const want = {}, asked = new Map(), lost = new Set(), placed = new Set(); // placed: lost with no copy and nothing drawn from (a model's placeholder)
   const mixed = new Map(); // name → { other, newer: Set(screen) }: the screens disagree, so the copy stays (part 2 (a′))
   for (const names of uses.values()) for (const name of names) {
     if (mixed.has(name) || Object.hasOwn(want, name) || lost.has(name)) continue;
     const copy = st.copies[name], drawn = drawnInForce(flow, name); // what the screens show now, not the record (part 2 §2)
     const earlier = drawn && copy ? earlierOn(flow, name) : [];
     if (earlier.length) mixed.set(name, { other: deps.label(earlier[0]), newer: new Set(deps.shownBy(flow, name, drawn.markup, null)) });
-    else if (drawn) want[name] = drawn.version;
+    else if (drawn) { want[name] = drawn.version; asked.set(name, drawn); }
     else if (!copy) { lost.add(name); placed.add(name); } // no copy and nothing drawn from (a model's placeholder): it can't be kept
   }
   const reasons = new Map(); // name → the server's reason for refusing it (§1.3); none: no answer, said as `kept`
@@ -580,7 +580,7 @@ export async function takeSystemCopies(flow, work) {
       }
     } catch {}
     for (const name of Object.keys(want)) {
-      if (taken.includes(name)) { const d = st.drawn.get(name); st.copies[name] = { markup: d.markup, version: d.version }; }
+      if (taken.includes(name)) { const { markup, version } = asked.get(name); st.copies[name] = { markup, version }; } // the version asked for, whatever is drawn by now (an Update undone meanwhile: nothing is)
       else lost.add(name);
     }
   }

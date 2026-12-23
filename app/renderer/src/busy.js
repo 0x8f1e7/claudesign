@@ -20,8 +20,11 @@ export const SHOW_AFTER = cssMs("--busy-after", 180);
 export const SHOWN_AT_LEAST = cssMs("--busy-min", 300);
 // macOS's default double-click interval, for a view that a redraw may put under the pointer (newflow.js keeps its own copy).
 // The chat's Stop doesn't use it: Stop sets aside only the rest of the double click that sent the request, by its click
-// count, and stops on any other press at once (app.js, the prompt's submit; coordinator, 2026-12-19, F6, F7).
+// count, and stops on any other press at once (app.js, the prompt's submit; 2026-12-19, F6, F7).
 export const SECOND_PRESS = 500;
+/** Whether a key or a click is the person's own: a real key, a press, or Enter, Space or a screen reader's press on a button (each a real
+ *  click). */
+export const realPress = (e) => e?.isTrusted === true;
 
 // The bar under the top bar (#busy) is the busy state of what has no button (opening a file, ⌘E). The page sets
 // body[data-busy] while it waits; the bar shows (body[data-busy-shown]) after the same delay, for at least the same time.

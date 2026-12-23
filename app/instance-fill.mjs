@@ -1,7 +1,7 @@
 // What Baker draws for a file's component instances, for what leaves Baker as a picture of the file (the HTML export), without
 // a page: an instance a model or a canvas pull left empty is filled from its component, and a filled one follows its component as
 // it is now, each with its overrides, as a file opened in Baker (or a shared link) draws them (canvas-export-components-plan.md;
-// coordinator's ruling, 2026-12-20; F6, D4, C8). The rule is the page's own, imported: renderer/src/instances.js (fillInstance,
+// ruling, 2026-12-20; F6, D4, C8). The rule is the page's own, imported: renderer/src/instances.js (fillInstance,
 // overridesOf, isPlaceholder) and layers.js (the layer rule). Only the loops around it are app.js's (fillPlaceholders and
 // followComponents), copied here and cited; moving them into instances.js so both sides share them is a named follow-up.
 // Never writes anything: it returns a screen's markup with its instances drawn, and every byte outside a drawn instance is the
@@ -13,20 +13,21 @@ import fs from "node:fs";
 import { ENTITIES, LEGACY } from "./html-entities.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { heldByText } from "./strip-code.mjs";
+import { heldByText, wordsInText, withoutUntaken, RAW_TEXT, SHELL_SCRIPT } from "./strip-code.mjs";
+import { partTags } from "./renderer/src/round-check.mjs";
 
 // ── The page's modules, loaded as they are. They are .js files of the page (no "type" here, and a .js import would warn): each is
 // read and imported as a data: module, its relative imports of the page's other .js files loaded the same way.
 const PAGE_SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), "renderer", "src"), urls = new Map();
 function moduleUrl(file) {
   if (urls.has(file)) return urls.get(file);
-  const text = fs.readFileSync(path.join(PAGE_SRC, file), "utf8").replace(/(\bfrom\s+")\.\/([A-Za-z0-9_-]+\.js)(")/g, (m, a, f, z) => `${a}${moduleUrl(f)}${z}`);
+  const text = fs.readFileSync(path.join(PAGE_SRC, file), "utf8").replace(/(\bfrom\s+")\.\/([A-Za-z0-9_-]+\.m?js)(")/g, (m, a, f, z) => `${a}${moduleUrl(f)}${z}`);
   const url = `data:text/javascript;base64,${Buffer.from(text).toString("base64")}`;
   urls.set(file, url);
   return url;
 }
 const I = await import(moduleUrl("instances.js")), L = await import(moduleUrl("layers.js"));
-const { INSTANCE, VARIANT, fillInstance, overridesOf, isPlaceholder, hasOwnContent, lookAsWritten } = I;
+const { INSTANCE, VARIANT, OVERRIDES, partByKey, fillInstance, overridesOf, isPlaceholder, hasOwnContent, lookAsWritten } = I;
 /** A linked instance of the file's design system's component carries data-bk-src="system" (canvas-ds-library-contract.md §2,
  *  owner 2026-12-20, 3C): it is filled only from the file's copy, never from a frame; one without it only from a frame. */
 export const { SRC } = I;
@@ -54,6 +55,9 @@ const decode = (s, attr = false) => s.replace(/&(?:#[xX]([0-9a-fA-F]+);?|#(\d+);
   return m;
 });
 const escAttr = (s) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/\u00a0/g, "&nbsp;");
+// In a drawn screen (drawInstances) a new value's < and > are references too, as browsers write them since 2025. Never in a
+// component's main (mainOf): its text is kept in the file and its version is that text's hash, so it stays as it was.
+const escDrawn = (s) => escAttr(s).replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const escText = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\u00a0/g, "&nbsp;");
 
 class Node_ {
@@ -68,7 +72,8 @@ class Text_ extends Node_ {
   set data(v) { this._data = String(v); this.raw = null; }
   get textContent() { return this._data; }
   cloneNode() { return new Text_(this.ownerDocument, this._data, this.raw, this.inRaw); }
-  get outerHTML() { return this.raw ?? (this.inRaw ? this._data : escText(this._data)); }
+  /** The words of an element of RAW_TEXT stand as they are, as a browser writes them; any other text's are escaped. */
+  get outerHTML() { const p = this.parentNode; return this.raw ?? (this.inRaw || (p?.namespaceURI === HTML_NS && RAW_TEXT.has(p.localName)) ? this._data : escText(this._data)); }
 }
 class Comment_ extends Node_ {
   constructor(doc, raw) { super(doc); this.nodeType = 8; this.raw = raw; }
@@ -83,7 +88,7 @@ class Element_ extends Node_ {
   find(name) { const exact = this.attrs.find((a) => a.name === name); return exact || this.attrs.find((a) => a.name.toLowerCase() === String(name).toLowerCase()); }
   getAttribute(name) { return this.find(name)?.value ?? null; }
   hasAttribute(name) { return !!this.find(name); }
-  setAttribute(name, value) { const a = this.find(name); value = String(value); if (a) { if (a.value !== value) { a.value = value; a.raw = null; this.touch(); } } else { this.attrs.push({ name, value, raw: null }); this.touch(); } }
+  setAttribute(name, value) { if (/[\s"'>/=\u0000-\u001f]/.test(name)) return; const a = this.find(name); value = String(value); if (a) { if (a.value !== value) { a.value = value; a.raw = null; this.touch(); } } else { this.attrs.push({ name, value, raw: null }); this.touch(); } }
   removeAttribute(name) { const a = this.find(name); if (a) { this.attrs.splice(this.attrs.indexOf(a), 1); this.touch(); } }
   get classList() { return (this.getAttribute("class") || "").split(/\s+/).filter(Boolean); }
   get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
@@ -96,16 +101,20 @@ class Element_ extends Node_ {
   replaceWith(...nodes) { const p = this.parentElement; super.replaceWith(...nodes); p?.touch(); }
   remove() { const p = this.parentElement; super.remove(); p?.touch(); }
   closest(selector) { const m = /^\[([^\]=\s]+)\]$/.exec(selector); if (!m) throw new Error(`instance-fill: selector not supported: ${selector}`); for (let n = this; n && n.nodeType === 1; n = n.parentNode) if (n.hasAttribute(m[1])) return n; return null; }
+  /** The elements inside it that have an attribute, in document order: [name] only, as closest. */
+  querySelectorAll(selector) { const m = /^\[([^\]=\s]+)\]$/.exec(selector), out = []; if (!m) throw new Error(`instance-fill: selector not supported: ${selector}`); const walk = (el) => { for (const c of el.children) { if (c.hasAttribute(m[1])) out.push(c); walk(c); } }; walk(this); return out; }
   cloneNode(deep = false) {
     const c = new Element_(this.ownerDocument, this.tag, this.namespaceURI);
     c.attrs = this.attrs.map((a) => ({ ...a }));
     if (deep) { for (const n of this.childNodes) { const k = n.cloneNode(true); k.parentNode = c; c.childNodes.push(k); } c.raw = this.raw; }
     return c;
   }
-  get outerHTML() {
+  get outerHTML() { return this.write(escAttr); }
+  /** Its markup, a value with no source text of its own written by `esc`. */
+  write(esc) {
     if (this.raw != null) return this.raw;
-    const attrs = this.attrs.map((a) => ` ${a.name}="${a.raw ?? escAttr(a.value)}"`).join("");
-    return VOID.has(this.localName) && this.namespaceURI === HTML_NS ? `<${this.tag}${attrs}>` : `<${this.tag}${attrs}>${this.innerHTML}</${this.tag}>`;
+    const attrs = this.attrs.map((a) => ` ${a.name}="${a.raw ?? esc(a.value)}"`).join("");
+    return VOID.has(this.localName) && this.namespaceURI === HTML_NS ? `<${this.tag}${attrs}>` : `<${this.tag}${attrs}>${this.childNodes.map((n) => (n.nodeType === 1 ? n.write(esc) : n.outerHTML)).join("")}</${this.tag}>`;
   }
   get innerHTML() { return this.childNodes.map((n) => n.outerHTML).join(""); }
 }
@@ -227,6 +236,45 @@ function edgeless(el) {
   return c.outerHTML;
 }
 
+/** Where a file's instances are written from: { sourceOf(wrap), masterBody(source) }. file, frames, htmlOf, copies: as drawInstances has them. */
+function sourcesOf({ file, frames, htmlOf, copies }) {
+  // The frame an instance is written from (app.js sourceOf): the frame of the variant it names, else its component. A system
+  // instance (data-bk-src="system") is written from the file's copy of its main only, and a file instance never from a copy, so
+  // a file's TabBar and its system's TabBar never mix (the contract §2); any other data-bk-src is followed from nothing (D4).
+  const bodies = new Map(), bodyFor = (f) => { if (!bodies.has(f)) { const t = htmlOf(f); bodies.set(f, t == null ? null : bodyOf(t)); } return bodies.get(f); };
+  const copyBodies = new Map(), copyBody = (name) => { if (!copyBodies.has(name)) { const c = Object.hasOwn(copies, name) ? copies[name] : null, m = typeof c === "string" ? c : c?.markup; copyBodies.set(name, typeof m === "string" ? bodyFromMarkup(m) : null); } return copyBodies.get(name); };
+  const sourceOf = (wrap) => {
+    const name = wrap.getAttribute(INSTANCE), src = wrap.getAttribute(SRC);
+    if (src != null) return src === "system" && copyBody(name) ? { copy: name } : null;
+    const main = frames.find((f) => f.component === name), value = wrap.getAttribute(VARIANT);
+    if (!main) return null;
+    const v = value != null && main.variants ? frames.find((f) => f.variant?.of === main.file && f.variant.value === value) : null;
+    return v || main;
+  };
+  const masterBody = (master) => (!master ? null : master.copy != null ? copyBody(master.copy) : master.file !== file ? bodyFor(master.file) : null);
+  return { sourceOf, masterBody };
+}
+/** Whether a page's or a component's markup has an element of RAW_TEXT at all, the system's own script tag aside. */
+const RAW_TAG = new RegExp(`<(?:${[...RAW_TEXT].join("|")})`, "i");
+const hasRaw = (html) => { if (html == null) return false; const at = bodyRange(html); return RAW_TAG.test((at ? html.slice(at.from) : html).replace(SHELL_SCRIPT, "")); };
+/**
+ * Whether a screen has an instance that keeps words the layer they are for doesn't take (strip-code.mjs takesWords): Baker puts them
+ * on nothing. The layer is looked for in the instance as the screen has it, and in its component's main (or its variant's), as
+ * drawInstances finds it.
+ */
+export function untakenIn(html, { file, frames = [], htmlOf, rule = {}, copies = {} }) {
+  if (!html.includes(INSTANCE) || !wordsInText(html)) return false;
+  if (![html, ...frames.map((f) => (f.component || f.variant ? htmlOf(f.file) : null)), ...Object.values(copies).map((c) => (typeof c === "string" ? c : c?.markup ?? null))].some(hasRaw)) return false;
+  L.useLayerRule(rule.layers, rule.standIn);
+  const at = bodyRange(html) || { from: 0, to: html.length }, doc = docOf(), body = new Element_(doc, "body");
+  readInto(doc, body, html.slice(at.from, at.to));
+  const { sourceOf, masterBody } = sourcesOf({ file, frames, htmlOf, copies });
+  return body.querySelectorAll(`[${INSTANCE}]`).some((wrap) => {
+    const main = masterBody(sourceOf(wrap)), here = partTags(wrap);
+    return withoutUntaken(wrap.getAttribute(OVERRIDES) || "", (key) => { const part = main && partByKey(main, key); return [...here(key), ...(part ? [part.localName] : [])]; }) !== null;
+  });
+}
+
 /**
  * A screen's markup with its instances drawn as Baker draws them. Nothing is written.
  * html: the screen's whole file. file: its name. frames: the file's frames ({ file, component, variants, variant }, as design.bake
@@ -245,20 +293,7 @@ export function drawInstances(html, { file, frames = [], htmlOf, rule = {}, copi
   const instancesIn = () => { const out = []; const walk = (el) => { for (const c of el.children) { if (c.hasAttribute(INSTANCE)) out.push(c); walk(c); } }; walk(body); return out; }; // in document order, as querySelectorAll
   const all = instancesIn();
   if (!all.length) return { html, filled: 0, followed: 0, held: [], lost: [] };
-  // The frame an instance is written from (app.js sourceOf): the frame of the variant it names, else its component. A system
-  // instance (data-bk-src="system") is written from the file's copy of its main only, and a file instance never from a copy, so
-  // a file's TabBar and its system's TabBar never mix (the contract §2); any other data-bk-src is followed from nothing (D4).
-  const bodies = new Map(), bodyFor = (f) => { if (!bodies.has(f)) { const t = htmlOf(f); bodies.set(f, t == null ? null : bodyOf(t)); } return bodies.get(f); };
-  const copyBodies = new Map(), copyBody = (name) => { if (!copyBodies.has(name)) { const c = Object.hasOwn(copies, name) ? copies[name] : null, m = typeof c === "string" ? c : c?.markup; copyBodies.set(name, typeof m === "string" ? bodyFromMarkup(m) : null); } return copyBodies.get(name); };
-  const sourceOf = (wrap) => {
-    const name = wrap.getAttribute(INSTANCE), src = wrap.getAttribute(SRC);
-    if (src != null) return src === "system" && copyBody(name) ? { copy: name } : null;
-    const main = frames.find((f) => f.component === name), value = wrap.getAttribute(VARIANT);
-    if (!main) return null;
-    const v = value != null && main.variants ? frames.find((f) => f.variant?.of === main.file && f.variant.value === value) : null;
-    return v || main;
-  };
-  const masterBody = (master) => (!master ? null : master.copy != null ? copyBody(master.copy) : master.file !== file ? bodyFor(master.file) : null);
+  const { sourceOf, masterBody } = sourcesOf({ file, frames, htmlOf, copies });
   const changed = new Map(); // the element now in a drawn instance's place → its source range
   const mark = (wrap, el) => { const range = changed.get(wrap) || (wrap.from != null ? [wrap.from, wrap.to] : null); changed.delete(wrap); if (range) changed.set(el, range); };
   let filled = 0, followed = 0;
@@ -289,6 +324,6 @@ export function drawInstances(html, { file, frames = [], htmlOf, rule = {}, copi
   const ranges = [...changed].filter(([el]) => { for (let n = el.parentNode; n && n !== body; n = n.parentNode) if (changed.has(n)) return false; return true; })
     .sort(([, a], [, b]) => b[0] - a[0]);
   let out = inner;
-  for (const [el, [from, to]] of ranges) out = out.slice(0, from) + el.outerHTML + out.slice(to);
+  for (const [el, [from, to]] of ranges) out = out.slice(0, from) + el.write(escDrawn) + out.slice(to);
   return { html: html.slice(0, at.from) + out + html.slice(at.to), filled, followed, held, lost };
 }

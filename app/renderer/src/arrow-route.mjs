@@ -26,7 +26,7 @@ const SIDES = {
 };
 const OUT = { bottom: [0, 1], top: [0, -1], right: [1, 0], left: [-1, 0] };
 const startAt = (H, side) => (side === "bottom" ? [(H.l + H.r) / 2, H.b] : side === "top" ? [(H.l + H.r) / 2, H.t] : side === "left" ? [H.l, (H.t + H.b) / 2] : [H.r, (H.t + H.b) / 2]);
-const reach = (gap) => Math.max(12, Math.min(gap, 40), gap / 2); // today's k (§1.3, coordinator 2026-12-21): up to 40, then half the gap, so long arrows curve as before
+const reach = (gap) => Math.max(12, Math.min(gap, 40), gap / 2); // today's k (§1.3, 2026-12-21): up to 40, then half the gap, so long arrows curve as before
 
 /** One arrow from the start frame S (its hotspot H, or S itself before the frame is measured; tiny: H under 4 px a side, so it
  *  starts at its centre) to the end frame T. self: a link to its own frame. z: the zoom (the loop's reach).

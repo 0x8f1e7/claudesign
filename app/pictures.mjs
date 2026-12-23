@@ -3,7 +3,7 @@
 // (⌘E, which carries them inline) and Shell's zip v2 on import. Pure: no I/O, nothing of dev-server's.
 //
 // A picture lives in its file's folder as assets/<name>, one copy however many screens and revisions use it, and a screen names
-// it as /_asset/<name>, with no host and never as data: (decision 1; the address, the coordinator's contract of 2026-12-21, as
+// it as /_asset/<name>, with no host and never as data: (decision 1; the address, the contract of 2026-12-21, as
 // /_blob/ names a design system's). <name> is <slug>-<hash>.<ext>:
 //   slug  the original file's name, lower case, accents dropped, [a-z0-9] runs joined by "-", 1–40 characters; "picture" if none
 //   hash  the first 16 hex characters of the SHA-256 of the bytes: the same picture is kept once

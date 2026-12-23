@@ -2,7 +2,7 @@
 // Edits live in memory (with undo); nothing is written to disk yet.
 
 import { Canvas, HEADING_H } from "./canvas.js";
-import { DEVICE, useProfile, parseScreen, serialize, createFrame, destroyFrame, play, tapFrame, linkBoxes, linkOf, linkMap, frameCurrent, renderFrame, snapshot, restoreElement, hitTest, rectOf, rectsOf, stylesOf, inspectOf, inheritedOf, shownOf, absBoxOf, fontsOf, tokensOf, preview, measure, editText, caretText, stopText, finishText, pressPending, holdTap, pressDone, typeText, giveKeyboard, onStrayKeys, onFinishing, watchLayout, layoutRunsWith, layoutSettled, drawnOf, onFrameDrawn, onFrameBlocked, onFrameUnloaded, onFileDrag } from "./frames.js";
+import { DEVICE, useProfile, parseScreen, serialize, createFrame, destroyFrame, play, tapFrame, linkBoxes, linkOf, linkMap, frameCurrent, renderFrame, snapshot, restoreElement, whyNotDrawn, hitTest, rectOf, rectsOf, stylesOf, inspectOf, inheritedOf, shownOf, absBoxOf, fontsOf, tokensOf, preview, measure, editText, caretText, stopText, finishText, pressPending, holdTap, pressDone, typeText, giveKeyboard, onStrayKeys, onFinishing, watchLayout, layoutRunsWith, layoutSettled, drawnOf, onFrameDrawn, onFrameBlocked, onFrameUnloaded, onFileDrag } from "./frames.js";
 import { screenNames, readable } from "./names.mjs";
 import { assetPaths } from "./picture-path.mjs"; // a file's own picture named relative, as the canvas draws it
 import { cut28, nameList, pictureShown, pictureEntry } from "./missing-words.mjs"; // the list rule and words Shell's zip and Duplicate lines share
@@ -29,7 +29,7 @@ import { initScrollbars } from "./scrollbars.js";
 import { colorPicker, parseColor, cssColor } from "./color-picker.js";
 import { tokenPicker } from "./token-picker.js";
 import { fitName } from "./token-name.js";
-import { whileBusy, together as busyTogether, SHOW_AFTER, spinner } from "./busy.js";
+import { whileBusy, together as busyTogether, SHOW_AFTER, spinner, realPress } from "./busy.js";
 import { onModelState, OFF, NOT_SET_UP, chosen, modelState, forgetToken, checkNow } from "./model-state.js";
 import { wordsFor, sayFor, REFUSED_SAID } from "./model-words.mjs";
 import { valueRuns, quietCode } from "./strip-code.mjs"; // the D12 rule for the hand-edit log, shared with the server (Model's, from its commit)
@@ -42,7 +42,7 @@ import { useLibrary, setSystemCopies, takeSystemCopies, insertCard, placeOf as i
 import { authorIdsBefore, authorMap, writtenBody, previewText, mainIn } from "./component-host.mjs"; // a design system's component on the canvas (canvas-ds-edit-spec.md)
 import { makeChatSaver, newId } from "./chat-save.js"; // the chat kept message by message (the chat save contract, 2026-12-22)
 import { linksOut, wayOut } from "./way-out.js"; // the page to the web
-import { roundCheck, takeCodeOut } from "./round-check.mjs"; // #39, the open side: a screen that fails it is held (shell-39-spec.md §1)
+import { roundCheck, takeCodeOut, damaged, damagedIn, unchecked, onCheckFailed } from "./round-check.mjs"; // #39, the open side: a screen that fails it is held (shell-39-spec.md §1)
 
 const $ = (id) => document.getElementById(id);
 /** Element builder. Children are nodes or strings; strings always become text nodes. */
@@ -529,7 +529,7 @@ async function loadMe() {
   if (me.signedIn) { chip.textContent = (me.name || me.email)[0].toUpperCase(); chip.title = `Signed in as ${me.name ? me.name + " · " : ""}${me.email}${me.admin ? " · administrator" : ""}`; chip.setAttribute("aria-label", chip.title); }
   // A comment carries the name of who is signed in: there is nothing to type. On this computer that is the Claude account
   // Baker works with; a guest on a shared link is Anonymous. The server decides the name: this line only says it. An email,
-  // or its part before the @, is never shown (D7, coordinator 2026-12-22): with no name of its own, it reads “You”, as the
+  // or its part before the @, is never shown (D7, 2026-12-22): with no name of its own, it reads “You”, as the
   // server words that person's comments to them; a name the sign-in set is kept.
   const as = (name) => $("comment-as").replaceChildren("Commenting as ", h("strong", {}, name));
   as(me.signedIn ? (typeof me.name === "string" && me.name.trim()) || "You" : VIEW ? "Anonymous" : "Designer");
@@ -694,7 +694,7 @@ function busyFlows(test) {
   return !!busy;
 }
 /** The file in front changes while a request is still at work in the file left: logged with the writer that changed it and, for
- *  an open, its caller, so a request's “another file was opened” names its cause in Baker's log (coordinator, 2026-12-20, the
+ *  an open, its caller, so a request's “another file was opened” names its cause in Baker's log (2026-12-20, the
  *  owner's false away note). Read before the writer moves or drops that file's chat. Nothing else changes. */
 function flowSwitch(from, to, by) {
   if (!from || from === to) return;
@@ -1143,7 +1143,7 @@ function hostReset(id, name, by) {
   if (carry) hostCarry(carry, now, by);
   renderEdits();
 }
-/** A text still open when its component's draft is replaced (hostReset). Which re-read carries and which drops (the coordinator,
+/** A text still open when its component's draft is replaced (hostReset). Which re-read carries and which drops (
  *  2026-12-22): Discard throws the typed words away, as it promises (they are unsaved, and a press on it has already put them in
  *  the draft it throws away), writing and saying nothing. Any other (a read, a save, an update) ends the text on the screen being
  *  left, writes nothing of it to the draft (which is the new version's now), and keeps aside its layer and its words before and
@@ -1528,7 +1528,7 @@ function applyProfile(profile, deviceId) {
 // Fetching: the line under the bar is on while anything is being opened (it shows only after a moment: styles.css).
 let busyCount = 0;
 const busy = (on) => { busyCount = Math.max(0, busyCount + (on ? 1 : -1)); document.body.toggleAttribute("data-busy", busyCount > 0); };
-// A file switch the designer presses while Create component or Add variant works waits for it (coordinator, 2026-12-21, a fault
+// A file switch the designer presses while Create component or Add variant works waits for it (2026-12-21, a fault
 // fix): both read their file again to fill the new main and place it, and a switch meanwhile was pulled back by that read, its
 // save writing the other file. A press (a tab, its ×, the dashboard, a system's tab, a toast's Open) is kept, the last one only,
 // and done as soon as the work ends, however it ends; the work's own waits bound it (the frames' 1 s asks, a failed fetch), and
@@ -1645,7 +1645,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   }
   if ((state.flow && state.flow !== name) || state.host) stash();
   const kept = fresh ? null : sessions.get(name), stale = !!kept && staleOnDisk.has(name) && !VIEW; // stale: its disk was written while it was away (staleIfAway)
-  let loaded, same = false; // same: the open file read again (a build, a copy, a pull, a page's change), not another one opened
+  let loaded, onDisk = new Map(), same = false; // onDisk: each screen's text as this read found it (holdFilled); same: the open file read again (a build, a copy, a pull, a page's change), not another one opened
   if (kept && !stale) loaded = kept;
   else {
     const { flow, profile, device, screens, pending, plan, title, role, saved: savedWith, pages, systemCopies, goneSystem } = await getJson(VIEW ? `/s/${VIEW}/flow` : `/api/flow?name=${encodeURIComponent(name)}`);
@@ -1689,6 +1689,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
       // screen that is Baker's copy is treated as edited and stays live.
       return Object.assign(screen, { source: s.source, bitmaps: s.bitmaps || {}, saved: serialize(screen), edited: s.source === "baker" });
     }).filter(Boolean) };
+    onDisk = new Map(screens.map((s) => [s.file, s.html]));
     sessions.delete(name);
     // The conversation kept with this flow, unless this page already holds a newer one.
     if (!VIEW && !chats.has(name)) {
@@ -1701,7 +1702,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   applyProfile(await loadProfile(loaded.profile), loaded.device);
   // Read again, the file keeps the comments and the undo history (C7). Read again for a model's work or a pull (still), it also
   // keeps the selection (by layer) and the Design tab's place (C6, L5); the designer's own re-reads (a page, a section, Add
-  // frame) clear the selection as before (coordinator's ruling, 2026-12-15). Taken after the last wait: a selection made meanwhile is kept.
+  // frame) clear the selection as before (ruling, 2026-12-15). Taken after the last wait: a selection made meanwhile is kept.
   // Back from a design system's component canvas to the file it was opened from (Go to main, then the file's tab): its selection,
   // the panel's place and its view as left (L5), as when Go to main opened the system's page and the file stayed loaded.
   const hostBack = !same && kept && !stale ? kept.hostBack || null : null;
@@ -1730,6 +1731,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   // The frame's own page, where it has one; else the page named.
   const atPage = at && ((at.frame && state.pages.find((p) => filesOf(p).has(`${at.frame}.html`))) || state.pages.find((p) => p.id === at.page));
   if (atPage) state.page = atPage.id;
+  const theirs = new Set(state.screens.filter(stillUnsaved)); // with the designer's unsaved edits, before anything is named or filled (holdFilled)
   // Layers are named once a screen is read with its design system's rule for what a layer is. Naming is not an edit:
   // what counts as saved is the screen with its names.
   // A component's names are also what its instances are keyed by (instances.js): names it gets here are saved with it, so a
@@ -1764,6 +1766,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   if (same) keepHistory(new Set([...before.filter((s) => !state.screens.includes(s)), ...refilled]));
   else if (stale) { state.history = kept.history; state.done = kept.done; keepHistory(new Set([...kept.screens.filter((s) => !state.screens.includes(s)), ...refilled])); } // its own history, as a re-read keeps it
   else { state.history = loaded.history; state.done = loaded.done; }
+  holdFilled(refilled, theirs, onDisk); // what the fill put in is checked before it is drawn
   state.sel = null;
   fillPictures(state.screens); // the frames a picture drop is making (placeAsFrames), filled before their first draw
   fillMain(state.screens); // a main being made (createFromLayer) holds its layer before its frame is first drawn
@@ -1784,6 +1787,20 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   if (typeof placeAway === "function") placeAway(); // pictures stored while this file wasn't shown are placed now (picturesAway); the checks run this on its own
   if (!opts.pull) tellKeptMine(found); // found now, in the editor: said once, here (ux ruling §2); a pull says it in its dialog
   return { kept: keptOver };
+}
+/** After an open's fill: a screen that can't be drawn once its instances are filled is held as one that fails on disk is (D8), on its
+ *  file's own text. One with the designer's own unsaved edits stays theirs (C7): its frame alone is covered (frames.js, draw).
+ *  filled: the screens the fill changed. */
+function holdFilled(filled, theirs, onDisk) {
+  const runs = [...filled].filter((s) => state.screens.includes(s) && whyNotDrawn(s)), held = runs.filter((s) => !theirs.has(s));
+  for (const s of runs) if (theirs.has(s) && !s.codeBy) s.filledWith = serialize(s);
+  if (!held.length) return;
+  for (const s of held) {
+    const why = whyNotDrawn(s), text = serialize(s);
+    state.held.set(s.file, Object.assign(heldEntry(s.file, onDisk.get(s.file) ?? s.saved, why), damaged(why) ? { who: damagedIn(text), out: takeCodeOut(text) } : { fill: true, out: { html: null, taken: [] } }));
+  }
+  state.screens = state.screens.filter((s) => !held.includes(s));
+  keepHistory(new Set(held));
 }
 /** The open file read again keeps its undo history (C7's sub-line; canvas-undo-gap-ux.md, owner 2026-12-15). gone: the screens
  *  the disk rewrote (built, copied, pulled), that are no longer there, or whose instances followed a changed component. Their
@@ -1875,7 +1892,7 @@ function frameMenu(item, x, y, back = null) { // back: what has the keyboard aga
   if (item && state.sel?.item !== item && !(state.multi?.length > 1 && state.multi.some((m) => m.item === item))) select(item);
   const keys = (...k) => h("span", { class: "keys" }, ...k.map((x) => h("kbd", {}, x)));
   const go = (label, run, k) => h("button", { type: "button", role: "menuitem", onclick: () => { menu.remove(); run(); } }, h("span", {}, label), k);
-  const off = (label, k, why = HELD_FIRST) => h("button", { type: "button", role: "menuitem", "aria-disabled": "true", title: why }, h("span", {}, label), k); // kept, does nothing, why in its tooltip (F7)
+  const off = (label, k, why = heldFirst(item?.frame.screen.file)) => h("button", { type: "button", role: "menuitem", "aria-disabled": "true", title: why }, h("span", {}, label), k); // kept, does nothing, why in its tooltip (F7)
   const file = item?.frame.screen.file.replace(/\.html$/, ""), page = whereNow().page;
   // A layer selected (§8.2): Create component, Replace with component…, and on an instance its Component section's own two (F11).
   const edits = item && !looking() && state.view === "editor" && state.ui !== "comments", layered = edits && (state.multi?.length > 1 ? state.multi.some((m) => m.item === item && m.el) : state.sel?.item === item && !!state.sel.el);
@@ -1953,7 +1970,7 @@ function startRename() {
   if (!canRename()) return;
   if (!sel || sel.el || state.multi?.length > 1) return void notify("Select one screen or frame to rename it.");
   const item = sel.item, screen = item.frame.screen, f = frameOf(screen.file), was = f ? f.name || "" : nameOf(screen.file).screen;
-  if (item.held && !f) return void notify(HELD_FIRST); // a held app screen's name is its markup's <title>: not until its code is out (held-gaps §3); a held frame's is design.bake's (D6)
+  if (item.held && !f) return void notify(heldFirst(item.frame.screen.file)); // a held app screen's name is its markup's <title>: not until its code is out (held-gaps §3); a held frame's is design.bake's (D6)
   endRename(false);
   const value = f?.variant && variantPlace(f)?.set ? f.variant.value : null; // a variant frame: ⌘R edits its Value, its name follows (§4.4)
   const field = h("input", { type: "text", class: "rename-field", "aria-label": value != null ? "Variant value" : f ? "Frame name" : "Screen name", maxlength: value != null ? null : "80", spellcheck: "false", value: value ?? was }); // a value too long is refused and said, never cut (F6)
@@ -2003,7 +2020,10 @@ function endRename(write) {
 function renameScreen(screen, name, was) {
   // A state of it held: refused, so its states keep one name (V8, held-gaps §3); the field has closed with the name as it was.
   const heldStates = [...(state.held || new Map()).keys()].filter((f) => !frameOf(f) && slugOf(f) === slugOf(screen.file));
-  if (heldStates.length) return void notify(notRenamed(was, heldStates.map((f) => nameOf(f).state || nameOf(f).label)));
+  if (heldStates.length) {
+    const names = heldStates.map((f) => nameOf(f).state || nameOf(f).label), off = heldStates.filter((f) => heldFirst(f) !== HELD_FIRST); // off: no code of theirs can be taken out here, so no way out is said (F7)
+    return void notify(!off.length ? notRenamed(was, names) : `“${was}” wasn’t renamed: ${names.length > 1 ? `${names.length} of its states can’t be shown` : `its state “${names[0]}” ${unchecked(heldOf(off[0]).why) ? "can’t be checked" : "holds code"}`}.`);
+  }
   const all = state.screens.filter((s) => !frameOf(s.file) && slugOf(s.file) === slugOf(screen.file)), states = new Map(all.map((s) => [s, nameOf(s.file).state]));
   const label = `Rename screen “${was}” to “${name}”`, group = editGroup;
   editGroup = Date.now() + Math.random(); // one step for every state
@@ -2036,7 +2056,7 @@ async function pageChange(url, body, done) { return written(pageChangeNow(url, b
 async function pageChangeNow(url, body, done) {
   if (unsaved().length) await save({ auto: true });
   const refused = refusedIn(state.screens);
-  if (refused.length) return notify(`“${screenLabel(refused[0])}” isn’t saved, so nothing was changed. ${WHY_ONE}`, ["⌘Z", "Undo"]); // the file is read again after: nothing goes ahead past a refused screen (#39 §2; words, ux review 2026-12-15)
+  if (refused.length) return notify(`“${screenLabel(refused[0])}” isn’t saved, so nothing was changed. ${whyOne(refused[0].refused?.why)}`, ["⌘Z", "Undo"]); // the file is read again after: nothing goes ahead past a refused screen (#39 §2; words, ux review 2026-12-15)
   const res = await post(url, { flow: state.flow, ...body });
   if (!res.ok) return notify(`It could not be done: ${await refusal(res)}`);
   const out = await res.json();
@@ -2408,7 +2428,7 @@ async function addVariant(item) {
   const free = holdSwitches(); // a file switch pressed meanwhile waits for the read below (holdSwitches)
   try {
     if (unsaved().length) await save({ auto: true }); // the file is read again below: what is unsaved is saved first, as ⌥⌘K does
-    if (refusedIn(state.screens).length) return void notify(`“${screenLabel(refusedIn(state.screens)[0])}” isn’t saved, so nothing was changed. ${WHY_ONE}`);
+    if (refusedIn(state.screens).length) return void notify(`“${screenLabel(refusedIn(state.screens)[0])}” isn’t saved, so nothing was changed. ${whyOne(refusedIn(state.screens)[0].refused?.why)}`);
     const said = async (res) => notify(res ? `${name} wasn’t made: ${await refusal(res)}` : CREATE_WORDS.gone);
     let res = await post("/api/frame/create", { flow, page: page.id, section: section.id, name, width: f.width, height: f.height, after: f.file }).catch(() => null);
     if (!res?.ok) return void (await said(res));
@@ -2798,6 +2818,17 @@ function writeOutComponents() {
     }
     if (n) said.push(SET_WORDS.backToDefault(n, f.component, set ? set.props[0].options[0].value : DEFAULT_VARIANT));
   }
+  // The two passes below write each instance's changes down on the screen as it stands, with no step. ⌘Z puts back only the layer of its
+  // step, so what is written here stays on the screen, for the next save. A record worked out from the layers alone is noted in
+  // screen.ownRecords, and a frame's copy leaves it out (frames.js, swapNoscripts); one with a part of an older record in it isn't noted.
+  const record = (screen, wrap, body) => {
+    const was = wrap.getAttribute(OVERRIDES), text = (o) => (Object.keys(o).length ? JSON.stringify(o) : null), now = text(overridesOf(wrap, body));
+    if (now === was) return;
+    if (now === null) return void wrap.removeAttribute(OVERRIDES);
+    wrap.setAttribute(OVERRIDES, "{}");
+    if (text(overridesOf(wrap, body)) === now && wrap.hasAttribute(LAYER)) (screen.ownRecords ||= new Set()).add(`${wrap.getAttribute(LAYER)} ${now}`);
+    wrap.setAttribute(OVERRIDES, now);
+  };
   // Every instance saved now says what it changes on its component (its overrides), against the component as its instances
   // were written from: what the Claude canvas draws an instance from, and what a file opened again writes it out from. One
   // showing a variant, against that variant's frame (§4.5).
@@ -2808,8 +2839,7 @@ function writeOutComponents() {
       if (other === master || !other.touched || serialize(other) === other.saved) continue;
       for (const wrap of instancesIn(other.doc, f.component).filter(shows)) {
         if (wrap.parentElement?.closest(`[${INSTANCE}]`) || hasOwnContent(wrap, fromBody(master))) continue; // its own data-bk-overrides kept as written
-        const o = overridesOf(wrap, fromBody(master));
-        if (Object.keys(o).length) wrap.setAttribute(OVERRIDES, JSON.stringify(o)); else wrap.removeAttribute(OVERRIDES);
+        record(other, wrap, fromBody(master));
       }
     }
   }
@@ -2822,10 +2852,11 @@ function writeOutComponents() {
     for (const wrap of other.doc.querySelectorAll(`[${INSTANCE}][${SRC}="system"]`)) {
       const main = systemSavedMain(wrap), body = main && systemBodyOf(main.markup);
       if (!body || wrap.parentElement?.closest(`[${INSTANCE}]`) || hasOwnContent(wrap, body)) continue; // its own layers inside: kept as written (D4)
-      const o = overridesOf(wrap, body);
-      if (Object.keys(o).length) wrap.setAttribute(OVERRIDES, JSON.stringify(o)); else wrap.removeAttribute(OVERRIDES);
+      record(other, wrap, body);
     }
   }
+  // None of this draws a screen: one covered for what stood on an instance before, and clean now, is shown (no card outlives its cause).
+  for (const it of canvas.items) if (it.frame.stuck === "code" && !whyNotDrawn(it.frame.screen, it.frame.theme)) renderFrame(it.frame);
   // Said once per instance in a session (Q2): the ones that keep the older form because their wrap has a style or class of its own.
   const fresh = [...keptOlder].filter((k) => !olderSaid.has(k));
   for (const k of fresh) olderSaid.add(k);
@@ -2844,7 +2875,7 @@ async function sectionChange(url, body, done) { return written(sectionChangeNow(
 async function sectionChangeNow(url, body, done) { // read the file again after: what is unsaved is saved first
   if (unsaved().length) await save({ auto: true });
   const refused = refusedIn(state.screens);
-  if (refused.length) return notify(`“${screenLabel(refused[0])}” isn’t saved, so nothing was changed. ${WHY_ONE}`, ["⌘Z", "Undo"]); // as pageChange (#39 §2)
+  if (refused.length) return notify(`“${screenLabel(refused[0])}” isn’t saved, so nothing was changed. ${whyOne(refused[0].refused?.why)}`, ["⌘Z", "Undo"]); // as pageChange (#39 §2)
   const res = await post(url, { flow: state.flow, page: state.page, ...body });
   if (!res.ok) return notify(`It could not be done: ${await refusal(res)}`);
   const out = await res.json();
@@ -3008,9 +3039,9 @@ function createOff(sel = state.sel) {
   if (!sel) return CREATE_WORDS.none;
   if (state.multi?.length > 1) return CREATE_WORDS.many;
   const screen = sel.item.frame.screen, el = sel.el;
-  if (sel.item.held) return HELD_FIRST;
+  if (sel.item.held) return heldFirst(screen.file);
   if (!el) return frameOf(screen.file) ? "" : CREATE_WORDS.screen;
-  if (sel.item.frame.stuck) return reloading(sel.item.frame) ? RELOAD_LAYER : STUCK_LAYER;
+  if (sel.item.frame.stuck) return coded(sel.item.frame) ? codeLayer(sel.item.frame) : reloading(sel.item.frame) ? RELOAD_LAYER : STUCK_LAYER;
   if (isDrawn(el)) return CREATE_WORDS.drawn;
   const part = el.parentElement?.closest(`[${INSTANCE}]`);
   if (part) return PART_OF(part.getAttribute(INSTANCE));
@@ -3071,7 +3102,7 @@ async function createFromLayer(item, screen, el) {
     const size = (v) => Math.max(40, Math.min(4000, Math.round(v || 0)));
     const page = pageOfFile(screen.file) || shownPage(), before = new Set(page.sections.map((x) => x.id));
     if (unsaved().length) await save({ auto: true }); // the file is read again below: what is unsaved is saved first, as Add frame does
-    if (refusedIn(state.screens).length) return void notify(`“${screenLabel(refusedIn(state.screens)[0])}” isn’t saved, so nothing was changed. ${WHY_ONE}`);
+    if (refusedIn(state.screens).length) return void notify(`“${screenLabel(refusedIn(state.screens)[0])}” isn’t saved, so nothing was changed. ${whyOne(refusedIn(state.screens)[0].refused?.why)}`);
     let res = await post("/api/frame/create", { flow, page: page.id, title: COMPONENTS_TITLE, name, width: size(box?.width), height: size(box?.height) }).catch(() => null);
     if (!res) return void notify(CREATE_WORDS.gone);
     if (!res.ok) return void notify(`${name} wasn’t made: ${await refusal(res)}`);
@@ -3194,9 +3225,9 @@ function pickable(list = replaceTargets()) {
 function replaceOff(list = replaceTargets()) {
   if (!list.length) return CREATE_WORDS.none;
   for (const m of list) {
-    if (m.item.held) return HELD_FIRST;
+    if (m.item.held) return heldFirst(m.item.frame.screen.file);
     if (!m.el) return REPLACE_WORDS.whole;
-    if (m.item.frame.stuck) return reloading(m.item.frame) ? RELOAD_LAYER : STUCK_LAYER;
+    if (m.item.frame.stuck) return coded(m.item.frame) ? codeLayer(m.item.frame) : reloading(m.item.frame) ? RELOAD_LAYER : STUCK_LAYER;
     if (isDrawn(m.el)) return CREATE_WORDS.drawn;
     const part = m.el.parentElement?.closest(`[${INSTANCE}]`);
     if (part) return PART_OF(part.getAttribute(INSTANCE));
@@ -3626,7 +3657,7 @@ function build(opts = {}) {
   let pending = 0, top = 0;
   window.__ready = !shown.length;
   const place = (screen, theme, x, y, w, h) => {
-    if (screen.held) return void rows[0].push({ frame: old.find((f) => f.held && f.screen === screen && f.theme === theme) || { screen, theme, iframe: null, held: true }, held: true, x, y, w, h, ...labelOf(screen, theme, themes.length > 1), bitmapUrl: null });
+    if (screen.held) return void rows[0].push({ frame: old.find((f) => f.held && f.screen === screen && f.theme === theme) || { screen, theme, iframe: null, held: true }, held: true, why: heldOf(screen.file)?.why, x, y, w, h, ...labelOf(screen, theme, themes.length > 1), bitmapUrl: null });
     let frame = frameFor(screen, theme);
     if (!frame) {
       frame = createFrame(screen, theme);
@@ -3693,7 +3724,7 @@ async function rerender(screen, el, prefer, quiet) {
   screen.layers = null;
   stampLayers(screen, true); screen.layers = null; // what an edit added is named; what it copied keeps the name once
   screen.fit = null; markFit(); // what was changed may have brought it back inside the design system, or taken it out
-  screen.edited = screen.touched = true;
+  screen.edited = screen.touched = screen.changed = true; // changed: since it was last drawn (frames.js, draw)
   if (screen.host) { hostWrite(screen); setTimeout(hostMeasure, 0); } // a design system's component: into its draft (V8), nothing unsaved of the canvas's own; measured again once drawn
   relabel(); // its <title> may be what changed (a rename, its undo)
   syncLinks(); // a link set, removed, undone or redone: its arrow at once; its frame says where once drawn again
@@ -3948,7 +3979,7 @@ function postLog(kind, message, tries = 0) {
       body: JSON.stringify({ kind, message: String(message).slice(0, 2000), where: String(where).slice(0, 200) }) });
   })().catch(() => {});
 }
-// Page events (coordinator, 2026-12-21, after a Create component the owner says they didn't press): which page did what, so the
+// Page events (2026-12-21, after a Create component nobody meant to press): which page did what, so the
 // next false away or unasked change says itself in baker.log. A line holds this page's id (made once per load), whether it is in
 // the Mac app, the event and its fields: file refs, the writer, how it started; never a name, text, markup or an account (D7).
 // At most 30 a minute (the server keeps 60 page lines a minute in all); those dropped are counted on the next line. Fire and
@@ -4490,7 +4521,7 @@ function paintBuiltNote(det, st) {
     !repair && !st.gone && m.taken?.includes(file) ? h("p", { class: "note" }, builtWords("code-taken")) : null, // F: built with code taken out, after its note (§4.5)
     ...(repair?.extra || []).map((t) => h("p", { class: "note" }, t)), // what of its answer wasn't kept (§13.1)
     refusedNote ? h("p", { class: "note" }, refusedNote) : null,
-    st.held ? h("p", { class: "note" }, "It holds code. Take the code out on the canvas to see it.") : null,
+    st.held ? h("p", { class: "note" }, unchecked(heldOf(file)?.why) ? UNCHECKED_HELD : damaged(heldOf(file)?.why) ? DAMAGED.focus : heldFirst(file) === HELD_FIRST ? "It holds code. Take the code out on the canvas to see it." : HELD_SHARED_CANT) : null,
     st.gone ? h("p", { class: "meta" }, "This screen isn’t in this file any more.") : null,
     shown?.length ? h("ul", { class: "findings", "aria-label": `Findings on ${nameOf(file).label}` }, ...shown.map(rowOf)) : null,
     st.rows?.length > BUILT_ROWS ? h("p", { class: "note" }, `and ${st.rows.length - BUILT_ROWS} more`) : null,
@@ -4643,7 +4674,7 @@ function paintFixBar(bar) {
   const model = (state.models || []).find((x) => x.id === state.model), on = chosen(state.model), off = OFF.includes(on.status); // the reason the chosen model carries (MS-3), never one picked here
   const checking = here.some((st) => st.checking);
   let line, why = "";
-  if (!here.length && all.length) why = line = `Take the code out of “${nameOf(all[0].file).label}” first.`; // all that was left is held (#39 §7)
+  if (!here.length && all.length) why = line = heldOf(all[0].file) && heldFirst(all[0].file) !== HELD_FIRST ? heldFirst(all[0].file) : `Take the code out of “${nameOf(all[0].file).label}” first.`; // all that was left is held (#39 §7)
   else if (!here.length) why = line = "None of these screens is in the file any more.";
   else if (bar.sending) line = `Fixing ${counted(bar.sending.n, "thing")} on ${counted(bar.sending.m, "screen")}…`; // its own run: whileBusy holds the button
   else if (checking) { line = `Checking ${counted(here.length, "screen")}…`; why = "Checking the screens…"; }
@@ -4939,7 +4970,7 @@ function promptScope() {
   if (state.multi?.length > 1 && !looking()) { const layers = state.multi.some((m) => m.el); return { kind: "many", name: `${state.multi.length} ${layers ? "layers" : "screens"}`, list: state.multi }; }
   // Nothing selected: the talk is with the file itself (add screens, change them all, make a variation).
   if (!sel) return state.flow && (state.screens.length || state.pending.length) && !looking() ? { kind: "all", name: "Whole file" } : null;
-  if (sel.item.held) return { kind: "none", name: "", held: true }; // never sent (D12): nothing to ask about until its code is taken out
+  if (sel.item.held) return { kind: "none", name: "", held: true, file: sel.item.frame.screen.file }; // never sent (D12): nothing to ask about until its code is taken out
   const screen = sel.item.frame.screen;
   const el = layerEl(screen, sel.el); // the selection may be mid-replacement
   // name: what the composer's chip says; about: what the request is kept as, for the model (the file's own words), drawn with names.
@@ -4951,7 +4982,7 @@ function promptScope() {
 
 /** Why the composer can't take a request for what is selected, or null when it can: the text box's placeholder and Send's
  *  tooltip read it, so they never differ (F7). */
-const boxReason = (scope) => !scope ? "Select a screen or a layer" : scope.held ? HELD_FIRST : scope.drawn ? DRAWN : scope.kind === "none" ? "Select a layer on this screen" : null;
+const boxReason = (scope) => !scope ? "Select a screen or a layer" : scope.held ? heldFirst(scope.file) : scope.drawn ? DRAWN : scope.kind === "none" ? "Select a layer on this screen" : null;
 
 // ── Works offline (C3 §0): why a request to the chosen model can't go now, read in one place ──
 /** The reason every model control reads (Send, Review, a finding's Fix, the design system's chat): null when nothing turns off
@@ -5157,10 +5188,10 @@ function vet(screen, html) {
   assetPaths(t.content); // a file's own picture named relative (assets/<name>) is taken as /_asset/<name>, the address the canvas draws (picture-path.mjs)
   for (const el of t.content.querySelectorAll("*")) {
     for (const a of el.attributes) {
-      const name = a.name.toLowerCase();
+      const name = a.name.toLowerCase(), address = name !== "style" && name !== "http-equiv";
       if (name.startsWith("on")) throw new Error("it would have run code in the screen");
       if (name === "srcdoc") throw new Error("it contains an embedded document");
-      if (["href", "src", "action", "formaction", "xlink:href"].includes(name) && /^\s*(javascript|vbscript):/i.test(a.value)) throw new Error("it contains a script URL");
+      if (valueRuns(name, a.value)) throw new Error(address ? "it contains a script URL" : "it would have run code in the screen"); // the save's own rule for one value
     }
   }
   const styles = [...t.content.children].filter((el) => el.localName === "style"), rest = [...t.content.children].filter((el) => el.localName !== "style");
@@ -5841,10 +5872,10 @@ async function sendToFile(typed) {
 // Stop always stops: a fresh press, at any time, and the keyboard (Enter or Space on the button, whose click counts 0). The
 // one press set aside is the rest of the double click that sent the request: Send turns into Stop under the pointer, and
 // the press that follows Send's in the same multi-click (its click count one more) lands on Stop (F5). The click count is
-// the system's own double-click time and distance, so no time of Baker's decides it (coordinator, 2026-12-19, F6, F7;
+// the system's own double-click time and distance, so no time of Baker's decides it (2026-12-19, F6, F7;
 // superseding 8863cfc's "Stop ignores a press in its first 500 ms", which also swallowed a single early Stop).
 let sendPress = 0; // the click count of the press now submitting, read once by the submit that follows it
-$("prompt-send").addEventListener("click", (e) => { sendPress = e.detail; });
+$("prompt-send").addEventListener("click", (e) => { if (!realPress(e)) return e.preventDefault(); sendPress = e.detail; });
 $("prompt").addEventListener("submit", (e) => { e.preventDefault(); const press = e.submitter === $("prompt-send") ? sendPress : 0; sendPress = 0; if ($("prompt-send").getAttribute("aria-disabled") === "true") return; /* a reason holds: nothing is sent, nothing said; the line and the tooltip say why (C3 §1.3) */ const running = state.flow && e.submitter === $("prompt-send") ? chat().find((m) => m.pending && m.stop) : null; if (running && press >= 2 && press === running.pressed + 1) { running.pressed = press; return; } /* the rest of the double click that sent it: never a Stop (F5) */ if (running) { running.stopping = true; running.stop(); renderChat(); } else { sendPrompt(); const sent = press && state.flow ? chat().find((m) => m.pending && m.stop) : null; if (sent) sent.pressed = press; } }); // stopping: its header says “Stopping” until it settles (§2.2); pressed: the click count that sent it (a run is made before sendPrompt's first await)
 $("chat-jump").append(icon("chevron-down"));
 $("chat-jump").addEventListener("click", () => { const box = $("chat"); box.scrollTop = box.scrollHeight; chatFollow = true; $("chat-jump").hidden = true; });
@@ -5859,7 +5890,7 @@ $("chat").addEventListener("scroll", () => {
 }, { passive: true });
 $("prompt-text").addEventListener("input", (e) => { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; renderPrompt(); });
 $("prompt-text").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if ($("prompt-send").getAttribute("aria-disabled") !== "true" || requestRunning()) sendPrompt(); } // a reason holds: the draft stays (C3 §1.3); a request running says why (sendPrompt)
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!realPress(e)) return; if ($("prompt-send").getAttribute("aria-disabled") !== "true" || requestRunning()) sendPrompt(); } // a reason holds: the draft stays (C3 §1.3); a request running says why (sendPrompt)
   else if (e.key === "Escape") { e.preventDefault(); e.target.blur(); } // back to the canvas, handled (no beep in the Mac app); the next Esc steps out of the selection
 });
 
@@ -6647,7 +6678,7 @@ const beforeAuto = new WeakMap();
 // so several layers selected are measured first and written as one step (mergePart).
 const absPending = new WeakSet(), absActs = new WeakMap();
 // The presses waiting on their measure. ⌘Z while one waits cancels it, writes nothing and undoes nothing else: the designer means the
-// Absolute just pressed, as in Figma, where the toggle is immediate (coordinator, 2026-12-20). True when there was one to cancel.
+// Absolute just pressed, as in Figma, where the toggle is immediate (2026-12-20). True when there was one to cancel.
 const absWaiting = new Set();
 const cancelAbs = () => { if (!absWaiting.size) return false; for (const p of absWaiting) p.cancelled = true; absWaiting.clear(); return true; };
 const ABS_GONE = "This layer is no longer there, so it wasn’t set to Absolute.";
@@ -7450,7 +7481,7 @@ function resetLink(screen, el, tie, layer) {
  *  component's link as written from, in one step; the other instances follow at the save (writeOutComponents). */
 function applyLink(screen, el, tie, layer) {
   const { name, master, key } = tie;
-  if (heldOf(master.file)) return void notify(HELD_FIRST);
+  if (heldOf(master.file)) return void notify(heldFirst(master.file));
   if (tie.part?.parentElement?.localName === "body") return void notify(`${name} itself can’t take a link. Set it on a layer inside ${name}.`); // the component's root: its frame's Start (departure 4)
   const target = partByKey(master.doc.body, key);
   if (!target) return void notify(`${name} no longer has this layer, so its link can’t be set there. Edit ${name} first.`);
@@ -7554,9 +7585,11 @@ function classSection(screen, el, layer) {
 function attributeRefused(name, value) {
   const n = name.toLowerCase();
   if (!/^[a-z_:][-a-z0-9_:.]*$/i.test(name)) return "That is not a valid attribute name.";
-  if (n.startsWith("on") || n === "srcdoc") return `${name} can run script, so Claudesign does not set it.`;
+  if (n.startsWith("on") || n === "srcdoc" || n === "http-equiv") return `${name} can run script, so Claudesign does not set it.`;
   if (["href", "src", "action", "formaction", "xlink:href"].includes(n) && /^\s*(javascript|vbscript):/i.test(value)) return "A script URL can run script, so Claudesign does not set it.";
   if (n === "class" || n === "style" || n === LAYER || n.startsWith("data-bk-")) return `${name} is edited in its own section.`;
+  // The save's own rule for one value.
+  if (valueRuns(n, value)) { const at = /(?:java|vb|live)script:|data:/i.exec(value)?.[0]; return at ? `A value with “${at}” in it can’t be saved, so the old one is back. Put a space before the colon.` : `This value can’t be saved, so the old one is back. ${reasonLine([value.includes("\x1b") ? "encoding" : "address"])}`; }
   return null;
 }
 
@@ -7728,7 +7761,7 @@ async function restore(screen, id, label) {
   if (gate.why) {
     refusedVersions.add(`${screen.file}|${id}`);
     for (const row of $("right").querySelectorAll(".revision[data-revision]")) if (row.dataset.revision === id) { const b = row.querySelector("button"); if (b) for (const [k, v] of Object.entries(VERSION_OFF)) b.setAttribute(k, v); }
-    return void notify([`That version wasn’t restored. ${WHY_ONE}`, reasonLine(gate.why)].filter(Boolean).join(" "));
+    return void notify([`That version wasn’t restored. ${whyOne(gate.why)}`, damaged(gate.why) ? "" : reasonLine(gate.why)].filter(Boolean).join(" "));
   }
   html = gate.html;
   // The screen is the element in <body>; the file shell around it is the same in every version.
@@ -7922,9 +7955,9 @@ function moveReason(key) {
   if (looking() || state.view !== "editor" || state.ui === "comments" || focus) return null;
   const sel = state.sel, el = sel?.el || null, screen = sel?.item.frame.screen, drawn = !!el && (isDrawn(el) || outsideScreen(el));
   const wrap = el && !drawn ? el.parentElement?.closest(`[${INSTANCE}]`) : null;
-  const why = whyNot({ selected: !!sel, several: state.multi?.length > 1, layer: !!el, held: !!sel?.item.held, heldWords: MOVE_WORDS.held, drawn, drawnWords: DRAWN,
+  const why = whyNot({ selected: !!sel, several: state.multi?.length > 1, layer: !!el, held: !!sel?.item.held, heldWords: heldFirst(screen?.file) === HELD_FIRST ? MOVE_WORDS.held : heldFirst(screen.file), drawn, drawnWords: DRAWN,
     instance: wrap ? wrap.getAttribute(INSTANCE) : "", root: !!el && !drawn && el.parentElement === screen.doc.body, key });
-  return why === "" && sel.item.frame.stuck ? STUCK_LAYER : why;
+  return why === "" && sel.item.frame.stuck ? (coded(sel.item.frame) ? codeLayer(sel.item.frame) : STUCK_LAYER) : why;
 }
 /** A drag on a whole screen moves nothing, and says why once per open of the file: a drag is meant, but on a screen it is often a
  *  missed pan or a missed layer, so not on every drag (canvas-next-specs.md §3, B8; F6). A departure from Figma, where a frame
@@ -8374,7 +8407,7 @@ function openInsert(how, at = null) {
   if (inserter.isOpen()) return void inserter.close();
   const place = insertPlace();
   if (place.why) return void notify(place.why);
-  if (place.screen && heldOf(place.screen.file)) return void notify(HELD_FIRST);
+  if (place.screen && heldOf(place.screen.file)) return void notify(heldFirst(place.screen.file));
   const screen = place.screen, flow = state.flow, back = document.activeElement, fromRow = !!back?.closest?.(".item.layer");
   const own = frameOf(screen.file)?.component || "", holds = (name) => !!own && componentsHeld(componentNamed(name)?.doc.body || screen.doc.createElement("div")).has(own);
   let system = null; // the system's list, once read
@@ -8710,11 +8743,57 @@ function stillCard(where, item, { title, mark, lines, last = "", button = null }
     h("div", { class: "held-body" }, ...lines.map((line) => h("p", {}, line)), last ? h("p", { class: "held-last" }, last) : null),
     button);
 }
+// The words of a screen that can't be shown for what was put into it since its file was opened, and of one held for what a
+// component puts into it (ux, 2026-12-23). Undo is the way back from a change; a component's is the component.
+const COVER_TITLE = "This screen can’t be shown";
+const COVER_LEAD = "It holds code that could run, so Claudesign stopped showing it.";
+const COVER_FILL_LEAD = "One of its components was updated, and a change made to it on this screen holds code that could run, so Claudesign stopped showing it.";
+const COVER_UNDO = "Undo the change to bring it back.";
+const COVER_FOCUS = "Undo the change on the canvas to see it here.";
+const COVER_FILL_LAST = "Your unsaved changes are still here, but they can’t be saved while the screen holds code.";
+const COVER_INSIDE = "Undo the change to work on this screen.";
+const HELD_FILL_LEAD = "A change made to a component on this screen holds code that could run, so Claudesign keeps it closed.";
+const HELD_FILL_CANT = "Nothing in the file was changed. Claudesign can’t take the code out here: ask whoever made this file for a copy without it.";
+const HELD_SHARED_CANT = "It can’t be shown until the code is removed.";
+const HELD_NOT_HERE = "This screen holds code, so it can’t be changed here."; // where HELD_FIRST can't be done: its button is off
+// The words of a screen Baker couldn't check to the end (round-check.mjs, unchecked; ux, 2026-12-23): never that it holds code, and
+// no button to take any out; a covered one has Show again, since a second check can pass (frame.by "none": no change was made). A viewer changed nothing, so a shared link has the line that names no change.
+const UNCHECKED_LEAD = "Claudesign couldn’t check this screen after the last change, so it stopped showing it.";
+const UNCHECKED_FILL_LEAD = "Claudesign couldn’t check this screen, so it stopped showing it.";
+const UNCHECKED_NONE_LEAD = "Claudesign couldn’t check this screen, so it isn’t shown.";
+const UNCHECKED_TIP = "Checks the screen once more, and shows it if it passes.";
+const UNCHECKED_FILL_LAST = "Your unsaved changes are still here.";
+const UNCHECKED_HELD = "Claudesign couldn’t check this screen, so it keeps it closed.";
+// What is kept of an open file or system comes back as it was left; its tab closed, nothing is, and the next open checks it afresh.
+const UNCHECKED_HELD_LAST = "Nothing in the file was changed. Close the file, then open it again to try once more.";
+const UNCHECKED_HOST_LAST = "Close the design system, then open it again to try once more.";
+const UNCHECKED_SHARED = "Open the link again to try once more.";
+const UNCHECKED_LAYER = "Claudesign couldn’t check this screen, so it can’t read this layer’s values.";
+const UNCHECKED_HERE = "Claudesign couldn’t check this screen, so it can’t be changed here.";
+// One line in Baker's log for each, with the error and nothing of the screen: what an error quotes is cut.
+onCheckFailed((e) => logToBaker("a screen couldn't be checked", `${e?.name || "Error"}: ${String(e?.message || "").replace(/["'“‘`<][\s\S]*$/, "…").slice(0, 200)}`));
+// The held card's words for a stored change of an instance that can't be read (round-check.mjs, damaged; ux, 2026-12-23): never that
+// it holds code, and the same button under a name of its own, since what it takes out isn't known to be code. Code wins when both are there.
+const DAMAGED = {
+  lead: (who) => `Claudesign can’t read ${who.length > 1 ? `the changes made to ${who.length} components` : `a change made to ${who[0] || "a component"}`} on this screen, so it keeps the screen closed.`,
+  why: (who) => (who.length > 1 ? "The changes may be damaged." : "The change may be damaged."),
+  tip: (who) => `Opens the screen ${DAMAGED.less(who)}. The rest stays as it is. Undo puts it back.`,
+  button: "Take the change out", focus: "Take the change out on the canvas to see it here.", shared: "Someone who can edit this file can take the change out.",
+  took: (name, who) => `Opened “${name}” ${DAMAGED.less(who)}.`,
+  less: (who) => (who.length > 1 ? `without those changes to ${who.length} components` : `without that change to ${who[0] || "a component"}`), // only what can't be read goes: the instance's other changes stay (D4)
+};
+const damagedOf = (x) => (damaged(x.why) ? (x.who ??= damagedIn(x.text)) : null); // the components, or null: held for anything else
+const tookSaid = (name, x, out) => (damagedOf(x) ? DAMAGED.took(name, damagedOf(x)) : tookOut(name, out)); // the toast after the press
+/** Whether a held screen's code can't be taken out here: its button is off. */
+const cantTake = (x) => (x.out ??= takeCodeOut(x.text)).html === null;
+/** Why something can't be done to a held screen: its code first, or, where that can't be done here, only why (F7). */
+const heldFirst = (file) => (unchecked(heldOf(file)?.why) ? UNCHECKED_HERE : heldOf(file) && cantTake(heldOf(file)) ? HELD_NOT_HERE : HELD_FIRST);
 function heldCard(file, where, item = null) {
-  const x = heldOf(file), name = nameOf(file).label, out = (x.out ??= takeCodeOut(x.text)), cant = out.html === null;
-  const last = where === "focus" ? HELD_FOCUS : where === "shared" ? HELD_SHARED : cant ? HELD_CANT : "";
-  const take = where === "focus" || where === "shared" ? null : h("button", { type: "button", class: "held-take", title: cant ? HELD_CANT : HELD_TIP, "aria-label": `Take the code out of “${name}”`, ...(cant && { "aria-disabled": "true" }), onclick: (e) => takeOut(file, e.currentTarget) }, HELD_BUTTON);
-  return stillCard(where, item, { title: HELD_TITLE, mark: { "data-held": file }, lines: [HELD_LEAD, ...heldReasons(x.why)], last, button: take });
+  if (unchecked(heldOf(file).why)) return stillCard(where, item, { title: HELD_TITLE, mark: { "data-held": file }, lines: [UNCHECKED_HELD], last: VIEW ? UNCHECKED_SHARED : state.host ? UNCHECKED_HOST_LAST : UNCHECKED_HELD_LAST, button: null });
+  const x = heldOf(file), name = nameOf(file).label, cant = cantTake(x), no = x.fill ? HELD_FILL_CANT : HELD_CANT, who = damagedOf(x), words = who ? DAMAGED : { button: HELD_BUTTON, focus: HELD_FOCUS, shared: HELD_SHARED }; // fill: held for what a component puts into it
+  const last = where === "shared" ? (cant ? HELD_SHARED_CANT : words.shared) : cant ? no : where === "focus" ? words.focus : "";
+  const take = where === "focus" || where === "shared" ? null : h("button", { type: "button", class: "held-take", title: cant ? no : who ? DAMAGED.tip(who) : HELD_TIP, "aria-label": who ? `${DAMAGED.button} of “${name}”` : `Take the code out of “${name}”`, ...(cant && { "aria-disabled": "true" }), onclick: (e) => takeOut(file, e.currentTarget) }, words.button);
+  return stillCard(where, item, { title: HELD_TITLE, mark: { "data-held": file }, lines: who ? [DAMAGED.lead(who), DAMAGED.why(who)] : [x.fill ? HELD_FILL_LEAD : HELD_LEAD, ...heldReasons(x.why)], last, button: take });
 }
 // A screen that keeps trying to leave (frame-block Addendum 1; owner, 2026-12-16, "3"): past the one redraw in 10 s, its frame is
 // stuck (frames.js) and covered by this card instead of the browser's page (L3). "Show again" draws it once more under the same
@@ -8724,7 +8803,7 @@ const STUCK_LEAD = "It tries to open another page each time it’s shown. A scre
 const STUCK_SAFE = "Nothing in the file was changed.";
 const STUCK_BUTTON = "Show again", STUCK_TIP = "Shows the screen once more. If it tries to leave again, this card comes back.";
 // The panels on a stuck screen's layers (frame-block A11), each line followed by its Show again (A12, rule 2).
-const stuckLine = (frame) => [h("p", { class: "empty" }, reloading(frame) ? RELOAD_LAYER : STUCK_LAYER), againButton([frame], `Show “${nameOf(frame.screen.file).label}” again`, reloading(frame) ? RELOAD_TIP : STUCK_TIP)];
+const stuckLine = (frame) => coded(frame) ? [h("p", { class: "empty" }, codeLayer(frame)), ...(frame.by === "change" ? [h("p", { class: "empty" }, COVER_UNDO)] : []), ...(unchecked(frame.why) ? [againButton([frame], `Show “${nameOf(frame.screen.file).label}” again`, UNCHECKED_TIP)] : [])] : [h("p", { class: "empty" }, reloading(frame) ? RELOAD_LAYER : STUCK_LAYER), againButton([frame], `Show “${nameOf(frame.screen.file).label}” again`, reloading(frame) ? RELOAD_TIP : STUCK_TIP)];
 const STUCK_LAYER = "This screen keeps trying to leave, so Claudesign can’t read this layer’s values.";
 const STUCK_ONE_OF = "1 of the selected layers is on a screen that keeps trying to leave. Its values aren’t shown or changed here.";
 const STUCK_ALL = "The selected layers are on a screen that keeps trying to leave, so Claudesign can’t read their values.";
@@ -8741,8 +8820,18 @@ const RELOAD_ALL = "The selected layers are on a screen that keeps reloading, so
 const reloadKOf = (k) => `${k} of the selected layers are on a screen that keeps reloading. Their values aren’t shown or changed here.`;
 // Layers on a leaving screen and on a reloading one in one selection (R4).
 const MIXED_ALL = "The selected layers are on screens Claudesign stopped showing, so Claudesign can’t read their values.";
+const UNCHECKED_ONE_OF = "1 of the selected layers is on a screen Claudesign stopped showing. Its values aren’t shown or changed here."; // the mixed line for one
 const mixedKOf = (k) => `${k} of the selected layers are on screens Claudesign stopped showing. Their values aren’t shown or changed here.`;
 const reloading = (frame) => frame.stuck === "reload";
+// A screen whose frame may not be drawn, for what was put into it since it was opened (frames.js, draw): covered as a stuck one is,
+// with the held card's reasons (D8) and its own words (ux, 2026-12-23), by what did it: a change, whose undo is the way back, or a
+// component's fill at an open (frame.by). Show again could only answer the same, so there is none (but for one that couldn't be checked). A save of it is refused as before (D9).
+const coded = (frame) => frame.stuck === "code";
+const CODE_LAYER = "This screen holds code, so Claudesign can’t read this layer’s values.";
+const codeLayer = (frame) => (unchecked(frame.why) ? UNCHECKED_LAYER : CODE_LAYER);
+const CODE_ONE_OF = "1 of the selected layers is on a screen that holds code. Its values aren’t shown or changed here.";
+const CODE_ALL = "The selected layers are on a screen that holds code, so Claudesign can’t read their values.";
+const codeKOf = (k) => `${k} of the selected layers are on a screen that holds code. Their values aren’t shown or changed here.`;
 // A screen whose frame didn't load within 8 s (frames.js, frame.unloaded; canvas-free-variants-spec.md §1, ux's words): its
 // layers can't be read, so a hover outlines it whole and a press selects it whole (C1). The first press on it says why, once per
 // screen per open (F6); Design, with it selected, says it and offers Show again; a hover says nothing. Not covered: nothing
@@ -8767,11 +8856,11 @@ const unloadedHere = (item) => !!item?.frame?.unloaded && !item.held && !item.fr
 const showing = new Set();
 let showFocus = null; // { frames, until, placed }: the panel's Show again had the keyboard when it was pressed
 function showAgain(frames, button) {
-  frames = frames.filter((f) => (f.stuck || f.unloaded) && !showing.has(f)); // a screen not loaded is shown again the same way (§1)
+  frames = frames.filter((f) => (f.stuck || f.unloaded) && !showing.has(f)).filter((f) => !coded(f) || unchecked(f.why)); // a screen not loaded is shown again the same way (§1)
   if (!frames.length) return;
   if (button && document.activeElement === button && $("right")?.contains(button)) showFocus = { frames, until: Date.now() + 12000, placed: null };
   const all = [...document.querySelectorAll("button.held-take")].filter((b) => b.showsAgain?.some((f) => frames.includes(f)));
-  for (const f of frames) showing.add(f);
+  for (const f of frames) { showing.add(f); if (coded(f)) f.screen.judged?.delete(f.theme); } // one that couldn't be checked is checked afresh
   return whileBusy(busyTogether(all), () => Promise.all(frames.map((f) => renderFrame(f)))).finally(() => { for (const f of frames) showing.delete(f); });
 }
 /** A Show again button for these frames: name, its screen-reader name; title, its tooltip. */
@@ -8792,6 +8881,16 @@ function followShowFocus() {
 }
 function stuckCard(frame, where, item = null) {
   const file = frame.screen.file;
+  if (coded(frame)) {
+    const fill = frame.by === "fill";
+    if (unchecked(frame.why)) {
+      const mine = frame.by === "change" && where !== "shared";
+      const last = where === "shared" ? (VIEW ? UNCHECKED_SHARED : UNCHECKED_HELD_LAST) : mine ? (where === "focus" ? COVER_FOCUS : COVER_UNDO) : stillUnsaved(frame.screen) ? UNCHECKED_FILL_LAST : "";
+      return stillCard(where, item, { title: COVER_TITLE, mark: { "data-stuck": file }, lines: [frame.by === "none" ? UNCHECKED_NONE_LEAD : mine ? UNCHECKED_LEAD : UNCHECKED_FILL_LEAD], last, button: againButton([frame], `Show “${nameOf(file).label}” again`, UNCHECKED_TIP) });
+    }
+    const last = where === "shared" ? HELD_SHARED_CANT : fill ? (stillUnsaved(frame.screen) ? COVER_FILL_LAST : HELD_FILL_CANT) : where === "focus" ? COVER_FOCUS : state.host ? COVER_UNDO : `${KEEP_ONE} ${COVER_UNDO}`;
+    return stillCard(where, item, { title: COVER_TITLE, mark: { "data-stuck": file }, lines: [fill ? COVER_FILL_LEAD : COVER_LEAD, ...heldReasons(frame.why || [])], last, button: null });
+  }
   const again = reloading(frame);
   return stillCard(where, item, { title: again ? RELOAD_TITLE : STUCK_TITLE, mark: { "data-stuck": file }, lines: [again ? RELOAD_LEAD : STUCK_LEAD, STUCK_SAFE], button: againButton([frame], `Show “${nameOf(file).label}” again`, again ? RELOAD_TIP : STUCK_TIP) });
 }
@@ -8805,7 +8904,7 @@ function placeHeldCards() {
   let redraw = false;
   for (const it of want) {
     const file = it.frame.screen.file, stuck = !it.held, key = `${stuck ? "stuck|" : ""}${file}|${it.frame.theme}`;
-    const sig = JSON.stringify(stuck ? [looking(), it.name, "stuck", it.frame.stuck] : [looking(), it.name, heldOf(file)?.why, heldOf(file)?.out?.html === null]); // drawn again when what it says changes
+    const sig = JSON.stringify(stuck ? [looking(), it.name, "stuck", it.frame.stuck, it.frame.by].concat(it.frame.why || []) : [looking(), it.name, heldOf(file)?.why, heldOf(file)?.out?.html === null]); // drawn again when what it says changes
     let card = left.get(key);
     left.delete(key);
     if (!card || card.dataset.sig !== sig) {
@@ -8842,7 +8941,7 @@ function takeOut(file, button) {
       if (!(await heldSet(step, true))) return;
       state.history.length = state.done; state.history.push(step); state.done++;
     } finally { pageBusy = false; }
-    renderEdits(); notify(tookOut(name, out));
+    renderEdits(); notify(tookSaid(name, x, out));
   });
 }
 /** Take the code out of a component's held preview: the clean text goes into the system's draft (the system unsaved, nothing
@@ -8853,7 +8952,7 @@ function hostTakeOut(file, x, out, button) {
     const { id, name } = state.host, step = { pageStep: true, heldStep: true, hostStep: true, file, held: x, screen: hostScreen(id, name, out.html), label: `Take the code out of “${name}”` };
     hostHeldSet(step, true);
     state.history.length = state.done; state.history.push(step); state.done++;
-    renderEdits(); notify(tookOut(name, out));
+    renderEdits(); notify(tookSaid(name, x, out));
   });
 }
 function hostHeldSet(step, forward) {
@@ -8892,7 +8991,7 @@ async function heldSet(step, forward) {
 /** The file's own bytes from the open, written back by the undo of a take-out ("Undoing ‘Take the code out’ puts the file back
  *  exactly as it was opened", V12). POST /api/screen/put-back {flow, file, html} (Model, 60b1d67): written only when the bytes
  *  are the disk's now or one of the screen's kept versions, exactly; else 409 not-kept, its reason in the body (read, never
- *  written here: its words are under ux review). Held bytes never go through /api/save, even for a while (D11; coordinator,
+ *  written here: its words are under ux review). Held bytes never go through /api/save, even for a while (D11; 
  *  2026-12-15): until that route reaches canvas the server answers 404 or 405 for it, and that is a refused put-back, with
  *  its own reason. "" when written, else why (F6). putHeldBack: putBack is the undo of an element's. */
 /** Why a put-back is refused where the route is not on the server yet. */
@@ -8911,7 +9010,9 @@ const modelKept = (screen) => !!screen && (!!heldOf(screen.file) || (!!screen.do
 /** Where a screen is left out of a request, after "not changed: " (F6). */
 const MODEL_KEPT = "it holds code that could run when it’s opened again";
 /** The reason Review, Fix and Send give for such a screen (F7): the gate's why and its way out (§1). */
-const modelKeptWhy = (screen) => (heldOf(screen?.file) ? "Take the code out first." : `${WHY_ONE} ${WAY_OUT}`);
+const modelKeptWhy = (screen) => (heldOf(screen?.file) ? heldFirst(screen.file) : `${whyOne(screen?.refused?.why)} ${WAY_OUT}`);
+/** Why, in one sentence: it holds code, or Baker couldn't check it (ux, 2026-12-23). */
+const whyOne = (why) => (unchecked(why) ? "Claudesign couldn’t check it." : damaged(why) ? reasonLine(why) : WHY_ONE);
 const stillUnsaved = (s) => !!s?.doc && s.touched && serialize(s) !== s.saved;
 /** The screens of a list refused at their last save and still unsaved; a refusal that has ended is dropped on the way. */
 function refusedIn(screens) {
@@ -8926,8 +9027,8 @@ const screenLabel = (s) => nameOf(s.file).label;
 const keptWhy = (s) => (s?.refused?.kept ? s.refused.said || "" : "");
 /** Why a screen's save was refused, as Baker says it (tellRefused): a copy not kept in its own sentence, code by WHY_ONE; "" when
  *  none was recorded (the save failed outright, and said so itself). */
-const refusedWhy = (s) => (!s?.refused ? "" : s.refused.kept || s.refused.why?.[0] === "kept" ? keptWhy(s) : WHY_ONE);
-const refusedShort = (s) => keptWhy(s) || `“${screenLabel(s)}” can’t be saved: it holds code that could run when it’s opened again.`;
+const refusedWhy = (s) => (!s?.refused ? "" : s.refused.kept || s.refused.why?.[0] === "kept" ? keptWhy(s) : whyOne(s.refused.why));
+const refusedShort = (s) => keptWhy(s) || `“${screenLabel(s)}” can’t be saved: ${unchecked(s?.refused?.why) ? "Claudesign couldn’t check it" : "it holds code that could run when it’s opened again"}.`;
 /** The latest model answer in the chat that is about a screen: its step, a Fix all's screen, or a build's. */
 function answerAbout(screen) {
   if (!screen || !state.flow) return null;
@@ -8940,7 +9041,7 @@ function answerAbout(screen) {
 /** Whether the latest answer of all shows this screen's refusal: the designer is looking at the chat, so autosave says nothing (§4). */
 const shownInChat = (screen) => { const last = state.flow ? [...chat()].reverse().find((m) => m.role === "model" && !m.pending && m.kind !== "research") : null; /* a web search answers no screen */ return !!last && answerAbout(screen) === last; };
 /** The line an answer's row (or a prompt answer with no rows) shows while its screen is refused (§4), or "". */
-const refusedRow = (screen) => (screen?.refused && stillUnsaved(screen) ? keptWhy(screen) || ["Not saved: it holds code that could run when it’s opened again.", reasonLine(screen.refused.why), KEEP_ONE].filter(Boolean).join(" ") : "");
+const refusedRow = (screen) => (screen?.refused && stillUnsaved(screen) ? keptWhy(screen) || [unchecked(screen.refused.why) ? "Not saved: Claudesign couldn’t check it." : "Not saved: it holds code that could run when it’s opened again.", reasonLine(screen.refused.why), KEEP_ONE].filter(Boolean).join(" ") : "");
 /** Say a refusal (§1, §2): ⌘S every time; autosave once per screen per refusal, and not for a screen the latest answer shows. */
 function tellRefused(refused, auto, flow = state.flow, lost = null) { // lost: missingSaid's words, said in the same toast
   if (auto && !refused.some(({ screen }) => !screen.refused?.told && !shownInChat(screen))) { if (lost) autoSay(flow, () => notify(lost.text, null, null, lost.full !== lost.text ? lost.full : ""), {}); return; }
@@ -8948,10 +9049,11 @@ function tellRefused(refused, auto, flow = state.flow, lost = null) { // lost: m
   // Each kind in its own words (2026-12-20): the code refusals as they were, then the kept ones, the first's own why and how many
   // others. ⌘Z Undo is offered for code only: a copy not kept is saved by trying again.
   const isKept = (x) => !!x.kept || x.why?.[0] === "kept", codes = refused.filter((x) => !isKept(x)), kepts = refused.filter(isKept), n = codes.length, k = kepts.length;
+  const whyOf = (x) => x.why || x.screen?.refused?.why, nots = codes.filter((x) => unchecked(whyOf(x))).length, apart = nots && nots < n ? codes.map((x) => `“${screenLabel(x.screen)}”: ${whyOne(whyOf(x))}`).join("\n") : ""; // apart: some hold code and some couldn't be checked, so no reason is shared; each in the tooltip
   const first = n ? screenLabel(codes[0].screen) : "", split = k > 1 && kepts.every((x) => x.mixed?.name === kepts[0].mixed?.name) ? kepts[0].mixed : null; // several screens refused because one component's screens disagree: their one sentence (part 2 (a′))
-  const words = [!n ? "" : n === 1 ? `“${first}” ${auto ? "isn’t" : "wasn’t"} saved. ${WHY_ONE} ${KEEP_ONE}` : `“${first}” and ${n - 1} other ${n - 1 === 1 ? "screen" : "screens"} aren’t saved. ${WHY_MANY} ${KEEP_MANY}`,
+  const words = [!n ? "" : n === 1 ? `“${first}” ${auto ? "isn’t" : "wasn’t"} saved. ${whyOne(whyOf(codes[0]))} ${KEEP_ONE}` : `“${first}” and ${n - 1} other ${n - 1 === 1 ? "screen" : "screens"} aren’t saved. ${!nots ? `${WHY_MANY} ` : nots === n ? "Claudesign couldn’t check them. " : ""}${KEEP_MANY}`,
     !k ? "" : split ? MIXED_WORDS.many(k, split.name, split.other) : `${kepts[0].said || keptWhy(kepts[0].screen)}${k === 1 ? "" : ` ${k - 1} other ${k - 1 === 1 ? "screen wasn’t" : "screens weren’t"} saved either.`}`].filter(Boolean).join(" ");
-  const say = () => notify(lost ? `${words} ${lost.text}` : words, n ? ["⌘Z", "Undo"] : null, null, lost && lost.full !== lost.text ? `${words} ${lost.full}` : ""), what = { about: [flow], lost };
+  const say = () => notify(lost ? `${words} ${lost.text}` : words, n ? ["⌘Z", "Undo"] : null, null, (lost && lost.full !== lost.text) || apart ? [`${words}${lost ? ` ${lost.full}` : ""}`, apart].filter(Boolean).join("\n") : ""), what = { about: [flow], lost };
   if (auto) autoSay(flow, say, what); else sayKept(say, what);
 }
 // One fault, one place (F6; ux ruling of 2026-12-20, shell-refusal-once-ruling.md): from the press of Change… until the folder
@@ -9176,6 +9278,13 @@ async function writeScreens(flow, work, auto) {
       if (gate.why) { screen.refused = { why: gate.why, html: was, told: !!screen.refused?.told }; refused.push({ screen, why: gate.why }); continue; }
       const html = gate.html;
       const res = await fetch("/api/save", { method: "POST", headers: { "content-type": "application/json", "x-baker-token": session }, body: JSON.stringify({ flow, file: screen.file, html, auto }) });
+      // Held by the server: refused for this screen alone, in the server's own words, and the screens after it are saved. Its answer hangs on
+      // the file's components as they are on disk too, so the same text is asked again at the next save (why: for a caller with words of its own).
+      if (!res.ok && res.headers.get("x-baker-reason") === "held") {
+        const said = `“${labelIn(flow, screen.file)}” wasn’t saved. ${screen.refused?.said ? (await res.text()).slice(0, 600).trim() : await refusal(res)}`; // refusal() logs it, and a page logs 40 lines in all: once while it stands
+        if (!stillUnsaved(screen)) continue; // taken back (⌘Z) while the answer was on its way
+        screen.refused = { why: ["unread"], kept: true, said, html, told: !!screen.refused?.told }; refused.push({ screen, why: ["unread"], kept: true, said }); continue;
+      }
       if (!res.ok) throw Object.assign(new Error(`${screen.file}: ${res.status}`), { res });
       const answer = await Promise.resolve().then(() => res.json()).catch(() => null); // its pictures not kept in this file (b4eb167): data, checked as such
       if (Array.isArray(answer?.missingPictures)) for (const m of answer.missingPictures) if (m && typeof m.src === "string" && (m.shown === null || m.shown === undefined || typeof m.shown === "string")) missing.push({ screen: screen.file, src: m.src, shown: typeof m.shown === "string" && m.shown.trim() ? m.shown.trim() : null });
@@ -9196,6 +9305,8 @@ const KEPT_MINE = {
   pulled: (names) => (names.length === 1 && names[0] ? `“${names[0]}” kept your unsaved changes. Saving keeps your version; the canvas’s version is in its history.`
     : `${names.length} screens kept your unsaved changes. Saving keeps your versions; the canvas’s versions are in their history.`),
   brought: (n) => `${n} ${n === 1 ? "screen was" : "screens were"} brought back from the canvas. Claudesign’s earlier versions are in each screen’s history.`,
+  // Screens a pull couldn't write (V12, F6; ux, 2026-12-23): one in the server's own sentence, which names it; more by name, each sentence in the tooltip.
+  left: (list) => (list.length === 1 ? list[0].why : ((names) => `${names.length} screens were left as they are: ${names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`}. Pull again to try once more.`)(list.map((x) => `“${x.screen}”`))),
   row: "edited on the canvas · it has unsaved changes here: saving keeps yours, and the canvas’s version goes to its history",
   building: (name) => `${name ? `“${name}”` : "This screen"} is still being built. Open Inspect › History once the build is done.`,
   gone: (name) => `${name ? `“${name}”` : "This screen"} is no longer in this file, so its history can’t be shown.`,
@@ -9656,6 +9767,7 @@ async function shareDialog(ref = state.flow, at = null) {
   let dests = null, destsRead = true; // the list as last read; false when it could not be read
   const busy = new Map(); // id → { what, since }: a button pressed whose answer has not come yet
   const told = new Map(); // id → what its status line says: a result or a reason, kept across repaints
+  let leftWhy = null; // { text, why }: why each screen a pull left was left, a line each, the tooltip of the status line that names them
   const typed = new Map(); // id → the version name being typed
   const lines = new Map(); // id → its status line, kept as one element so a screen reader hears each change once
   const watching = new Set(); // ids whose sync was started here: its end is said
@@ -9732,7 +9844,7 @@ async function shareDialog(ref = state.flow, at = null) {
       : b?.what === "sync" ? (synced ? w.syncing : w.first) || "Syncing…" : why && dest.available !== false ? why.line : told.get(id) || (unchecked && dest.available === null ? UNCHECKED_SAID : "");
     // Model's line, one line; the whole in its title
     const reason = why && dest.available !== false && !job && !b && text === why.line;
-    return [text, since, reason ? why.act : null, reason ? why.say : null]; // act: the reason's way on, after its words
+    return [text, since, reason ? why.act : null, reason ? why.say : leftWhy && text === leftWhy.text ? leftWhy.why : null]; // act: the reason's way on, after its words
   };
   const reasons = new Map(); // id → the reason its entry was last drawn with (reasonSig): a model-state change repaints only an entry whose reason moved
   const reasonSig = (why) => (why ? JSON.stringify([why.key, why.line, why.say, why.act?.dataset.action || "", why.act?.textContent || "", why.act?.title || ""]) : "");
@@ -10044,8 +10156,9 @@ async function shareDialog(ref = state.flow, at = null) {
         // it, by the same rule as a build's (C7, “A”): its save writes their version, the canvas's stays a revision in its history.
         // This line says it, and no toast (ux ruling §1).
         const read = out.applied && state.flow === ref ? await openFlow(ref, true, true, { pull: true, mine }) : null;
-        const keptNow = (read?.kept || []).filter((f) => files.includes(f)), brought = out.applied - keptNow.length;
-        told.set(CANVAS, drop || !out.applied ? "Nothing was changed." : [brought > 0 && KEPT_MINE.brought(brought), keptNow.length && KEPT_MINE.pulled(keptNow.map((f) => nameOf(f).label))].filter(Boolean).join(" "));
+        const left = Array.isArray(out.left) ? out.left.filter((x) => x && typeof x.why === "string") : [], keptNow = (read?.kept || []).filter((f) => files.includes(f) && !left.some((x) => x.file === f)), brought = out.applied - keptNow.length;
+        told.set(CANVAS, [drop || !out.applied ? "Nothing was changed." : "", brought > 0 && KEPT_MINE.brought(brought), keptNow.length && KEPT_MINE.pulled(keptNow.map((f) => nameOf(f).label)), left.length && KEPT_MINE.left(left)].filter(Boolean).join(" "));
+        leftWhy = left.length > 1 ? { text: told.get(CANVAS), why: left.map((x) => x.why).join("\n") } : null;
         paint(await loadComments(ref));
       };
       return h("div", { class: "pull-review", id: "pull-review" },
@@ -10134,9 +10247,9 @@ async function exportFlow() {
     if (autosaving() && unsaved().length) await save({ auto: true }); // the export is the file as saved: bring that up to date first
     // A held screen first (held-gaps §5): the export is the file as on disk, and a held screen's file holds code. Then a refused one.
     const held = [...(state.held?.keys() || [])].filter((f) => heldOf(f));
-    if (held.length) { notify(held.length === 1 ? `The flow can’t be exported while “${nameOf(held[0]).label}” holds code. Take the code out of it first.` : `The flow can’t be exported while ${held.length} screens in it hold code. Take the code out of them first.`); return; }
+    if (held.length) { notify(whileHeld("The flow can’t be exported", held, "in it")); return; }
     const refused = refusedIn(state.screens);
-    if (refused.length) { notify(`“${screenLabel(refused[0])}” isn’t saved, so the flow wasn’t exported. ${WHY_ONE}`, ["⌘Z", "Undo"]); return; } // #39 §2: nothing done (words, ux review 2026-12-15)
+    if (refused.length) { notify(`“${screenLabel(refused[0])}” isn’t saved, so the flow wasn’t exported. ${whyOne(refused[0].refused?.why)}`, ["⌘Z", "Undo"]); return; } // #39 §2: nothing done (words, ux review 2026-12-15)
     const n = unsaved().length;
     if (n) { notify(`Save first: ${n} ${n === 1 ? "screen has" : "screens have"} edits the export would leave out.`); return; }
     if (!state.screens.length) { notify("This flow has no built screens to export."); return; }
@@ -10285,7 +10398,7 @@ addEventListener("keydown", (e) => {
     const editor = systemEditors.get(state.system);
       if (mod && e.shiftKey && e.code === "KeyS") { e.preventDefault(); return void systemShareDialog(state.system); }
     if (mod && e.code === "KeyS") { e.preventDefault(); document.activeElement?.blur?.(); if (editor?.dirty()) editor.save(); }
-    else if (mod && e.code === "KeyK") { e.preventDefault(); editor?.focusPrompt(); }
+    else if (mod && e.code === "KeyK" && !e.shiftKey) { e.preventDefault(); editor?.focusPrompt(); }
     else if (!field && !mod && e.key === "?") showShortcuts();
     return;
   }
@@ -10294,7 +10407,7 @@ addEventListener("keydown", (e) => {
   if (mod && e.code === "KeyS") { e.preventDefault(); document.activeElement?.blur?.(); return void save(); }
   // ⌘R renames, never reloads the file (C5); in a field (the name being typed, the prompt) it does nothing.
   if (mod && e.code === "KeyR" && !e.shiftKey && !e.altKey) { e.preventDefault(); if (!field) startRename(); return; }
-  if (mod && e.code === "KeyK" && !e.altKey) { e.preventDefault(); setMode("chat"); return void $("prompt-text").focus(); } // ⌥⌘K is Create component (below), never the prompt
+  if (mod && e.code === "KeyK" && !e.altKey && !e.shiftKey) { e.preventDefault(); setMode("chat"); return void $("prompt-text").focus(); } // ⌥⌘K is Create component (below), never the prompt
   if (mod && e.code === "Backslash") { e.preventDefault(); return void showChrome(chromeHidden); }
   // ⌥⌘↵ plays (proto-spec.md step 5, I; Figma's Present key): on the canvas in any tool; never while a field (the prompt, empty
   // or not), a menu or a text being edited has the keyboard (C5), and with focus open it does nothing.
@@ -10307,7 +10420,7 @@ addEventListener("keydown", (e) => {
   // A select has no undo of its own: ⌘Z and ⇧⌘Z still undo there (a Design select keeps the focus after its menu closes).
   if (field && !(field.id === "prompt-text" && !field.value) && !(field.localName === "select" && mod && e.code === "KeyZ")) return;
   if (mod && e.code === "KeyZ") { e.preventDefault(); if (!e.shiftKey && cancelAbs()) return; return void (e.shiftKey ? redo() : undo()); }
-  if (mod && e.code === "KeyE") { e.preventDefault(); return void exportFlow(); }
+  if (mod && e.code === "KeyE" && !e.shiftKey) { e.preventDefault(); return void exportFlow(); } // ⇧⌘E and ⇧⌘K mean nothing, here or on a design system
   if (mod && e.code === "KeyL") { e.preventDefault(); return void copyLinkHere(); }
   if (mod && e.code === "BracketLeft") { e.preventDefault(); return void arrange("up"); }
   if (mod && e.code === "BracketRight") { e.preventDefault(); return void arrange("down"); }
@@ -10341,8 +10454,8 @@ addEventListener("keydown", (e) => {
   }
   // ⌫ and Delete delete only with the keyboard on the canvas (canvasKey, as Space) or a layer's row: on a button, a tab, a link or
   // a menu item they do nothing, never a delete the autosave would write (C5; Shell's audit, 2026-12-13). Still prevented there,
-  // so ⌫ never goes Back in WebKit.
-  if (e.key === "Backspace" || e.key === "Delete") { e.preventDefault(); if (!canvasKey(e) && !(canvasShown() && e.target.closest?.(".item.layer"))) return; if (state.sel && !state.sel.el && frameOf(state.sel.item.frame.screen.file)) return void deleteFrame(state.sel.item); if (state.sel && !state.sel.el && state.sel.item.held) return void notify(HELD_DELETE); return void arrange("delete"); } // a held app screen: nothing deleted, it says why; the selection and focus stay (#39 §5, owner 2026-12-15)
+  // so ⌫ never goes Back in WebKit. Held down it is one press: its repeats delete nothing more (2026-12-23).
+  if (e.key === "Backspace" || e.key === "Delete") { e.preventDefault(); if (e.repeat) return; if (!canvasKey(e) && !(canvasShown() && e.target.closest?.(".item.layer"))) return; if (state.sel && !state.sel.el && frameOf(state.sel.item.frame.screen.file)) return void deleteFrame(state.sel.item); if (state.sel && !state.sel.el && state.sel.item.held) return void notify(heldFirst(state.sel.item.frame.screen.file) === HELD_FIRST ? HELD_DELETE : heldFirst(state.sel.item.frame.screen.file)); return void arrange("delete"); } // a held app screen: nothing deleted, it says why; the selection and focus stay (#39 §5, owner 2026-12-15)
   // ↑ ↓ ← → move the selected layer (CF1-b, CF1-c; canvas-cf1-ux.md §2): only with the keyboard on the canvas (canvasKey, as ⌫),
   // never on a Layers row (a button: the tree keeps ←→), in a field, a menu, a dialog, focus mode or a text being edited (C5).
   if (/^Arrow(Up|Down|Left|Right)$/.test(e.key) && !e.altKey) { if (!canvasKey(e) || typing) return; e.preventDefault(); return void arrowKey(e); }
@@ -10368,7 +10481,7 @@ function hostKey(e, field, mod) {
   const at = state.host, editor = systemEditors.get(at.id), say = (t) => { e.preventDefault(); notify(t); return true; };
   if (mod && e.shiftKey && e.code === "KeyS") { e.preventDefault(); systemShareDialog(at.id); return true; }
   if (mod && e.code === "KeyS") { e.preventDefault(); document.activeElement?.blur?.(); commitEdit(); if (editor?.dirty()) editor.save(); return true; }
-  if (mod && e.code === "KeyK" && !e.altKey) { e.preventDefault(); editor?.focusPrompt(); return true; }
+  if (mod && e.code === "KeyK" && !e.altKey && !e.shiftKey) { e.preventDefault(); editor?.focusPrompt(); return true; }
   if (field || typing || focus || e.target.closest?.(".menu, [contenteditable]:not([contenteditable='false'])") || document.querySelector(".menu")) return false;
   if (mod && e.code === "KeyR" && !e.shiftKey && !e.altKey) return say(HOST_SAYS.page);
   if (mod && e.altKey && e.key === "Enter") return say(HOST_SAYS.play(editor?.name() || "this design system"));
@@ -10839,7 +10952,7 @@ const emptiedKey = (el) => layerIdOf(el) || el.getAttribute(LAYER) || null;
  *  canvas-chat-save-words.md): its words were taken out in this session (screen.emptied), whatever it paints; or it paints nothing (no
  *  background, border, shadow or picture) and would have no height or no width of its own without the room Baker gives an emptied
  *  text (frames.js EMPTY_TEXT: one line of its font, an em of width for an inline one). Anything else is a box, selected; so is one the
- *  frame doesn't answer for (null: nothing is known of it). Read from the styles the browser settled on and the box, nothing touched (C8; the coordinator, 2026-12-22,
+ *  frame doesn't answer for (null: nothing is known of it). Read from the styles the browser settled on and the box, nothing touched (C8; 2026-12-22,
  *  “(b)”). Named limit: a box set to exactly one line's height (with line-height normal, up to 1.3 em) reads as having none, and opens. */
 async function emptiedText(item, el) {
   if (item.frame.screen.emptied?.has(emptiedKey(el))) return true;
@@ -10885,7 +10998,7 @@ async function enterLive(item) {
 // the screen live, which is the cost the picture swap exists to avoid. Every screen's layer boxes are measured from its own
 // frame, which is laid out even while it shows its picture (its document is only hidden; see measureLinks), once per drawing
 // of its document (a load: an open, an edit, a re-read, a size or a theme), in idle time, one screen at a time, so the canvas
-// stays responsive (coordinator, 2026-12-19: no screen is ever left unmeasured). Reading only (C8); page memory only (D3).
+// stays responsive (2026-12-19: no screen is ever left unmeasured). Reading only (C8); page memory only (D3).
 // They are good while the screen's layer tree and size are the ones measured: an edit, a re-read, a size or a theme change
 // makes new ones. A hover over a picture takes C2's level and C3's pass-through from them (targetAt, with wrappersOf's own
 // kept answer); before a screen's boxes are in, it draws no outline, never the whole screen, and that screen is measured
@@ -11022,10 +11135,10 @@ addEventListener("pointerdown", (e) => { lastPress = e.timeStamp + performance.t
 const CMD_KEYS = ["KeyS", "KeyE", "KeyK", "KeyA", "KeyZ", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Backspace", "Delete", "KeyD", "BracketLeft", "BracketRight", "KeyB", "KeyI", "KeyU"];
 /** A held key pressed in the page, as it would have been (a paste's text: nothing, the canvas takes none). Never in Baker's own catch field: a
  *  newer press's may have the keyboard by now, and a key sent there acts on nothing. */
-function pressHere({ k, c, s, a, n }) {
+function pressHere({ k, c, s, a, n, r = false }) { // r: a held-down key's repeat
   if (k === "text") return;
   const on = document.activeElement;
-  (on && on !== catchEl ? on : document.body).dispatchEvent(new KeyboardEvent("keydown", k === "cmd" ? { key: n || c.replace(/^Key/, "").toLowerCase(), code: c, metaKey: true, shiftKey: s, bubbles: true, cancelable: true } : { key: k, code: c, shiftKey: s, altKey: a, bubbles: true, cancelable: true }));
+  (on && on !== catchEl ? on : document.body).dispatchEvent(new KeyboardEvent("keydown", k === "cmd" ? { key: n || c.replace(/^Key/, "").toLowerCase(), code: c, metaKey: true, shiftKey: s, bubbles: true, cancelable: true } : { key: k, code: c, shiftKey: s, altKey: a, repeat: r, bubbles: true, cancelable: true }));
 }
 /** The hold of something that edited nothing after all: its keys are pressed in the page, as they would have been. */
 function letGo(hold) {
@@ -11034,23 +11147,33 @@ function letGo(hold) {
   if (held === hold) { held = null; open = ime.shut(); } // the field opened at its press closes with it; a word still composed there is the press's too
   // An input method's text from the press's field (fromIme) was typed for no text after all (a press that selected a shape): plain keys are
   // pressed on the canvas as the held keys are, as they would have been with no input method (V, C right after the press); a word that isn't
-  // (đ, ê) has nowhere to go and is said with Copy, never dropped (F6; the coordinator, 2026-12-22). A paste held here still presses nothing.
+  // (đ, ê) has nowhere to go and is said with Copy, never dropped (F6; 2026-12-22). A paste held here still presses nothing.
   const left = [], plain = (t) => /^[\x20-\x7e]+$/.test(t);
   const asKeys = (t) => [...t].map((ch) => ({ k: ch, c: /[a-z]/i.test(ch) ? `Key${ch.toUpperCase()}` : /\d/.test(ch) ? `Digit${ch}` : ch === " " ? "Space" : "", s: /[A-Z]/.test(ch), a: false }));
   let keys = open ? [...hold.keys, { k: "text", t: open, typed: true }] : hold.keys;
+  // What a frame gave back is never pressed on the canvas (strayOf). What was typed among it is said.
+  let spoke = false; // whether what was typed was said to have gone nowhere
+  const theirs = keys.filter((x) => strayOf.has(x)), words = (hold.unsure ? typedIn : wordsIn)(theirs);
+  if (!words || !hold.unsure) { keys = keys.filter((x) => !strayOf.has(x)); if (words) left.push(words); }
   // A text that never opened, or a layer nothing is known of (hold.unsure): what was typed was, or may have been, meant for it, and a ⌫ would
   // delete a layer. Said with Copy, as keys a text never took; only the keys that are Baker's in a text too (⌘S, ⌘E, ⌘K) are pressed. Which
   // text isn't known when the frame never told what was pressed (no el).
   if (hold.unsure) {
-    const said = keys.filter((x) => !(x.k === "cmd" && ["KeyS", "KeyE", "KeyK"].includes(x.c))), typed = typedIn(said);
-    if (said.some((x) => x.k !== "Escape")) hold.unsure.el ? missedKeys(hold.unsure, said, { hold: !!typed, unopened: true }) : typed ? typedNowhere(typed, { hold: true }) : notify(MISSED.unanswered); // held 8 s: the save on its way says its own, after; Esc alone asked for nothing there
+    const said = keys.filter((x) => strayOf.has(x) || !(x.k === "cmd" && ["KeyS", "KeyE", "KeyK"].includes(x.c))), typed = typedIn(said);
+    spoke = said.some((x) => x.k !== "Escape");
+    if (spoke) hold.unsure.el ? missedKeys(hold.unsure, said, { hold: !!typed, unopened: true }) : typed ? typedNowhere(typed, { hold: true }) : notify(MISSED.unanswered); // held 8 s: the save on its way says its own, after; Esc alone asked for nothing there
     keys = keys.filter((x) => !said.includes(x));
   }
   for (const key of keys) {
     if (key.k === "text" && (key.typed || fromIme.has(key)) && typeof key.t === "string") { if (plain(key.t)) asKeys(key.t).forEach(pressHere); else left.push(key.t); }
     else pressHere(key);
   }
-  if (left.length) typedNowhere(left.join(""));
+  // ⌘S, ⌘E and ⌘K are Baker's in a text too, so one its frame still heard is answered as in the text (heard): each acts once, or is asked for again.
+  const cmds = theirs.filter((x, i) => x.k === "cmd" && ["KeyS", "KeyE", "KeyK"].includes(x.c) && !theirs.slice(0, i).some((y) => y.k === "cmd" && y.c === x.c && !!y.s === !!x.s));
+  if (left.length) typedNowhere(left.join(""), { hold: cmds.length > 0 }); // held 8 s beside one of these: what a save says comes after it
+  for (const x of cmds) if (!againFor(x.c, !!x.s)) pressHere(x);
+  const ask = cmds.findLast((x) => againFor(x.c, !!x.s));
+  if (ask) askAgain(ask.c, !!ask.s, spoke || left.length > 0);
 }
 /** What held keys type, in order: characters, and an input method's text or a paste; nothing for ⌫, the arrows, Enter or a ⌘ key. */
 const typedIn = (keys) => keys.map((k) => (k.k === "text" ? (typeof k.t === "string" ? k.t : "") : k.k !== "cmd" && [...k.k].length === 1 ? k.k : "")).join("");
@@ -11074,13 +11197,23 @@ function catchFor(item, t, at) {
   const px = at?.x ?? rect?.x ?? 0, py = at?.y ?? rect?.y ?? 0;
   ime.open(Math.min(innerWidth - 2, Math.max(0, r.left + (item.x + px) * v.z + v.x)), Math.min(innerHeight - 2, Math.max(0, r.top + (item.y + py) * v.z + v.y)), findLayer(layersOf(item.frame.screen), t)?.name || "Text");
 }
+// The key asked for again (heard): a held-down key is one press, so its repeats do nothing; the next press closes that toast and acts, whenever it comes.
+let asked = null; // { c, s, say: the toast's words, "" when something lost was said instead }
+addEventListener("keydown", (e) => {
+  if (!asked || e.code !== asked.c || e.shiftKey !== asked.s || !(e.metaKey || e.ctrlKey)) return;
+  if (e.repeat) { e.preventDefault(); return void e.stopImmediatePropagation(); }
+  const say = asked.say;
+  if (say && typedHold) typedHold.waiting = typedHold.waiting.filter(([t]) => t !== say); // behind a toast that is held: it no longer waits, the held one stays
+  if (say && toastEl && !toastEl.hidden && toastEl.firstChild?.textContent === say) { clearTimeout(noticeUntil); toastEl.hidden = true; }
+  asked = null;
+}, true);
 addEventListener("keydown", (e) => {
   if (!holding(e) || e.isComposing || e.keyCode === 229) return;
   const cmd = (e.metaKey || e.ctrlKey) && !e.altKey && CMD_KEYS.includes(e.code);
   if ((e.metaKey || e.ctrlKey) && !cmd) return;
   e.preventDefault(); e.stopImmediatePropagation();
   if (!cmd && !HELD_KEYS.has(e.key) && [...e.key].length !== 1) return; // Tab and the like: nothing, as in a text being edited
-  holdKey(cmd ? { k: "cmd", c: e.code, s: e.shiftKey, n: e.key } : { k: e.key, c: e.code, s: e.shiftKey, a: e.altKey });
+  holdKey(cmd ? { k: "cmd", c: e.code, s: e.shiftKey, n: e.key } : { k: e.key, c: e.code, s: e.shiftKey, a: e.altKey, ...(e.repeat && { r: true }) });
 }, true);
 addEventListener("paste", (e) => {
   if (!holding(e)) return;
@@ -11088,14 +11221,28 @@ addEventListener("paste", (e) => {
   e.preventDefault(); e.stopImmediatePropagation();
   if (t) holdKey({ k: "text", t });
 }, true);
+// A frame's keys go into the text edited in that frame, or the next one opened there (itsOwn); otherwise what was typed is said, with Copy.
+// Some of Baker's own keys are asked for again (againFor).
+const strayOf = new WeakMap(); // a key a frame gave back → that frame
+const gaveKeys = []; // the last two frames given the keyboard for a text, the newest first: the one before may still tell of keys typed in it, which are said
+/** What was typed among keys a frame gave back after a press on the canvas or a shape: only this is said. ⌫, Enter, an arrow, Esc and the like, and one tool key alone (V, C, E, I, ?, Space), are dropped with no word. After a press on a text, or on what may be one, a letter was meant as a letter: every one is said (typedIn). */
+const wordsIn = (keys) => { const typed = typedIn(keys); return /^[vcei? ]$/i.test(typed) ? "" : typed; };
 /** Keys for the press's hold: kept until it has a frame (before what it holds, as strays), or given to the frame it has.
  *  Nothing opening: they were typed for a text no longer edited (its frame kept the keyboard after a change ended the
  *  editing). Never Baker's keys: a Backspace meant for the text would delete the layer. As before, nothing is done. */
 function strayInto(keys, hold = held) {
   if (hold && !hold.frame) { hold.keys.splice(hold.stray, 0, ...keys); hold.stray += keys.length; }
-  else if (hold) typeText(hold.frame, keys);
+  else if (hold) { const its = itsOwn(keys, hold.frame, hold.edit); if (its.length) typeText(hold.frame, its); }
+}
+/** Of keys for a text in `frame`: those it may be given. The rest is said instead, with Copy. */
+function itsOwn(keys, frame, t) {
+  const others = keys.filter((k) => strayOf.has(k) && strayOf.get(k) !== frame);
+  if (typedIn(others)) t ? missedKeys(t, others) : typedNowhere(typedIn(others));
+  return others.length ? keys.filter((k) => !others.includes(k)) : keys;
 }
 onStrayKeys((frame, keys) => {
+  if (!gaveKeys.includes(frame)) return;
+  for (const k of keys) strayOf.set(k, frame);
   // Typed before the press that opened the newest hold, in the frame of the text still edited: that text's, given to it before
   // the press ends it (its "type" goes ahead of the press's "finish"). Not the next text's (“Cz1234” for “Sâxyz”, suite74). Once
   // its "finish" is sent, a "type" would come after it: such keys are kept for that text (late), and the frame, ending, asks
@@ -11122,7 +11269,7 @@ onFinishing((frame) => {
 /** Why a double-click or Enter can't go into a screen while editing: a held one, a stuck one (canvas-next-specs.md §3, B7, C1,
  *  C2); "" otherwise, also in a mode for looking and in Comments, which say nothing (C9). */
 const insideWhy = (item) => (!item || looking() || state.view !== "editor" || state.ui === "comments" || focus ? ""
-  : item.held ? "Take the code out to work on this screen." : item.frame?.stuck ? "Press Show again to work on this screen." : "");
+  : item.frame?.stuck === "code" ? (item.frame.by === "change" ? COVER_INSIDE : unchecked(item.frame.why) ? "Press Show again to work on this screen." : HELD_NOT_HERE) : item.held ? (heldFirst(item.frame.screen.file) === HELD_FIRST ? "Take the code out to work on this screen." : heldFirst(item.frame.screen.file)) : item.frame?.stuck ? "Press Show again to work on this screen." : "");
 const canType = (item) => !looking() && state.view === "editor" && state.ui !== "comments" && !focus && !!item && !item.frame?.unloaded && !item.held && !item.frame.stuck; // a screen shown as its picture goes in: its press drew it live (§3.1)
 /** What inside a text stays as it is while it is edited: whatever is not part of its words (an icon, a layer, an instance). */
 function keptIn(t) {
@@ -11162,12 +11309,25 @@ function startEdit(item, el, at = null, hold = null) {
   // The frame is given the keys held so far with the editing, and the keyboard with it, as soon as it is drawn (an input
   // method composes only in a focused text: Telex, 2026-12-07). Keys that reach the page meanwhile go after them (typeText).
   // Not the keyboard when a press came after what started it: what is typed now is that press's (onPick).
-  if (!editText(item.frame, t, keptIn(t), at, (m) => heard(mine, m), () => { keys.frame = item.frame; if (held === keys) keys.handing = true; const k = keys.keys.splice(0); mine.given.push(...k); return k; })) { typing = null; keys.edit = null; return false; }
+  if (!editText(item.frame, t, keptIn(t), at, (m) => heard(mine, m), () => { keys.frame = item.frame; if (held === keys) keys.handing = true; const k = itsOwn(keys.keys.splice(0), item.frame, mine); mine.given.push(...k); if (gaveKeys[0] !== item.frame) gaveKeys.splice(0, 2, item.frame, ...gaveKeys.slice(0, 1)); return k; })) { typing = null; keys.edit = null; return false; }
   canvas.editing = { item }; canvas.draw();
   // The keyboard waits in the catch field until the frame has the text open (its first word, heard): before, its document has
   // no text field focused, and an input method there gives raw keys (ux ruling (a)).
   if (held === keys) catchFor(item, t, at);
   return true;
+}
+// Whether ⌘E, ⇧⌘S and a design system's ⌘S, told by a frame, are asked for again (againFor). ⌘K has a switch of its own.
+const ASK_AGAIN = true;
+const ASK_AGAIN_PROMPT = true;
+const PRESS_AGAIN = { export: "Press ⌘E again to export.", prompt: "Press ⌘K again to write a prompt.", share: "Press ⇧⌘S again to share.", save: "Press ⌘S again to save changes." }; // ux, 2026-12-23
+/** The words that ask for a key a frame told again; "" when it acts at once (⌘S in a file, ⌘E on a design system, which only says why not; its switch
+ *  off). Read when the key is placed, so a design system's own page counts too: it may be in front by then. */
+const againFor = (c, s) => { const system = state.host || state.view === "system"; return c === "KeyK" ? (ASK_AGAIN_PROMPT && !s ? PRESS_AGAIN.prompt : "") : !ASK_AGAIN ? "" : c === "KeyS" ? (s ? PRESS_AGAIN.share : system ? PRESS_AGAIN.save : "") : c === "KeyE" && !s && !system ? PRESS_AGAIN.export : ""; };
+/** Asks for it. Something typed was just said to be lost: that stays, and only the held-down key's repeats are kept from acting. */
+function askAgain(c, s, lost = false) {
+  const say = lost ? "" : againFor(c, s);
+  asked = { c, s, say };
+  if (say) notify(say);
 }
 /** What the frame says of the text being edited: its content and box as typed; Esc or a key of Baker's pressed in it. */
 function heard(t, m) {
@@ -11175,14 +11335,26 @@ function heard(t, m) {
   if (held?.edit === t && held.handing) { held.handing = false; ime.handOver(t.item.frame); } // the text is open there: its keyboard
   if (m.nodes) { t.nodes = m.nodes; queueEditDot(); } // the dot from the first key that changes its words (editDiffers)
   if (m.rect && state.sel?.el === t.el && state.sel.item === t.item) { state.sel.rect = m.rect; canvas.draw(); }
+  const shows = toastShows, waits = typedHold?.waiting, done = state.done, there = document.activeElement === t.item.frame.iframe; // before the text's end takes the keyboard back
+  let lost = false; // whether this end said that words weren't kept: its keys (missedKeys, lostText), or a change refused. Not “Also changed in…”
   if (m.done) {
     if (t.handed) t.handed.splice(0, Number.isInteger(m.late) ? m.late : 0); // what its frame took of the keys handed to it
+    t.lost = false;
     commitEdit(true);
+    lost = t.lost || (!(state.done > done) && (toastShows !== shows || typedHold?.waiting !== waits));
     if (document.activeElement === t.item.frame.iframe) t.item.frame.iframe.blur(); // the keyboard back with Baker
   }
   // The key as if pressed here: Save, Share, Export and the prompt after the text is written; the chrome, Copy link and
   // zoom while it is still edited.
-  if (m.key) document.body.dispatchEvent(new KeyboardEvent("keydown", { code: m.key.code, key: { Equal: m.key.shift ? "+" : "=", Minus: "-", Digit0: "0", Backslash: "\\" }[m.key.code] || m.key.code.slice(3).toLowerCase(), metaKey: true, shiftKey: m.key.shift, bubbles: true, cancelable: true }));
+  // One given by the page acts at once; for any other, againFor.
+  if (!m.key) return;
+  const given = t.given.findIndex((k) => k.k === "cmd" && k.c === m.key.code && !!k.s === m.key.shift && !strayOf.has(k));
+  if (given >= 0) t.given.splice(given, 1);
+  else {
+    if (againFor(m.key.code, m.key.shift)) return void (m.done && askAgain(m.key.code, m.key.shift, lost));
+    if (!there && !t.finishing) return; // the keyboard isn't in that frame, and no press has just taken it
+  }
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { code: m.key.code, key: { Equal: m.key.shift ? "+" : "=", Minus: "-", Digit0: "0", Backslash: "\\" }[m.key.code] || m.key.code.slice(3).toLowerCase(), metaKey: true, shiftKey: m.key.shift, bubbles: true, cancelable: true }));
 }
 /** End the editing: what was typed is written as one edit. Returns its redraw, or null when nothing changed. */
 function commitEdit(answered = false, drop = false) { // answered: by the frame's last word (heard); drop: Discard's (hostEndOpen), the words thrown away, nothing written or said
@@ -11233,6 +11405,7 @@ const MISSED = {
  *  for a composition: a named limit), up to 40. Each cut ends in “…”, the whole in the tooltip (V2). Copy writes nothing, moves
  *  no focus (the toast gives it back where it came from) and adds no undo step. */
 function missedKeys(t, keys, how = {}) { // how: held, as other typed text not kept (notify); unopened: the text they were for never opened
+  t.lost = true; // said at its end: a key asked for again never goes over it (heard)
   const cut = (v, n) => { const ch = [...v]; return ch.length > n ? `${ch.slice(0, n).join("")}…` : v; };
   const whole = allWords(t.el) || findLayer(layersOf(t.screen), t.el)?.name || "Text";
   const typed = typedIn(keys);
@@ -11261,6 +11434,7 @@ function lostText(t, gone, extra = []) { // extra: keys never confirmed (keysLef
   if (gone && typed === (t.words || "")) { if (extra.length) missedKeys(t, extra); return; } // nothing typed in it: only (b)'s keys
   // Copy gives everything not kept, in typing order: what was typed in it, then the keys never confirmed (one toast, not two).
   const all = typed + extra.map((k) => (k.k === "text" ? (typeof k.t === "string" ? k.t : "") : k.k !== "cmd" && [...k.k].length === 1 ? k.k : "")).join("");
+  t.lost = true;
   const full = (gone ? TEXT_LOST.gone : TEXT_LOST.none)(whole), said = (gone ? TEXT_LOST.gone : TEXT_LOST.none)(words);
   notify(said, null, all ? { label: "Copy", run: async () => { notify((await copyText(all)) ? TEXT_LOST.copied : TEXT_LOST.notCopied); keepTyping(); } } : null, said === full ? "" : full);
 }
@@ -11270,7 +11444,7 @@ function keepTyping() {
   if (f?.isConnected && document.activeElement !== f) f.focus();
 }
 /** fn after ms of the page's own time, its timer on t.timer: one that runs late because the page was busy (a frame's answer
- *  waiting behind it) starts again, at most 5 times (the coordinator, 2026-12-20: the page alone decides, on its own clock). */
+ *  waiting behind it) starts again, at most 5 times (2026-12-20: the page alone decides, on its own clock). */
 function waitAwake(t, fn, ms, tries = 5) {
   const due = performance.now() + ms;
   t.timer = setTimeout(() => { if (tries > 0 && performance.now() - due > 250) waitAwake(t, fn, ms, tries - 1); else fn(); }, ms);
@@ -11293,6 +11467,8 @@ function finishEdit(at = null, next = null) { // at: the time of the press that 
 /** The text's content as typed, into its source: words and line breaks; the elements it had, the same ones; those kept, kept. */
 function writeText(t) {
   const { screen, el } = t, doc = screen.doc, used = new Set(), kept = new Set(keptIn(el));
+  const notes = [], findNotes = (n) => { for (const c of n.childNodes) { if (c.nodeType === 8) notes.push(c); else if (c.nodeType === 1 && !kept.has(c)) findNotes(c); } }; // the comments among its words
+  findNotes(el);
   // Where each kept element is, before the words change: by the elements beside it, and in characters.
   const was = new Map([...kept].map((k) => { const r = doc.createRange(); r.setStart(el, 0); r.setEndBefore(k); return [k, { prev: k.previousElementSibling, next: k.nextElementSibling, at: r.toString().length }]; }));
   // Typed at the end of a line or after a space, a space is a no-break one; the text had none, so none is written.
@@ -11300,7 +11476,7 @@ function writeText(t) {
   const own = (id) => { const n = id && screen.byId.get(id); if (!n || n === el || !el.contains(n) || used.has(n)) return null; used.add(n); return n; };
   const make = (list) => list.flatMap((n) => {
     if (typeof n === "string") return n ? [doc.createTextNode(words(n))] : [];
-    if ("m" in n) return [doc.createComment(n.m)];
+    if ("m" in n) { const i = notes.findIndex((c) => c.data.slice(0, 2000) === n.m); return i < 0 ? [] : notes.splice(i, 1); }
     if ("b" in n) { const br = own(n.b); return [br?.localName === "br" ? br : doc.createElement("br")]; }
     if ("k" in n) { const k = own(n.k); return k && kept.has(k) ? [k] : []; }
     const e = own(n.e);
@@ -11373,7 +11549,7 @@ addEventListener("pointerdown", (e) => {
   if (e.target.closest?.("#tabs")) return;
   const stage = $("stage"), on = stage.contains(e.target);
   if (on && e.button === 1) return;
-  // Mid-composition in the catch field, the press commits the word as composed so far, as a native field does (the coordinator,
+  // Mid-composition in the catch field, the press commits the word as composed so far, as a native field does (
   // 2026-12-20): into the hold the field is open for, before the press makes its own. That is the text's own (then the frame types it
   // before its finish), or a newer press's that is opening another text (onPick, from its press on), whose text it goes to; as onPick
   // does, else a press here mid-word lost it (canvas-ime read, 2026-12-22).
@@ -11479,7 +11655,7 @@ function openFocus(item) {
   }
   // A tap on the screen before its frame is ready (the frame takes no pointer until its probe says so: data-probe-wait) lands on
   // its box: held, the latest only, and given to the frame once it is ready (holdTap), at the same point. A drag (more than 5 px,
-  // as a miss) is not (the coordinator's ruling, 2026-12-21; F6). Its release is the box's too (pointer capture), though the
+  // as a miss) is not (2026-12-21; F6). Its release is the box's too (pointer capture), though the
   // frame may take the pointer between the press and the release: under a whole run's load "ready" came between them, the release
   // went to the frame, which had no press for it, and the tap was lost (check-all on 9daf66b, start). Any length is a tap, as a
   // playing frame takes one (a click; its missed tap: "any length"): under load, a press and release came more than 500 ms apart.
@@ -11674,11 +11850,12 @@ addEventListener("baker:previewdrag", (e) => frameDrag(e.detail?.phase, e.detail
 const DROP_WORDS = {
   chat: "Drop files on the prompt to send them with a request.",
   comments: "Switch to Select (V) to add pictures.",
-  play: "Pictures can’t be added while playing. Leave Play to add them on the canvas.", // focus is reached only through Play (coordinator, 2026-12-21)
+  play: "Pictures can’t be added while playing. Leave Play to add them on the canvas.", // focus is reached only through Play (2026-12-21)
   shared: "This link is view only, so nothing can be added.",
   viewer: "You can only view this file, so nothing can be added.",
   system: "A design system’s pictures come from its own files.",
   held: (screen) => `“${screen}” holds code, so nothing can be added to it.`,
+  unchecked: (screen) => `Claudesign couldn’t check “${screen}”, so nothing can be added to it.`,
   stuck: (screen) => `“${screen}” isn’t showing, so nothing can be added to it.`,
   busy: "Wait for the pictures being added.",
   // A screen in flow with no place under the pointer, by cause (ux, 2026-12-21).
@@ -11710,7 +11887,7 @@ const PICTURE_MAX = 10 * 1024 * 1024, PICTURE_CAP = 4096, PICTURE_CASCADE = 16, 
 // from a file's type and name. Extensions: its names and its types' (jpeg, svg). Only a file that says it isn't a picture, by a
 // type or an extension that is not one of these (a .zip), is refused here with the server's words and never sent. A file that
 // says nothing (no type or application/octet-stream, and no extension) is sent: the server's byte check decides, as it does for
-// a name whose bytes lie (coordinator, 2026-12-21).
+// a name whose bytes lie (2026-12-21).
 const PICTURE_KINDS = { png: "image/png", jpg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml" };
 const PICTURE_MIMES = new Set(Object.values(PICTURE_KINDS)), PICTURE_EXTS = new Set([...Object.keys(PICTURE_KINDS), ...Object.values(PICTURE_KINDS).map((t) => t.slice(6).replace(/\+xml$/, ""))]);
 const mayBePicture = (file) => {
@@ -11799,7 +11976,7 @@ function dropPlaceAt(x, y) {
   const st = $("stage").getBoundingClientRect(), item = canvas.itemAt(x - st.left, y - st.top);
   if (!item) return { kind: "canvas", item: null };
   const screen = item.frame.screen;
-  if (item.held || heldOf(screen.file)) return { words: DROP_WORDS.held(screenLabel(screen)) };
+  if (item.held || heldOf(screen.file)) return { words: DROP_WORDS[unchecked(heldOf(screen.file)?.why) ? "unchecked" : "held"](screenLabel(screen)) };
   if (item.frame.stuck || item.frame.unloaded) return { words: DROP_WORDS.stuck(screenLabel(screen)) };
   const f = frameOf(screen.file), free = !!f && !f.component && !f.variant;
   if (!free && item.bitmap) return { words: DROP_WORDS.zoom }; // shown as its picture: no line can be found there
@@ -12066,7 +12243,7 @@ async function placeAsFrames(kept, point, label) {
     const st = $("stage").getBoundingClientRect(), wx = (point.x - st.left - canvas.view.x) / canvas.view.z, wy = (point.y - st.top - canvas.view.y) / canvas.view.z;
     let { section, after } = sectionAt(page, wx, wy);
     if (unsaved().length) await save({ auto: true }); // the file is read again below: what is unsaved is saved first, as Add frame does
-    if (refusedIn(state.screens).length) return void notify(`“${screenLabel(refusedIn(state.screens)[0])}” isn’t saved, so nothing was changed. ${WHY_ONE}`);
+    if (refusedIn(state.screens).length) return void notify(`“${screenLabel(refusedIn(state.screens)[0])}” isn’t saved, so nothing was changed. ${whyOne(refusedIn(state.screens)[0].refused?.why)}`);
     const made = [], files = new Map();
     for (const p of kept) {
       const s = pictureFrame(p.natural.w, p.natural.h);
@@ -12141,8 +12318,14 @@ const downloadPicture = (item, button = null) => { const why = heldPictureWhy(it
 function heldPictureWhy(file = null) {
   const held = [...(state.held?.keys() || [])];
   if (!held.length) return "";
-  if (heldOf(file)) return "Take the code out first.";
-  return held.length === 1 ? `Pictures can’t be drawn while “${nameOf(held[0]).label}” holds code. Take the code out of it first.` : `Pictures can’t be drawn while ${held.length} screens in this file hold code. Take the code out of them first.`;
+  if (heldOf(file)) return heldFirst(file);
+  return whileHeld("Pictures can’t be drawn", held, "in this file");
+}
+/** What can't be done while these screens are held, and the way out where there is one. */
+function whileHeld(what, held, where) {
+  const all = held.map(heldOf), unread = all.some((x) => unchecked(x.why));
+  if (unread || all.some(cantTake)) return held.length === 1 ? `${what} while “${nameOf(held[0]).label}” ${unread ? "can’t be checked" : "holds code"}.` : `${what} while ${held.length} screens ${where} ${unread ? "can’t be shown" : "hold code"}.`; // no button takes their code out
+  return held.length === 1 ? `${what} while “${nameOf(held[0]).label}” holds code. Take the code out of it first.` : `${what} while ${held.length} screens ${where} hold code. Take the code out of them first.`;
 }
 /** A file name made of a designer's name, as Figma names an export after its frame (settled by the lead, 2026-12-06): diacritics and
  *  spaces kept ("Chọn thời hạn · Default"); only what a file name can't hold (/ \ : * ? " < > | and control characters)
@@ -12602,7 +12785,7 @@ function dressRight() {
 // layer's panel is drawn as a twin, never shown, and the first one's once more to be shown: what is done on a control of the
 // shown one is done on the same control of every twin, as one step (together). Properties for at most 50 layers.
 const MANY_MAX = 50;
-// A screen that doesn't answer when its layer is read (N5, F6; words approved by the coordinator, 2026-12-16): said, nothing changed.
+// A screen that doesn't answer when its layer is read (N5, F6; 2026-12-16): said, nothing changed.
 const SILENT_ONE = "This screen isn’t answering, so its values can’t be read. Nothing was changed. Select the layer again to try once more.";
 const SILENT_ALL = "These screens aren’t answering, so their values can’t be read. Nothing was changed. Select the layers again to try once more.";
 /** The note over several layers when some of them weren't read: two names at most, then how many more. */
@@ -12647,10 +12830,10 @@ function renderMany(right) {
     // the selection itself is unchanged.
     const read = list.filter((m) => !m.unread && !m.silent), k = list.filter((m) => m.unread).length, silent = list.filter((m) => m.silent && !m.unread);
     // All of them: one Show again for every stuck screen (A12; none while they are being read again); some: none, the others' values are there.
-    const stuck = [...new Set(list.map((m) => m.item.frame))].filter((f) => f.stuck);
+    const stuck = [...new Set(list.map((m) => m.item.frame))].filter((f) => f.stuck && (!coded(f) || unchecked(f.why)));
     // Their words by why their screens were stopped: leaving, reloading (R4), or both.
-    const why = new Set(list.filter((m) => m.unread).map((m) => (reloading(m.item.frame) ? "reload" : "leave")));
-    const [oneOf, kOf, all] = why.size > 1 ? [STUCK_ONE_OF, mixedKOf, MIXED_ALL] : why.has("reload") ? [RELOAD_ONE_OF, reloadKOf, RELOAD_ALL] : [STUCK_ONE_OF, stuckKOf, STUCK_ALL];
+    const why = new Set(list.filter((m) => m.unread).map((m) => (coded(m.item.frame) ? (unchecked(m.item.frame.why) ? "unchecked" : "code") : reloading(m.item.frame) ? "reload" : "leave")));
+    const [oneOf, kOf, all] = why.size > 1 || why.has("unchecked") ? [why.has("unchecked") ? UNCHECKED_ONE_OF : STUCK_ONE_OF, mixedKOf, MIXED_ALL] : why.has("code") ? [CODE_ONE_OF, codeKOf, CODE_ALL] : why.has("reload") ? [RELOAD_ONE_OF, reloadKOf, RELOAD_ALL] : [STUCK_ONE_OF, stuckKOf, STUCK_ALL];
     const stuckNote = k ? [note(k === 1 ? oneOf : kOf(k))] : [];
     const silentNote = silent.length ? [note(silentMany(silent.map((m) => findLayer(layersOf(m.item.frame.screen), m.el)?.name || m.el.localName)))] : [];
     if (!read.length && !silent.length) right.replaceChildren(inspectorTabs(), note(all), stuck.length ? againButton(stuck, "Show these screens again") : null);
@@ -13010,7 +13193,7 @@ canvas.onLink = (from, to) => {
     if (!from.link) return; // a new line dropped there writes nothing
     return void linkEdit(screen, source, `Remove link from ${layer}`, () => unlink(source));
   }
-  if (to.held) return void notify(HELD_FIRST), false; // no link to a held place until its code is out (#39 §5)
+  if (to.held) return void notify(heldFirst(to.frame.screen.file)), false; // no link to a held place until its code is out (#39 §5)
   const dest = to.frame.screen, stem = dest.file.replace(/\.html$/, "");
   if (from.link && linkOf(source) === stem) return; // dropped on the frame it already goes to: nothing written
   if (!from.link) select(from.item, from.el); // the layer is selected, and On tap shows where it now goes
@@ -13081,7 +13264,8 @@ function drawRight(right) {
   // A held place (#39 §5): the card in place of the properties, with the same button: the keyboard's way to it (C4, C5).
   if (sel?.item.held && !(state.multi?.length > 1)) { right.replaceChildren(inspectorTabs(), h("section", { class: "held-panel" }, heldCard(sel.item.frame.screen.file, "panel"))); return dressRight(); }
   // A stuck screen selected whole (frame-block A12, rule 1): its card here too, the keyboard's way to Show again (the canvas's is the pointer's).
-  if (sel?.item.frame.stuck && !sel.el && !(state.multi?.length > 1)) { right.replaceChildren(inspectorTabs(), h("section", { class: "held-panel" }, stuckCard(sel.item.frame, "panel"))); return dressRight(); }
+  // One covered for an unsaved change keeps its History in Inspect, under the card: a saved version is a way back (WAY_OUT names it). Not a design system's component: it has no versions of its own there.
+  if (sel?.item.frame.stuck && !sel.el && !(state.multi?.length > 1)) { const past = coded(sel.item.frame) && tabNow() === "inspect" && !state.host && !looking() ? [historySection(sel.item.frame.screen)] : []; right.replaceChildren(inspectorTabs(), h("section", { class: "held-panel" }, stuckCard(sel.item.frame, "panel")), ...past); return dressRight(); }
   if (tabNow() === "prototype") { right.replaceChildren(inspectorTabs(), ...prototypeParts(sel)); return dressRight(); }
   if (manyLayers()) return renderMany(right);
   if (state.multi?.length > 1) {
@@ -13467,7 +13651,7 @@ function holdToast() {
 // 8 s from when it shows. A toast that arrives in those 8 s waits, only the newest (older ones are dropped, as ever), and shows at
 // 8 s, or at once when the designer closes the held toast (its Copy, or Esc on it). After 8 s with nothing waiting, the held toast
 // stays until the next toast. A hold for this kind only, not a queue, but for what is said once: a save's refusal, or more typed text that wasn't
-// kept, is never replaced by a later toast while it waits (the coordinator, 2026-12-22; F6). These show in the order they came, each for as long as
+// kept, is never replaced by a later toast while it waits (2026-12-22; F6). These show in the order they came, each for as long as
 // it takes to read while another waits behind it, then the newest of the others.
 const TYPED_HOLD = 8000;
 let typedHold = null, keepSaying = null; // { timer, waiting: the toasts' arguments, in the order they show }; keepSaying: what sayKept says

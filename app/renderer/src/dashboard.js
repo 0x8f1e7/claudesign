@@ -7,6 +7,7 @@ import { askDeleteSystem, deletedWords } from "./delete-system.js";
 import { copySystem, copiedWords } from "./system-copy.js";
 import { whileBusy, together } from "./busy.js";
 import { reasonLine } from "./save-gate.mjs";
+import { damaged, unchecked } from "./round-check.mjs";
 import { pullEndedWords } from "./pull-ending.mjs";
 import { icon } from "./icons.js";
 import { viewRect, zoomOf } from "./view-rect.js";
@@ -159,7 +160,7 @@ export function initDashboard(root, deps) {
       if (asked.get(box) === want) asked.delete(box);
       if (!current()) return;
       unpicture(box); box.replaceChildren(); box.classList.add("none");
-      if (held) box.title = ["The preview wasn’t drawn: this screen holds code.", reasonLine(held.why || []), "Open the file to take it out."].filter(Boolean).join(" "); else box.removeAttribute("title");
+      if (held) box.title = unchecked(held.why) ? ["The preview wasn’t drawn: Claudesign couldn’t check this screen."] : [`The preview wasn’t drawn${damaged(held.why) ? "" : ": this screen holds code"}.`, reasonLine(held.why || []), "Open the file to take it out."].filter(Boolean).join(" "); else box.removeAttribute("title");
       pictured(box);
     };
     deps.thumbnail(box.dataset.ref).then((t) => {

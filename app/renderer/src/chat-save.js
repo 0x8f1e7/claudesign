@@ -1,4 +1,4 @@
-// A chat kept on the server message by message (Canvas, 2026-12-22; the chat save contract, approved by the coordinator).
+// A chat kept on the server message by message (Canvas, 2026-12-22; the chat save contract).
 //
 // Each message has an id from its first save that never changes. A write sends only what is new or changed since the server
 // last said it holds it (`put`), and the server merges by id; the whole chat is never sent again. One outbox per chat (a file's,
@@ -113,7 +113,7 @@ export function makeChatSaver(deps) {
       else if (b.want.get(data.id)?.text !== text) b.want.set(data.id, { data, text });
     }
     // No message is ever taken out of a chat today, so none is deleted on the server. A feature that removes one would add a
-    // `drop: [ids]` here and in the contract (coordinator, 2026-12-22, “no delete now”).
+    // `drop: [ids]` here and in the contract (2026-12-22, “no delete now”).
     return pending(b);
   }
   /** The batches of what waits, in the chat's order: at most `cap` bytes of body each; a message bigger than that goes alone. */

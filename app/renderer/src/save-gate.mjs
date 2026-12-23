@@ -24,6 +24,7 @@ const LINES = {
   handler: "Some of its layers run code when they’re clicked, loaded or changed.",
   address: "It has a link that runs code instead of opening a page.",
   style: "Its styles hold code.",
+  record: "A change made to a component on this screen can’t be read.",
   // The round check's "unsure" (Model, 5f7f86f: the server's text rule cannot be sure no save and open turns text into markup).
   // Shell has no card line for it; this one is the frontend's, in the words of the `changes` line, for ux review (W3: never empty).
   unsure: "Some of its text could read as code when it’s opened, so Claudesign can’t be sure what it holds.", // ux ruling 2026-12-15
@@ -63,9 +64,12 @@ export function gateScreen(doc, html, write, { join = true } = {}) {
   if (c.ok) return { html };
   if (c.why.length !== 1 || c.why[0] !== "words") return { why: c.why }; // words with another key: nothing is joined, the other refuses
   if (!join || write() !== html) return { later: true }; // a text is edited, or the screen moved on since: the next save joins it
-  joinWords(doc);
+  const was = [];
+  joinWords(doc, was);
   const again = write(), d = roundCheck(again);
-  return d.ok ? { html: again, joined: true } : { why: d.why };
+  if (d.ok) return { html: again, joined: true };
+  for (const [n, text] of was) if ("data" in n) n.data = text; else n.value = text; // refused all the same: the document as it was
+  return { why: d.why };
 }
 
 /** The gate for markup coming onto the canvas from the disk (Inspect › History's restore): { html } to put in, the words joined
@@ -101,7 +105,7 @@ export const HELD_FIRST = "Take the code out first.";
 export const HELD_SHORT = "Holds code";
 export const HELD_DELETE = "Screens can’t be deleted on the canvas. Take the code out to work on this one.";
 const HELD_WORDS = "Some of its text reads as code to Claudesign, though it isn’t.";
-const HELD_ORDER = ["changes", "encoding", "element", "handler", "address", "style", "words", "unsure"]; // WHY's order, unsure as Model exports it
+const HELD_ORDER = ["changes", "encoding", "element", "handler", "address", "style", "record", "words", "unsure"]; // WHY's order, unsure as Model exports it
 /** The card's reason lines for a held screen's why: one per key, in WHY's order, each once; `changes` and `unsure` only when they
  *  are the sole reason besides `words` (§3). Keys the card does not know are left out (W3). */
 export function heldReasons(why = []) {

@@ -3,7 +3,7 @@
 // dictation) composes only in a focused text field, so a word typed in that window came as raw keys (“Vieejt”). The page focuses
 // this field instead (from the press itself when a press opens the text, so a word composed at once after it lands; 2026-12-22): what is composed in it joins the ordered hold as text with no keydown, and the keys pressed in it are held
 // as on the page. A composition open when the frame is ready keeps the keyboard here until it ends, so a word is never split
-// across the two documents. As in a native text field on macOS (the coordinator, 2026-12-20): a press mid-composition commits
+// across the two documents. As in a native text field on macOS (2026-12-20): a press mid-composition commits
 // the word as composed so far (shut(true)); only Esc cancels it, and Esc also ends the editing (esc). The field always ends empty; nothing of it reaches a save, the markup or a model (D3, C8).
 // Nothing is drawn (L3, F2): 1 × 1 px, transparent (styles.css, #ime-catch).
 

@@ -69,7 +69,7 @@ const STEP_KINDS = ["read", "add", "change", "link", "review", "search"]; // sea
  *  and Build add a screen, Link links, and anything else (Change, Fix) changes one. */
 export const kindOfLabel = (label) => { const w = String(label || "").trim().split(/\s+/)[0]; return /^(Add|Copy|Build)$/.test(w) ? "add" : w === "Link" ? "link" : "change"; };
 
-/** One search or one look read alone: the past of its live words (readingWords), not "Read a search of…" (coordinator, 2026-12-16). */
+/** One search or one look read alone: the past of its live words (readingWords), not "Read a search of…" (2026-12-16). */
 const ONE_PART = { "a search of the design system": "Searched the design system", "a look through the components": "Looked through the components", "a look through the design system": "Looked through the design system" };
 /** "Read: the Button component, the tokens and 12 more.": the parts read, once each, in order, the first 30. */
 const readLine = (parts) => `Read: ${parts.slice(0, 30).join(", ")}${parts.length > 30 ? ` and ${parts.length - 30} more` : ""}.`;

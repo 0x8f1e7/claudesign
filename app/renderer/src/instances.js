@@ -152,7 +152,10 @@ export const isPlaceholder = (el) => el.hasAttribute(INSTANCE) && !el.hasAttribu
  *  It isn't filled or followed from its component over what it holds (D4, F6): left as written, said once per open, and the
  *  designer detaches it or replaces it with the component (ux, 2026-12-21). isPlaceholder stays as it is; its callers ask this.
  *  body: its component's body, when known. A component whose body is words alone fills a wrap with words alone, which is that
- *  component's instance, not words of its own. */
+ *  component's instance, not words of its own.
+ *  An instance standing in the own layers is one of them, filled or not: it is a part of this one only when its key is one of the
+ *  component's. Every Baker has written a key on each part, so one without is a hand's or a model's. A wrap that holds keyed
+ *  parts alone, or nothing but instances with nothing of their own, has no layers of its own: it is filled and followed. */
 /** A design system's instance saved before Baker stored its own changes (no data-bk-overrides at all): its look as written is
  *  its own, so an open and an export leave it as it is and never fill it from the file's copy, and its next save stores what it
  *  differs in as its overrides (app.js writeOutComponents). A model's change made in place is kept the same way (owner, 2026-12-22,
@@ -166,8 +169,11 @@ const noneStored = (v) => {
 };
 export function hasOwnContent(el, body = null) {
   if (!el.hasAttribute(INSTANCE) || el.hasAttribute(OF)) return false;
-  const keyedIn = (n) => [...n.children].some((c) => c.hasAttribute(OF) || keyedIn(c));
+  const isPart = (key) => key != null && keyed(body).has(rekey(body)(key));
+  const keyedIn = (n) => [...n.children].some((c) => (body && c.hasAttribute(INSTANCE) ? isPart(c.getAttribute(OF)) : c.hasAttribute(OF) || keyedIn(c)));
   if (keyedIn(el)) return false;
+  const kids = [...el.children], words = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+  if (body && kids.length && (kids.every((n) => n.hasAttribute(OF)) || (!words && kids.every((n) => n.hasAttribute(OF) || (n.hasAttribute(INSTANCE) && !n.hasAttribute(OVERRIDES) && !hasOwnContent(n)))))) return false;
   if (el.firstElementChild) return true;
   return !!el.textContent.trim() && !(body && !body.firstElementChild);
 }
@@ -215,10 +221,61 @@ function rekey(body) {
   return (key) => { if (now.has(key)) return key; then ||= keyed(body, true); return byEl.get(then.get(key)) ?? key; };
 }
 
+/** The parts of the instances inside an instance or a component, from its own parts by key: each by its way in, "the inner instance's key/its own key"
+ *  (no key holds a "/"). An inner instance that is another component's, or shows another variant, isn't the same part. */
+function innerParts(parts) {
+  const out = new Map(), into = (way, el) => { for (const c of el.children) { const own = c.getAttribute(OF), k = `${way}/${own}`; if (own && !out.has(k)) out.set(k, c); into(own && c.hasAttribute(INSTANCE) ? k : way, c); } };
+  for (const [k, el] of parts) if (el.hasAttribute(INSTANCE)) into(k, el);
+  return out;
+}
+/** Whether a component (its body) has the part an inner change is recorded for. */
+export const hasInner = (body, key) => innerParts(keyed(body)).has(key);
+const sameKind = (a, b) => [INSTANCE, VARIANT].every((n) => (a.closest(`[${INSTANCE}]`)?.getAttribute(n) ?? null) === (b.closest(`[${INSTANCE}]`)?.getAttribute(n) ?? null));
+/** What an instance shows of its own on the instances inside it, against its component as the instance was written from it (then), by the
+ *  names the parts have in the component now (body): a part named since is the one in the same place. */
+function innerOwn(wrap, then, body) {
+  if (!wrap.querySelectorAll(`[${INSTANCE}]`).length) return {}; // none inside it
+  const own = innerChanges(wrap, keyed(then), rekey(then), {});
+  if (then === body || !Object.keys(own).length) return own;
+  const a = [...innerParts(keyed(then))], b = [...innerParts(keyed(body))], as = new Map(a.length === b.length && a.every(([, el], i) => el.localName === b[i][1].localName) ? a.map(([k], i) => [k, b[i][0]]) : []);
+  return Object.fromEntries(Object.entries(own).map(([k, o]) => [as.get(k) ?? k, o]));
+}
+/** On the instances inside an instance: each part of theirs by its way in, compared as the component shows it (then, by key). */
+function innerChanges(wrap, then, named, kept, inside = innerParts(then)) {
+  const out = {};
+  if (inside.size) for (const [k, el] of innerParts([...wrap.querySelectorAll(`[${OF}]`)].filter((el) => ownerOf(el) === wrap).map((el) => [named(el.getAttribute(OF)), el]))) {
+    const was = inside.get(k), o = was && sameKind(el, was) ? ownOf(el, was, false, kept[k]) : {};
+    if (Object.keys(o).length) out[k] = o;
+  }
+  return out;
+}
+
 /** The element of a component (its body) that an instance's element of this key (data-bk-of) is, or null: what its link is
  *  read against (component links spec, 2026-12-17, §3). */
 export const partByKey = (body, key) => keyed(body).get(rekey(body)(key)) || null;
 
+/** What a part has of its own against the component's: its words, attributes, style and classes. top: the instance's own element. */
+function ownOf(el, was, top = false, mine = null) {
+  const o = {};
+  const unput = mine && (typeof mine.text === "string" || Array.isArray(mine.lines)) && !takesWords(was.localName, mine);
+  if (unput) { // words the layer doesn't take are put on nothing (fillInstance): kept as recorded (D4)
+    if (typeof mine.text === "string") o.text = mine.text;
+    if (Array.isArray(mine.lines)) o.lines = mine.lines;
+  } else if (onlyText(el) && onlyText(was)) {
+    const a = linesOf(el), b = linesOf(was);
+    if (a.length !== b.length || a.some((l, i) => l !== b[i])) { if (a.length > 1) o.lines = a; else o.text = a[0]; }
+  }
+  const attrs = {}, perName = (n) => n === "style" || n === "class";
+  for (const a of el.attributes) if (ownAttr(a.name) && plainName(a.name) && !perName(a.name) && was.getAttribute(a.name) !== a.value) attrs[a.name] = a.value;
+  for (const a of was.attributes) if (ownAttr(a.name) && plainName(a.name) && !perName(a.name) && !el.hasAttribute(a.name)) attrs[a.name] = null;
+  if (Object.keys(attrs).length) o.attrs = attrs;
+  // style by declaration and class by name (Q1): the instance's own element leaves out where it sits in its screen (ruling 2).
+  const style = styleDiff(el.getAttribute("style") || "", was.getAttribute("style") || "", top);
+  if (Object.keys(style).length) o.style = style;
+  const classes = classDiff(el.getAttribute("class") || "", was.getAttribute("class") || "");
+  if (classes) o.classes = classes;
+  return o;
+}
 /** The overrides an instance carries: as recorded, or, given the component as it was when the instance was last
  *  written, everything the instance now differs from it in. One that was never filled (a model's, on a screen opened by taking its
  *  code out) shows nothing to compare: it has what is recorded, so a save doesn't lose it (D4). */
@@ -234,30 +291,15 @@ export function overridesOf(wrap, before) {
     if (el !== wrap && ownerOf(el) !== wrap) continue; // a nested instance keeps its own
     const k = el === wrap ? rootKey : el.getAttribute(OF), id = named(k), was = then.get(id);
     if (!was) { if (kept[k]) out[k] = kept[k]; continue; }
-    const o = {};
-    const mine = kept[k] || kept[id], unput = mine && (typeof mine.text === "string" || Array.isArray(mine.lines)) && !takesWords(was.localName, mine);
-    if (unput) { // words the layer doesn't take are put on nothing (fillInstance): kept as recorded (D4)
-      if (typeof mine.text === "string") o.text = mine.text;
-      if (Array.isArray(mine.lines)) o.lines = mine.lines;
-    } else if (onlyText(el) && onlyText(was)) {
-      const a = linesOf(el), b = linesOf(was);
-      if (a.length !== b.length || a.some((l, i) => l !== b[i])) { if (a.length > 1) o.lines = a; else o.text = a[0]; }
-    }
-    const attrs = {}, perName = (n) => n === "style" || n === "class";
-    for (const a of el.attributes) if (ownAttr(a.name) && plainName(a.name) && !perName(a.name) && was.getAttribute(a.name) !== a.value) attrs[a.name] = a.value;
-    for (const a of was.attributes) if (ownAttr(a.name) && plainName(a.name) && !perName(a.name) && !el.hasAttribute(a.name)) attrs[a.name] = null;
-    if (Object.keys(attrs).length) o.attrs = attrs;
-    // style by declaration and class by name (Q1): the instance's own element leaves out where it sits in its screen (ruling 2).
-    const style = styleDiff(el.getAttribute("style") || "", was.getAttribute("style") || "", el === wrap && layer);
-    if (Object.keys(style).length) o.style = style;
-    const classes = classDiff(el.getAttribute("class") || "", was.getAttribute("class") || "");
-    if (classes) o.classes = classes;
+    const o = ownOf(el, was, el === wrap && layer, kept[k] || kept[id]);
     if (Object.keys(o).length) out[id] = o;
   }
+  const inside = innerParts(then);
+  Object.assign(out, innerChanges(wrap, then, named, kept, inside));
   // An override kept for a part the component (as it was) hasn't got, and the instance shows none of: kept as written, never
   // read away (D4, C8). It names no part, so nothing of it is applied (fillInstance) and nothing is guessed onto another one.
   const shown = new Set([...wrap.querySelectorAll(`[${OF}]`)].filter((el) => ownerOf(el) === wrap).map((el) => el.getAttribute(OF)));
-  for (const [k, o] of Object.entries(kept)) if (!(k in out) && !(named(k) in out) && !then.has(named(k)) && !shown.has(k) && k !== rootKey) out[k] = o;
+  for (const [k, o] of Object.entries(kept)) if (!(k in out) && !(named(k) in out) && !then.has(named(k)) && !inside.has(k) && !shown.has(k) && k !== rootKey) out[k] = o;
   return out;
 }
 
@@ -266,8 +308,12 @@ export function overridesOf(wrap, before) {
  *  wrapped (Q-a). Returns { el, lost }: the instance's element (a new one when its tag had to change: the layer form takes the
  *  top element's tag, and a wrap is a div), and the component's layer ids an override was kept for that the component no
  *  longer has. */
-export function fillInstance(wrap, body, overrides = {}, { form = null } = {}) {
+export function fillInstance(wrap, body, overrides = {}, { form = null, open = null } = {}) {
   const doc = wrap.ownerDocument, named = rekey(body), was = formOf(wrap, body), nested = nestedIn(wrap);
+  // open (the component as the instance was written from it): words an older Baker left in the markup alone, on the instances inside, are kept
+  // (D4), and nothing is written for them: the next save stores them.
+  const inner = open && was !== "placeholder" ? innerOwn(wrap, open, body) : {}, stored = wrap.getAttribute(OVERRIDES), more = Object.keys(inner).some((k) => !(k in overrides));
+  overrides = { ...inner, ...overrides };
   let to = form || (was === "placeholder" ? "wrap" : was);
   if (to === "layer" && !rootOf(body)) to = "wrap";
   overrides = Object.fromEntries(Object.entries(overrides).map(([id, o]) => [named(id), o]));
@@ -303,7 +349,7 @@ export function fillInstance(wrap, body, overrides = {}, { form = null } = {}) {
   // (a first write-out put it after the style and the next fill moved it, so a re-read dropped the screen's undo steps: C7).
   if (!el.hasAttribute(OVERRIDES)) el.setAttribute(OVERRIDES, "");
   const seen = new Set(), held = new Set();
-  for (const [id, part] of parts) {
+  for (const [id, part] of [...parts, ...innerParts(parts)]) {
     seen.add(id);
     const o = overrides[id];
     if (!o) continue;
@@ -324,6 +370,7 @@ export function fillInstance(wrap, body, overrides = {}, { form = null } = {}) {
   // doesn't take (takesWords), included: it is applied to nothing and said (lost), never dropped by a write-out (D4, C8: a fill of what is
   // filled writes the same bytes).
   if (Object.keys(overrides).length) el.setAttribute(OVERRIDES, JSON.stringify(overrides)); else el.removeAttribute(OVERRIDES);
+  if (more) { if (stored == null) el.removeAttribute(OVERRIDES); else el.setAttribute(OVERRIDES, stored); }
   return { el, lost: Object.keys(overrides).filter((id) => !seen.has(id) || held.has(id)) };
 }
 
@@ -354,7 +401,7 @@ export function detach(wrap, bodyOf = () => null) {
  *  variant hasn't got, or has as another element, keeps nothing. The two are matched by their keys (a variant frame is a copy of
  *  its main, its layer ids kept), never by a class or a name (D1). Returns the overrides kept; nothing given is written (C8). */
 export function keptAcross(overrides, from, to) {
-  const named = rekey(from), a = keyed(from), b = keyed(to), out = {};
+  const named = rekey(from), whole = (body) => { const own = keyed(body); return new Map([...own, ...innerParts(own)]); }, a = whole(from), b = whole(to), out = {};
   for (const [k, o] of Object.entries(overrides || {})) {
     const id = named(k), x = a.get(id), y = b.get(id);
     if (!x || !y || x.localName !== y.localName || !o || typeof o !== "object") continue;
@@ -371,6 +418,15 @@ export function keptAcross(overrides, from, to) {
     if (Object.keys(keep).length) out[k] = keep;
   }
   return out;
+}
+
+/** Overrides as another body of the same component keys them: from, and to, which is from with its layers named, its instances filled and nothing else moved.
+ *  Matched by place, and only when the two have the same parts in the same order: nothing is guessed. */
+export function keysAs(overrides, from, to) {
+  const a = [...keyed(from)], b = [...keyed(to)], named = rekey(from);
+  if (a.length !== b.length || a.some(([, el], i) => el.localName !== b[i][1].localName && !el.hasAttribute(INSTANCE))) return overrides;
+  const now = new Map(a.map(([k], i) => [k, b[i][0]]));
+  return Object.fromEntries(Object.entries(overrides).map(([k, o]) => [now.get(named(k)) ?? k, o]));
 }
 
 /** The instances in a document, of one component or of any, outermost first; none inside the component itself. */

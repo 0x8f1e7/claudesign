@@ -9,6 +9,7 @@
 // behind it counts the same. The ChatGPT Site no longer counts here: its export carries the file's pictures and lists what it
 // couldn't show (exportFlow's missing), said in Shell's words (missing-words.mjs siteLine).
 
+import { cut28, SITE_MORE } from "./renderer/src/missing-words.mjs";
 import { PICTURE_PATH, PICTURE_NAME } from "./pictures.mjs"; // Canvas's address and name rule, one with the store, ⌘E, a save and the zip
 
 // The two forms of a file's own picture's address.
@@ -140,8 +141,28 @@ export function leftOutSentence(left) {
   return `${n} ${n === 1 ? kind : kinds} ${n === 1 ? "is" : "are"} missing on the canvas, because Claudesign doesn’t send a file’s own ${kinds} yet: ${list}.`;
 }
 
-/** A finished sync's result, with the sentence after it (one space), or as it was when nothing was left out. */
+/** The texts that show as their component's on the canvas (instance-fill.mjs wordsInside; ux, 2026-12-23), at most `most` of them named,
+ *  the rest counted. words: [{ word, component, screen }]; one with no component or screen is passed over (W3). */
+export function wordsSentence(words, most = 3) {
+  const all = (Array.isArray(words) ? words : []).filter((w) => w?.component?.trim() && w.screen?.trim()), times = new Map();
+  for (const w of all) {
+    const [word, component, screen] = [w.word, w.component, w.screen].map((v) => cut28(v.replace(/\s+/g, " ").trim(), true));
+    const said = `${word ? `“${word}”` : "An empty text"} in ${component} on “${screen}”`;
+    times.set(said, (times.get(said) || 0) + 1);
+  }
+  if (!all.length) return "";
+  const shown = [...times].slice(0, most), more = all.length - shown.reduce((n, [, k]) => n + k, 0), one = all.length === 1;
+  const list = [...shown.map(([said, k]) => (k > 1 ? `${said} (${k} times)` : said)), ...(more ? [`${more} more`] : [])];
+  return `${all.length} ${one ? "text is" : "texts are"} different on the canvas: ${list.length === 1 ? list[0] : `${list.slice(0, -1).join(", ")} and ${list.at(-1)}`}. ${one ? "It shows its component’s text" : "They show their components’ text"} there. To keep ${one ? "it" : "them"}, detach ${one ? `that ${cut28(all[0].component.trim(), true)}` : "those instances"} in Claudesign, then sync again.`;
+}
+
+/** A finished sync's result, with its sentences after it, or as it was when nothing was left out: the texts first, then the pictures.
+ *  With texts it keeps to the 400 characters a result line has (destinations/index.mjs): fewer are named, and pictures there is no
+ *  room for end in the Site's close (F6). */
 export function withLeftOut(message, left) {
-  const said = leftOutSentence(left);
-  return said ? `${message} ${said}` : message;
+  const said = leftOutSentence(left), whole = (v) => (said ? `${v} ${said}` : v);
+  if (!wordsSentence(left?.words)) return whole(message);
+  const tries = [3, 2, 1].map((most) => `${message} ${wordsSentence(left.words, most)}`), room = said ? 399 - SITE_MORE.length : 400;
+  const line = tries.find((v) => v.length <= room) ?? tries.at(-1);
+  return whole(line).length <= 400 ? whole(line) : said ? `${line} ${SITE_MORE}` : line;
 }

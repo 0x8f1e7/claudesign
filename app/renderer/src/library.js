@@ -546,7 +546,7 @@ export const setDrawn = (flow, name, d) => { if (d) stateOf(flow).drawn.set(name
  *  no copy of it yet, else the file's copy; null when neither (a missing copy, part 2). Never the system's main now (4A). */
 export const systemMainOf = (flow, name) => { const st = stateOf(flow), d = st.drawn.get(name), c = st.copies[name]; return d && d.version !== c?.version ? d : c || null; };
 /** Before a save writes its screens: the server takes, as the file's copy, each system component the screens use that was
- *  drawn from a version the file hasn't got (a first insert). Never throws. Resolves Map(screen → why) of the screens that
+ *  drawn from a version the file hasn't got (a first insert). Throws only when another file is at its address now (the answer in `res`, as a save's). Resolves Map(screen → why) of the screens that
  *  hold a system instance whose copy isn't in the file after it: they are refused (the disk keeps their last good file); the
  *  others are written. Nothing to take sends nothing (V11). While a component's screens disagree (earlierOn), the file keeps its
  *  copy: nothing is taken for it, and only the screens saved that hold the newer version are refused, each with MIXED_WORDS.one;
@@ -571,14 +571,17 @@ export async function takeSystemCopies(flow, work) {
   const reasons = new Map(); // name → the server's reason for refusing it (§1.3); none: no answer, said as `kept`
   if (Object.keys(want).length) {
     let taken = [];
-    try {
-      const res = await deps.post("/api/system-components/take", { flow, take: want });
+    for (const mark of new Set([...uses.keys()].map((s) => s.mark))) try { // the mark each screen was read with goes along, as with its save: nearly always one, so one request
+      const names = Object.keys(want).filter((name) => [...uses].some(([s, has]) => s.mark === mark && has.includes(name)));
+      if (!names.length) continue;
+      const res = await deps.post("/api/system-components/take", { flow, take: Object.fromEntries(names.map((name) => [name, want[name]])), ...(mark && { mark }) });
+      if (res?.headers?.get("x-baker-reason") === "replaced") throw Object.assign(new Error("replaced"), { res });
       if (res?.ok) {
-        const body = await res.json(); taken = Array.isArray(body?.taken) ? body.taken : [];
+        const body = await res.json(); if (Array.isArray(body?.taken)) taken = [...taken, ...body.taken];
         for (const r of Array.isArray(body?.refused) ? body.refused : []) if (r && typeof r.name === "string" && Object.hasOwn(INSERT_WORDS.refused, r.reason)) reasons.set(r.name, r.reason);
         if ([...reasons.values()].includes("changed")) deps.changed(flow); // the notice comes back, the review with the newer After (part 2 §1.3)
       }
-    } catch {}
+    } catch (e) { if (e?.res) throw e; }
     for (const name of Object.keys(want)) {
       if (taken.includes(name)) { const { markup, version } = asked.get(name); st.copies[name] = { markup, version }; } // the version asked for, whatever is drawn by now (an Update undone meanwhile: nothing is)
       else lost.add(name);

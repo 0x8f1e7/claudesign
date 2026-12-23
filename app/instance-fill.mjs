@@ -27,7 +27,7 @@ function moduleUrl(file) {
   return url;
 }
 const I = await import(moduleUrl("instances.js")), L = await import(moduleUrl("layers.js"));
-const { INSTANCE, VARIANT, OVERRIDES, partByKey, fillInstance, overridesOf, isPlaceholder, hasOwnContent, lookAsWritten } = I;
+const { INSTANCE, VARIANT, OVERRIDES, partByKey, fillInstance, overridesOf, isPlaceholder, hasOwnContent, lookAsWritten, hasInner } = I;
 /** A linked instance of the file's design system's component carries data-bk-src="system" (canvas-ds-library-contract.md §2,
  *  owner 2026-12-20, 3C): it is filled only from the file's copy, never from a frame; one without it only from a frame. */
 export const { SRC } = I;
@@ -100,6 +100,7 @@ class Element_ extends Node_ {
   replaceChildren(...nodes) { for (const n of this.childNodes) n.parentNode = null; this.childNodes = []; this.append(...nodes); }
   replaceWith(...nodes) { const p = this.parentElement; super.replaceWith(...nodes); p?.touch(); }
   remove() { const p = this.parentElement; super.remove(); p?.touch(); }
+  querySelectorAll(selector) { const m = /^\[([^\]=\s]+)\]$/.exec(selector); if (!m) throw new Error(`instance-fill: selector not supported: ${selector}`); const out = [], walk = (el) => { for (const c of el.children) { if (c.hasAttribute(m[1])) out.push(c); walk(c); } }; walk(this); return out; }
   closest(selector) { const m = /^\[([^\]=\s]+)\]$/.exec(selector); if (!m) throw new Error(`instance-fill: selector not supported: ${selector}`); for (let n = this; n && n.nodeType === 1; n = n.parentNode) if (n.hasAttribute(m[1])) return n; return null; }
   /** The elements inside it that have an attribute, in document order: [name] only, as closest. */
   querySelectorAll(selector) { const m = /^\[([^\]=\s]+)\]$/.exec(selector), out = []; if (!m) throw new Error(`instance-fill: selector not supported: ${selector}`); const walk = (el) => { for (const c of el.children) { if (c.hasAttribute(m[1])) out.push(c); walk(c); } }; walk(this); return out; }
@@ -284,7 +285,7 @@ export function untakenIn(html, { file, frames = [], htmlOf, rule = {}, copies =
  * over them, D4); lost: [{ name, n }] the overrides an instance asked of a part its component doesn't have, put on no other part.
  * Said by no one here: its caller reads them (F6).
  */
-export function drawInstances(html, { file, frames = [], htmlOf, rule = {}, copies = {} }) {
+export function drawInstances(html, { file, frames = [], htmlOf, rule = {}, copies = {}, inside = [file] }) {
   const at = bodyRange(html);
   if (!at || !html.includes(INSTANCE)) return { html, filled: 0, followed: 0, held: [], lost: [] };
   L.useLayerRule(rule.layers, rule.standIn); // the system's rule, for keys written before texts had ids (instances.js rekey)
@@ -293,7 +294,9 @@ export function drawInstances(html, { file, frames = [], htmlOf, rule = {}, copi
   const instancesIn = () => { const out = []; const walk = (el) => { for (const c of el.children) { if (c.hasAttribute(INSTANCE)) out.push(c); walk(c); } }; walk(body); return out; }; // in document order, as querySelectorAll
   const all = instancesIn();
   if (!all.length) return { html, filled: 0, followed: 0, held: [], lost: [] };
-  const { sourceOf, masterBody } = sourcesOf({ file, frames, htmlOf, copies });
+  // A component's own instances first, as the page has them at the open: what shows it is written from it as it is drawn (inside: never one in itself).
+  const drawnOf = (f) => { const t = htmlOf(f); return t == null || inside.includes(f) ? t : drawInstances(t, { file: f, frames, htmlOf, rule, copies, inside: [...inside, f] }).html; };
+  const { sourceOf, masterBody } = sourcesOf({ file, frames, htmlOf: drawnOf, copies }), disk = sourcesOf({ file, frames, htmlOf, copies }); // disk: a component as what shows it was written from it
   const changed = new Map(); // the element now in a drawn instance's place → its source range
   const mark = (wrap, el) => { const range = changed.get(wrap) || (wrap.from != null ? [wrap.from, wrap.to] : null); changed.delete(wrap); if (range) changed.set(el, range); };
   let filled = 0, followed = 0;
@@ -303,7 +306,7 @@ export function drawInstances(html, { file, frames = [], htmlOf, rule = {}, copi
   for (const wrap of all) {
     const master = sourceOf(wrap), mbody = masterBody(master);
     if (!mbody) continue;
-    if (hasOwnContent(wrap, mbody) && !wrap.parentElement?.closest(`[${INSTANCE}]`)) { held.push({ name: wrap.getAttribute(INSTANCE) }); continue; }
+    if (hasOwnContent(wrap, mbody)) { if (!wrap.parentElement?.closest(`[${INSTANCE}]`)) held.push({ name: wrap.getAttribute(INSTANCE) }); continue; } // inside another one it is kept too, as on the page, and counts with that one
     if (!isPlaceholder(wrap)) continue;
     const put = fillInstance(wrap, mbody, overridesOf(wrap, null), { form: "layer" });
     mark(wrap, put.el); filled++; lose(wrap, put.lost.length, put.el);
@@ -311,19 +314,43 @@ export function drawInstances(html, { file, frames = [], htmlOf, rule = {}, copi
   // app.js followComponents: every instance (not one inside another) written out again from its frame as saved, in the form it is
   // in; one whose markup comes out the same (or differs only in the white space at its edges) keeps its own nodes.
   for (const wrap of instancesIn()) {
+    let top = wrap; while (top.parentNode) top = top.parentNode;
+    if (top !== body) continue; // it stood inside an instance drawn anew above, which has its own in its place: its range is that one's
     const master = sourceOf(wrap), mbody = masterBody(master);
     if (!mbody || isPlaceholder(wrap) || hasOwnContent(wrap, mbody) || wrap.parentElement?.closest(`[${INSTANCE}]`) || lookAsWritten(wrap)) continue; // saved before its own changes were stored: kept (instances.js)
     const was = wrap.outerHTML, edges = edgeless(wrap), kids = [...wrap.childNodes];
-    const filledNow = fillInstance(wrap, mbody, overridesOf(wrap, null)), put = filledNow.el; // in the form it is in: nothing is converted (C8, Q-c)
+    const filledNow = fillInstance(wrap, mbody, overridesOf(wrap, null), { open: disk.masterBody(disk.sourceOf(wrap)) }), put = filledNow.el; // in the form it is in: nothing is converted (C8, Q-c)
     lose(wrap, filledNow.lost.length); // kept in its overrides, applied to no part, whether or not anything else follows
     if (put.outerHTML === was || (put === wrap && edgeless(put) === edges)) { if (put === wrap) wrap.replaceChildren(...kids); else if (changed.has(wrap)) mark(wrap, put); continue; }
     mark(wrap, put); followed++;
   }
   if (!changed.size) return { html, filled, followed, held, lost };
-  // Each drawn instance in place of its source range; one inside another drawn one goes with it.
-  const ranges = [...changed].filter(([el]) => { for (let n = el.parentNode; n && n !== body; n = n.parentNode) if (changed.has(n)) return false; return true; })
+  // Each drawn instance in place of its source range; one inside another drawn one goes with it, and one whose place was drawn over has none.
+  const ranges = [...changed].filter(([el]) => { let n = el.parentNode; for (; n && n !== body; n = n.parentNode) if (changed.has(n)) return false; return n === body; })
     .sort(([, a], [, b]) => b[0] - a[0]);
   let out = inner;
   for (const [el, [from, to]] of ranges) out = out.slice(0, from) + el.write(escDrawn) + out.slice(to);
-  return { html: html.slice(0, at.from) + out + html.slice(at.to), filled, followed, held, lost };
+  return { html: html.slice(0, at.from) + out + html.slice(at.to), filled, followed, held, lost, whole: around(inner) === around(out) };
+}
+/** The texts a screen has of its own on the instances inside its components' instances: [{ word, component }], the component the outermost
+ *  one's. The Claude canvas draws each instance from its component's board, with a place for what is changed on the component's own
+ *  parts only (design-canvas.mjs), so these show there as the component has them. A system's instance is sent as it stands. */
+export function wordsInside(html, { file, frames = [], htmlOf, rule = {}, copies = {} }) {
+  if (!html.includes(INSTANCE)) return [];
+  L.useLayerRule(rule.layers, rule.standIn);
+  const { sourceOf, masterBody } = sourcesOf({ file, frames, htmlOf, copies }), out = [];
+  const walk = (el) => { for (const c of el.children) {
+    if (!c.hasAttribute(INSTANCE)) { walk(c); continue; }
+    const body = c.hasAttribute(SRC) ? null : masterBody(sourceOf(c));
+    if (body && !hasOwnContent(c, body)) for (const [key, o] of Object.entries(overridesOf(c, body))) if (key.includes("/") && hasInner(body, key) && (typeof o?.text === "string" || Array.isArray(o?.lines))) out.push({ word: o.text ?? o.lines.join(" "), component: c.getAttribute(INSTANCE) });
+  } };
+  walk(bodyOf(html));
+  return out;
+}
+/** What stands around a screen's outermost instances, as its markup has it: a drawing changes nothing of it. When it did, for whatever
+ *  cause, the drawn screen is not the designer's (whole: false), and an export refuses it by name (F6). */
+function around(markup) {
+  const cuts = [], walk = (el) => { for (const c of el.children) c.hasAttribute(INSTANCE) ? cuts.push(c) : walk(c); };
+  walk(bodyFromMarkup(markup));
+  return cuts.reduceRight((t, c) => `${t.slice(0, c.from)}\0${t.slice(c.to)}`, markup);
 }

@@ -4,6 +4,7 @@
 /chatgpt.json
 /chatgpt.json.*
 /models.json
+/.models.json.*.tmp
 /files/
 /profiles/
 /artifacts/

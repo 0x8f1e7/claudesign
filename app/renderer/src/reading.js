@@ -1,8 +1,16 @@
 // Reading views for a design system's technical files: a Markdown document as formatted text, a stylesheet as
 // coloured code. Both build elements from the text; nothing in the text is ever treated as markup, so a document
-// cannot bring a script, a style or a picture from outside with it. A link is kept only if it is a plain web address.
+// cannot bring a script, a style or a picture from outside with it. A link is kept only if it is a plain web address, and not Baker's own.
 
 const el = (tag, cls, ...kids) => { const n = document.createElement(tag); if (cls) n.className = cls; n.append(...kids.filter((k) => k != null)); return n; };
+
+/** Whether a web address is the app's own. A text's link leads out to the web, so one of these is its words only. */
+export function isBaker(address, here = location) {
+  let to; try { to = new URL(address); } catch { return true; }
+  const host = to.hostname.toLowerCase().replace(/\.$/, ""), port = (u) => u.port || (u.protocol === "https:" ? "443" : "80");
+  if (port(to) !== port(here)) return host === here.hostname.toLowerCase() && !to.port && !here.port; // the shared address over http, sent on to https
+  return host === here.hostname.toLowerCase() || /(?:^|\.)localhost$/.test(host) || /^(?:127(?:\.\d+){3}|0\.0\.0\.0)$/.test(host) || /^\[(?:::1?|::ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0))\]$/.test(host);
+}
 
 /** A line's own marks: `code`, **strong**, *emphasis*, [text](address). links false: a link is its words only, never an element
  *  that opens anything (the research card, D10). */
@@ -14,7 +22,7 @@ function inlineOf(text, links = true) {
     if (m[1] != null) out.push(el("code", "", m[1]));
     else if (m[2] != null) out.push(el("strong", "", m[2]));
     else if (m[3] != null) out.push(el("em", "", m[3]));
-    else if (links && /^https?:\/\//i.test(m[5])) { const a = el("a", "", m[4]); a.href = m[5]; a.target = "_blank"; a.rel = "noopener noreferrer"; out.push(a); }
+    else if (links && /^https?:\/\//i.test(m[5]) && !isBaker(m[5])) { const a = el("a", "", m[4]); a.href = m[5]; a.target = "_blank"; a.rel = "noopener noreferrer"; out.push(a); }
     else out.push(m[4]);
     at = re.lastIndex;
   }

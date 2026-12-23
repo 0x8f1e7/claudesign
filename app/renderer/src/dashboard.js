@@ -101,6 +101,23 @@ function copiesPicturesSaid(made) {
   };
 }
 
+// ── A file whose list of pages or screens can't be used (found fault, 2026-12-22; ux's ruling): its card's words ──
+// /api/flows gives only the card's `state`; the sentence is built here with the server's words for an open (dev-server.mjs,
+// listsSaid, kind "open"), so the card's tooltip and the press's toast say what the open itself would. One table: change both.
+const LISTS_CANT = { "pages-unreadable": "pages", "screens-unreadable": "screens", "both-damaged": "pages and screens", "pages-damaged": "pages", "screens-damaged": "screens" };
+const CANT_OPEN = "Can’t be opened"; // in the card's subline in place of “Edited …”, and in the list's Design system column
+/** Why the file `name` can't be opened, for a card's `state`, as one sentence; "" for a healthy card. A state this page doesn't
+ *  know still can't be opened, and says only that (W3). */
+function cantOpenSaid(state, name) {
+  if (!state || typeof state !== "string") return "";
+  const list = LISTS_CANT[state];
+  if (!list) return `“${name}” can’t be opened.`;
+  if (state === "both-damaged") return `“${name}” can’t be opened. Its lists of pages and screens are damaged, so Claudesign can’t tell what it holds. Claudesign left the file as it is.`;
+  if (state.endsWith("-unreadable")) return `“${name}” can’t be opened. Claudesign isn’t allowed to read its list of ${list}. Check that this Mac lets Claudesign read the files folder, then try again.`;
+  return `“${name}” can’t be opened. Its list of ${list} is damaged, so Claudesign can’t tell ${list === "pages" ? "which pages and frames it has" : "which screens it has or their order"}. Claudesign left the file as it is.`;
+}
+// ── end of the card's words ──
+
 /** deps: { h, projects(), recents(), thumbnail(ref) → { iframe, width, height, dispose } | null, open(ref), newFile(projectId), newFolder(),
  *    dialog, post, getJson, refusal, notify, refresh(), busy(test) → true if a file it matches has unsaved edits or a model request
  *    at work (and says so), busyWhy(test) → "unsaved", "request" or null (app.js's busyOf: which, so a row or a dialog says it),
@@ -225,6 +242,45 @@ export function initDashboard(root, deps) {
   // A drag ends in a click on whatever is under the pointer: swallowed, so nothing opens.
   root.addEventListener("click", (e) => { if (justDragged) { e.stopPropagation(); e.preventDefault(); } }, true);
 
+  /** A press on a file's card or row: open it, or, when a list of the file's can't be used (its `state`), say why in a toast and
+   *  open nothing (ux's ruling, 2026-12-22; F6, F7): the open would only be refused. An unreadable list may be read once the Mac
+   *  lets Baker read the folder, so its toast has Try Again, as the sentence says. One press does it all (ux, 2026-12-22, F7):
+   *  Files is read again, then the file opens if its card is healthy now (this press's healthy path), its toast says the new
+   *  reason if not (Try Again again on an unreadable list), or it says the file is gone. The wait shows on the bar under the top
+   *  bar, as Undo's does (F5): Canvas's notify closes the toast at its button's press, so there is no button left to hold. A
+   *  second Try Again for the same file while one runs does nothing (busyWith).
+   *  A card drawn healthy may be out of date: the file damaged since Files was read. An open that is refused then reads Files
+   *  again (the card redraws) and says why as a press on that card would, or that the file is gone; a file still healthy says
+   *  ELSE, and Files that can't be read says so (F6; lead, 2026-12-22). The bar shows from the press to the end, and a second
+   *  press on the same file while it runs does nothing. An open that succeeds is returned as it is. */
+  function openFile(f) {
+    const title = f.title || f.name, why = f.state ? cantOpenSaid(f.state, title) : "";
+    if (!why) return busyWith(`open:${f.ref}`, null, async () => {
+      try { return await deps.open(f.ref); }
+      catch {
+        const again = await cardAgain(f.ref);
+        if (again.failed) return notify(NOT_ANSWERED);
+        if (!again.card) return notify(goneSaid(title));
+        if (again.card.state) return openFile({ ...again.card, ref: f.ref }); // the toast of a press on that card
+        return notify(ELSE);
+      }
+    });
+    const again = String(f.state).endsWith("-unreadable") ? { label: "Try Again", run: () => busyWith(`again:${f.ref}`, null, async () => {
+      const got = await cardAgain(f.ref);
+      if (got.failed) return notify(NOT_ANSWERED);
+      if (!got.card) return notify(goneSaid(title));
+      return openFile({ ...got.card, ref: f.ref }); // held on the bar until the open has ended
+    }) } : null;
+    notify(why, null, again, why); // the whole sentence in its tooltip too, when the toast cuts it (V2)
+  }
+  /** Files read again (the dashboard redraws), then a file's fresh card: { card }, null when it is gone, or { failed } when Files
+   *  couldn't be read. */
+  async function cardAgain(ref) {
+    try { await deps.refresh(); } catch { return { failed: true }; }
+    const [id, name] = ref.split("/");
+    return { card: deps.projects().find((p) => p.id === id)?.cards.find((x) => x.name === name) || null };
+  }
+  const NOT_ANSWERED = "Claudesign did not answer. Check that it is still running.", goneSaid = (title) => `“${title}” can’t be opened: it was moved or deleted.`;
   function fileCard(f) {
     // Behind its design system: the file was last saved with an older release than the system is at now.
     // An imported file whose design system this Baker does not have (Shell S1): "Needs <System>" in place of the system's
@@ -232,21 +288,23 @@ export function initDashboard(root, deps) {
     // so "behind" (measured against that one) is not said.
     const needs = f.missingSystem?.name ? h("span", { class: "needs", title: `It uses ${[f.missingSystem.name, f.missingSystem.release].filter(Boolean).join(" ")}, which this Claudesign does not have. Add it from Design systems, and the file shows with it.` }, `Needs ${f.missingSystem.name}`) : null;
     const now = deps.systemRelease?.(f.profile || f.project.profile) || "" /* the file's own design system, not its folder's */, behind = !needs && f.savedWith && now && f.savedWith !== now ? `saved with ${f.savedWith}, system is ${now}` : "";
-    const edited = [needs || (f.profileName && f.profile !== "plain" ? f.profileName : ""), f.editedAt ? `Edited ${ago(f.editedAt)}` : "", behind].filter(Boolean); // the file's own design system, first
+    // A file whose list of pages or screens can't be used: “Can’t be opened” in place of “Edited …”, the reason in its tooltip (V2).
+    const why = f.state ? cantOpenSaid(f.state, f.title || f.name) : "", cant = why ? h("span", { class: "cant-open", title: why }, CANT_OPEN) : null;
+    const edited = [needs || (f.profileName && f.profile !== "plain" ? f.profileName : ""), cant || (f.editedAt ? `Edited ${ago(f.editedAt)}` : ""), behind].filter(Boolean); // the file's own design system, first
     // Where the file is filed: said in Search and Recents (and always in a list), where files of many places sit together.
     const where = [f.project.name, ...pathOf(f.project, f.folder ?? null).map((x) => x.name)].join(" / ");
     const mixed = !!view.query.trim() || view.recents;
     // A file of the folder being shown can be dragged onto a subfolder, or onto a step of the breadcrumb.
     const drag = mixed || f.project.readOnly ? {} : { onpointerdown: (e) => startDrag(e, f) };
     if (view.layout === "list") {
-      return h("button", { class: "file-row", "data-ref": f.ref, ...drag, onclick: () => deps.open(f.ref) },
+      return h("button", { class: "file-row", "data-ref": f.ref, ...drag, onclick: () => openFile(f) },
         h("span", { class: "name" }, icon("file"), h("span", {}, f.title || f.name)), h("span", { class: "where", title: where }, where), h("span", {}, `${f.states} ${f.states === 1 ? "screen" : "screens"}`), // the whole path in its tooltip (V2)
-        needs ? h("span", { title: needs.title }, needs.textContent) : h("span", { title: behind }, [f.profileName && f.profile !== "plain" ? f.profileName : "", behind && "behind"].filter(Boolean).join(" · ") || "—"), h("span", {}, f.editedAt ? ago(f.editedAt) : "—"), moreButton(f.title || f.name));
+        cant ? h("span", { class: "cant-open", title: why }, CANT_OPEN) : needs ? h("span", { title: needs.title }, needs.textContent) : h("span", { title: behind }, [f.profileName && f.profile !== "plain" ? f.profileName : "", behind && "behind"].filter(Boolean).join(" · ") || "—"), h("span", {}, f.editedAt ? ago(f.editedAt) : "—"), moreButton(f.title || f.name));
     }
-    const thumb = h("div", { class: f.states ? "thumb" : "thumb none", "data-ref": f.ref }); // no screens: a still placeholder, no sheen (F5, F6)
-    pics.set(thumb, [f.ref, f.editedAt, f.states, f.profile || f.project.profile, now].join("|")); // drawn when it comes near (draw)
+    const thumb = h("div", why ? { class: "thumb none", "data-ref": f.ref } : { class: f.states ? "thumb" : "thumb none", "data-ref": f.ref }); // no screens, or a file that can't be opened: a still placeholder, no sheen (F5, F6)
+    pics.set(thumb, [f.ref, f.editedAt, f.states, f.profile || f.project.profile, now, f.state || ""].join("|")); // drawn when it comes near (draw); a state that changes changes it (refill)
     // The card may be kept across redraws with this one's content (keepCards): its press and drag read the file it shows now.
-    const card = h("button", { class: "file-card", "data-ref": f.ref, onpointerdown: (e) => { const x = acts.get(card); if (x.drag) startDrag(e, x.f); }, onclick: () => deps.open(acts.get(card).f.ref) },
+    const card = h("button", { class: "file-card", "data-ref": f.ref, onpointerdown: (e) => { const x = acts.get(card); if (x.drag) startDrag(e, x.f); }, onclick: () => openFile(acts.get(card).f) },
       h("span", { class: "name" }, icon("file"), h("span", {}, f.title || f.name)), h("span", { class: "sub" }, ...[mixed && where, ...edited, f.states ? "" : "No screens yet"].filter(Boolean).flatMap((x, i) => (i ? [" · ", x] : [x]))), thumb, moreButton(f.title || f.name));
     acts.set(card, { f, drag: !mixed && !f.project.readOnly });
     return card;

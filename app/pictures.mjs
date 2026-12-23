@@ -13,6 +13,7 @@
 
 import crypto from "node:crypto";
 import { runsCode, readRefs, readCss } from "./renderer/src/strip-code.mjs";
+import { svgHolds } from "./svg-read.mjs";
 import { PICTURE_NAME_SOURCE } from "./renderer/src/picture-path.mjs";
 
 /** A picture's largest size: 10 MB (decision 4). */
@@ -49,7 +50,7 @@ const INSIDE = /^(?:#|data:image\/(?:png|jpeg|gif|webp)[;,])/i;
  *  It fails closed: it reads the text, not a tree, so "href=" in words is refused too. */
 export function svgRuns(text) {
   const t = String(text);
-  if (runsCode(t)) return true;
+  if (runsCode(t) || svgHolds(t) === "code") return true;
   if (/<foreignObject[\s/>]/i.test(t) || /<!ENTITY/i.test(t) || /<!DOCTYPE[^>]*\[/i.test(t) || /<\?xml-stylesheet/i.test(t)) return true;
   const plain = readRefs(t);
   if (/attributeName\s*=\s*["']?\s*(?:[\w.-]+:)?(?:href|src|on)/i.test(plain)) return true;
@@ -76,7 +77,7 @@ export function checkPicture(bytes) {
   try { text = new TextDecoder("utf-8", { fatal: true }).decode(b); } catch { return { refuse: "type" }; }
   if (!/<svg[\s>]/.test(text)) return { refuse: "type" };
   if (svgRuns(text)) return { refuse: "code" }; // an SVG that runs is told so, whatever stands before its <svg>
-  return SVG_START.test(text) ? { kind: "svg" } : { refuse: "type" };
+  return SVG_START.test(text) && !svgHolds(text) ? { kind: "svg" } : { refuse: "type" }; // one that can't be read whole is no picture a browser draws
 }
 
 /** The slug of a file's name: its last part without its extension, accents dropped, lower case [a-z0-9] runs joined by "-". */

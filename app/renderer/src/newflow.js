@@ -161,6 +161,10 @@ export function initNewFlow(dialog, deps) {
       return r.rows || [];
     }
   }
+  // A screen's note the file's brief had no room for (extend's `unkept`), carried by the entry as `unkept`: sent with that screen's
+  // build request only, by whichever route builds it, so the build has it all the same (Shell's brief fix, owner's M6 yes 2026-12-22).
+  const hasUnkept = (row) => typeof row.unkept === "string" && row.unkept !== "";
+  const unkeptOf = (group) => { const notes = Object.fromEntries(group.filter(hasUnkept).map((x) => [x.file, x.unkept])); return Object.keys(notes).length ? { notes } : {}; };
   async function buildRows(ref, r, profile, name, entries) {
     const rows = entries.map((s) => ({ ...s, status: "waiting", note: "", why: "" }));
     const render = (done) => (r.report || deps.onProgress)(ref, { name, rows: rows.map((x) => ({ file: x.file, status: x.status, note: x.note, ...(x.why ? { why: x.why } : {}), ...(x.name ? { name: x.name } : {}) })), spent: r.spent, done, stopping: r.stop && !done, stop: () => { r.stop = true; render(false); }, ...(r.warning ? { warning: r.warning } : {}) });
@@ -190,7 +194,7 @@ export function initNewFlow(dialog, deps) {
       let res;
       try {
         for (let tries = 0; ; tries++) {
-          res = await post("/api/build/flow", { flow: ref, files: group.map((x) => x.file), ...(r.files?.length ? { attachments: r.files } : {}) }, undefined, heed);
+          res = await post("/api/build/flow", { flow: ref, files: group.map((x) => x.file), ...(r.files?.length ? { attachments: r.files } : {}), ...unkeptOf(group) }, undefined, heed);
           if (res.status !== 409 || tries === 4 || r.stop) break;
           await new Promise((done) => setTimeout(done, 1500));
         }
@@ -233,7 +237,7 @@ export function initNewFlow(dialog, deps) {
         // be letting go of the model for a moment: wait for it rather than fail the next state.
         let res;
         for (let tries = 0; ; tries++) {
-          res = await post("/api/build", { flow: ref, file: row.file, starters, ...(r.files?.length ? { attachments: r.files } : {}) }, undefined, heed);
+          res = await post("/api/build", { flow: ref, file: row.file, starters, ...(r.files?.length ? { attachments: r.files } : {}), ...(hasUnkept(row) ? { note: row.unkept } : {}) }, undefined, heed);
           if (res.status !== 409 || tries === 4 || r.stop) break;
           await new Promise((done) => setTimeout(done, 1500));
         }

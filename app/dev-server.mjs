@@ -77,11 +77,13 @@ import { existsSync, realpathSync, watch } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
+import { BAKE, BAKE_WAS, PLAN, PAGE_ID, cleanPages, flowName, projectId, pagesStateAt, fileStateAt } from "./file-lists.mjs"; // a file's lists, by the rules count-file-lists.mjs shares
 import { loadFolderProfiles, readSystem, PROPS, RULES, bakerOf } from "./profiles/folder.mjs";
 import { tokensFromCss, readTokens } from "./profiles/tokens.mjs";
 import { plainProfile } from "./profiles/plain.mjs";
 import { DESIGN_TYPE, toCanvas, namespaceOf, bodyHash, textHash, fromArtboard, artboardTitle, fileOf, layerAtPath } from "./design-canvas.mjs";
 import { leftOutPictures } from "./pictures-left-out.mjs";
+import { locked as frameLocked } from "./renderer/src/frame-lock.mjs"; // the frame lock, the page's own
 import { screenNames, readable, titleIn } from "./renderer/src/names.mjs"; // one rule, the page's own file
 import { pictureName, checkPicture, pictureRefs, replacePictureRefs, pictureSrc, pictureShown, PICTURE_NAME, PICTURE_TYPES, PICTURE_MAX, PICTURE_PATH } from "./pictures.mjs"; // a file's own pictures (C9 step 1): one rule for the store, the export and the zip's import
 import { drawInstances, mainOf, versionOf, systemCopies } from "./instance-fill.mjs"; // what Baker draws for instances, for the HTML export (the page's own rule); a system component's main, its version and the file's checked copies (canvas-ds-library-contract.md)
@@ -96,6 +98,7 @@ import { systemAskInput } from "./system-ask.mjs";
 import { readPage, webAddress, readPages, pagesText, chatPages } from "./web-read.mjs"; // a web page the designer added to a request, read as text (web access, phase 1; M4)
 import { RESEARCH, RESEARCH_FAILURES, checkQuestion, shapeResearch, readResearch, researchText, chatResearch, researchMessage } from "./web-research.mjs"; // web research, phase 2 (M4, M5)
 import { zipStore, unzip } from "./zip.mjs";
+import { served, storedType } from "./served.mjs"; // the rules every answer goes out under, but Baker's own pages
 import { authConfig, identify } from "./identity.mjs";
 import { beginSignIn, finishSignIn, openInBrowser, signOut, CALLBACK_PATH } from "./chatgpt.mjs";
 import { loadDestinations, openTerminal } from "./destinations/index.mjs"; // openTerminal: every Terminal window, `open` waited on (F6)
@@ -337,8 +340,6 @@ const rolesOf = (profile) => {
   return { critics: Object.keys(profile.critics).length ? profile.critics : own.critics, brief: profile.brief || own.brief, build: profile.build || own.build, buildFlow: profile.build ? null : own.buildFlow }; // a profile with its own builder has no flow builder
 };
 
-const flowName = (v) => (typeof v === "string" && /^[a-z0-9][a-z0-9_-]*$/i.test(v) ? v : null);
-const projectId = (v) => (typeof v === "string" && /^[a-z0-9][a-z0-9-]{0,59}$/.test(v) ? v : null);
 /** A flow reference, "project/flow", checked part by part; null if it is anything else. */
 const flowRef = (v) => {
   if (typeof v !== "string") return null;
@@ -387,11 +388,54 @@ async function deviceOf(flow, profile) {
   id = (await flowMeta(flow)).device ?? null;
   return deviceIn(profile, id) || profile.client.devices[0];
 }
-const BAKE = "design.bake", BAKE_WAS = "flow.json";
-const flowMeta = async (flow) => {
-  for (const name of [BAKE, BAKE_WAS]) { try { const m = JSON.parse(await fs.readFile(inFiles(flow, name), "utf8")); return m && typeof m === "object" && !Array.isArray(m) ? m : {}; } catch {} }
-  return {};
+/** design.bake as Baker reads it to show the file: {} when it is missing, damaged or can't be read (fileState says which). The
+ *  older name, flow.json, is read only while design.bake is truly missing, never in place of one that is there but can't be
+ *  used: its old values then passed for the file's own (found fault, 2026-12-22). */
+const flowMeta = async (flow) => (await pagesState(flow)).value || {};
+// ── A file's two lists (found fault, 2026-12-22, H5): read by file-lists.mjs's rules, which count-file-lists.mjs shares ──
+const pagesState = (flow, layout = true) => pagesStateAt(inFiles(flow), layout);
+const fileState = (flow, layout = true) => fileStateAt(inFiles(flow), layout);
+// The words for each (ux, 2026-12-22): read on their own, as the page shows a refusal's body today. [status, the list, “which …”].
+const LISTS_SAID = {
+  "pages-unreadable": [500, "pages"], "screens-unreadable": [500, "screens"], "both-damaged": [409, "pages and screens"], "pages-damaged": [409, "pages"], "screens-damaged": [409, "screens"],
 };
+/** `kind`: "open" (the open and a re-read), "viewer" (a shared link's viewer), "write" (a refused write), or the verb of a
+ *  refusal named as D11's (“duplicated”, “exported”, “shared”, “synced”). */
+function listsSaid(reason, name, kind) {
+  const list = LISTS_SAID[reason][1], unreadable = reason.endsWith("-unreadable");
+  if (kind === "viewer") return `“${name}” can’t be shown right now.`;
+  if (kind === "write") return `This file’s ${reason === "both-damaged" ? "lists of pages and screens" : `list of ${list}`} can’t be read, so Claudesign didn’t write over it.`;
+  if (kind !== "open") return `“${name}” can’t be ${kind}: ${reason === "both-damaged" ? "its lists of pages and screens are damaged" : `its list of ${list} ${unreadable ? "couldn’t be read" : "is damaged"}`}.`;
+  if (reason === "both-damaged") return `“${name}” can’t be opened. Its lists of pages and screens are damaged, so Claudesign can’t tell what it holds. Claudesign left the file as it is.`;
+  if (unreadable) return `“${name}” can’t be opened. Claudesign isn’t allowed to read its list of ${list}. Check that this Mac lets Claudesign read the files folder, then try again.`;
+  return `“${name}” can’t be opened. Its list of ${list} is damaged, so Claudesign can’t tell ${list === "pages" ? "which pages and frames it has" : "which screens it has or their order"}. Claudesign left the file as it is.`;
+}
+/** The file's name as Files shows it, never from design.bake (it may be the damaged one): brief.md's “# ” heading, else its folder's name. */
+const listedName = async (flow) => (((await fs.readFile(inFiles(flow, "brief.md"), "utf8").catch(() => "")).match(/^#\s+(.+)$/m) || [])[1] || "").trim().slice(0, 120) || flow.split("/")[1];
+/** A header value as JSON, ASCII only: Node refuses a character above 255 in a header, and Latin-1 mangles the rest. */
+const asciiJson = (v) => JSON.stringify(v).replace(/[\u007f-\uffff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+/** The refusal for a file whose lists can't be used: [status, words, type, headers], as send takes it. `doing` (“duplicated”,
+ *  “exported”, “shared”, “synced”) words it as D11 does for a held screen, naming the file. */
+async function listsRefusal(flow, reason, kind = "write") {
+  const name = await listedName(flow);
+  return [LISTS_SAID[reason][0], listsSaid(reason, name, kind), "text/plain; charset=utf-8", { "x-baker-reason": reason, "x-baker-file": asciiJson(name) }];
+}
+/** Thrown by a write (and the open's first move) on such a file: writesFile and the server's last catch answer it. */
+const listsRefused = async (flow, reason) => { const r = await listsRefusal(flow, reason); return Object.assign(new Error(r[1]), { pagesRefused: r, listsRefused: reason }); };
+/** design.bake as a write starts from it, or the refusal thrown. `moving`: the move into pages/ itself (toPages), whose own
+ *  pages/ folder, made a moment before, is not read as damage. */
+async function metaToWrite(flow, moving = false) {
+  const st = await fileState(flow, !moving);
+  if (st.reason) throw await listsRefused(flow, st.reason);
+  return st.meta;
+}
+/** For a route: true when it answered the refusal (`kind` as listsSaid's). */
+async function refuseBrokenFile(res, flow, kind = "write") {
+  const st = await fileState(flow);
+  if (!st.reason) return false;
+  send(res, ...(await listsRefusal(flow, st.reason, kind)));
+  return true;
+}
 // Writes to one file's design.bake go one at a time, each reading what the one before wrote: a screen's save (its manifest
 // entry) and a page's change at the same moment lost the page's change 1 time in 200 when they could overlap (measured
 // 2026-12-07). Each is written whole, to a hidden file beside it and then renamed over it, so a write cut short leaves the
@@ -415,7 +459,7 @@ function inMetaQueue(flow, run0) {
   return run;
 }
 async function writeMetaNow(flow, file, patch) {
-  const meta = await flowMeta(flow);
+  const meta = await metaToWrite(flow, patch?.intoPages); // a list that can't be used refuses here, before the patch: nothing is written
   const next = typeof patch === "function" ? patch(meta) : patch;
   if (next == null) return; // nothing changed: nothing is written (V11)
   await fs.mkdir(path.dirname(file), { recursive: true });
@@ -436,7 +480,6 @@ const writeDevice = (flow, id) => writeMeta(flow, { device: id });
 // The two queues: no write ever holds both. A patch does no disk work and so can never wait on the other queue; an
 // operation that changes both makes one change, then the other. Should one ever have to hold both, it takes the plan's
 // queue first and then design.bake's, never the reverse, so no two chains wait on each other.
-const PLAN = "screens.json";
 const planWrites = new Map(); // a screens.json, by planKey → the last write queued on it
 const planKey = (flow) => inFiles(flow, PLAN).toLowerCase(); // one queue per file on disk, however it is spelled (metaKey)
 function writePlan(flow, patch) {
@@ -447,6 +490,8 @@ function writePlan(flow, patch) {
   return run;
 }
 async function writePlanNow(flow, patch) {
+  const st = await fileState(flow); // a list that can't be used refuses before anything is written (fileState)
+  if (st.reason) throw await listsRefused(flow, st.reason);
   const plan = await ownFlow(flow);
   if (!plan) throw pagesRefused(404, "No such file");
   const next = patch(plan);
@@ -502,8 +547,6 @@ const writesFile = (kind, route) => async (req, res, origin) => {
 // their history; design.bake lists them: { id, name, sections: [{ id, title, frames: [{ file, kind }] }] }. A screen's name
 // is unique in the whole file, so every address stays flow + file; its page is looked up here. A file kept the older way
 // (screens/ and history/ at its root) is moved into pages/p1 the first time it is used, once, after a copy of it is kept.
-const PAGE_ID = /^p[a-z0-9]{1,12}$/;
-const cleanPages = (v) => (Array.isArray(v) ? v.filter((p) => p && typeof p === "object" && PAGE_ID.test(p.id) && typeof p.name === "string" && Array.isArray(p.sections)) : []);
 const pageMoves = new Map(); // flow → the move under way: one at a time, whoever asks
 async function pagesOf(flow) {
   const kept = cleanPages((await flowMeta(flow)).pages);
@@ -512,7 +555,7 @@ async function pagesOf(flow) {
   return pageMoves.get(flow);
 }
 async function toPages(flow) {
-  const kept = cleanPages((await flowMeta(flow)).pages);
+  const kept = cleanPages((await metaToWrite(flow)).pages); // a list that can't be used refuses here, before anything moves
   if (kept.length) return kept;
   // A file that is gone (moved to the Trash while a request about it was on its way) is not made again by being asked about.
   if (!(await exists(inFiles(flow)))) throw new Error("no such flow");
@@ -528,7 +571,7 @@ async function toPages(flow) {
   if (await exists(hist)) await fs.rename(hist, path.join(page, "history"));
   const planned = ((await ownFlow(flow)) || []).map((e) => e.file), onDisk = (await fs.readdir(page).catch(() => [])).filter((f) => STATE_FILE.test(f));
   let pages = [{ id: "p1", name: "Page 1", sections: [{ id: "s1", title: "", frames: [...planned, ...onDisk.filter((f) => !planned.includes(f))].map((file) => ({ file, kind: "screen" })) }] }];
-  await writeMeta(flow, (meta) => { const kept = cleanPages(meta.pages); if (kept.length) { pages = kept; return null; } return { pages }; }); // a list written meanwhile is kept
+  await writeMeta(flow, Object.assign((meta) => { const kept = cleanPages(meta.pages); if (kept.length) { pages = kept; return null; } return { pages }; }, { intoPages: true })); // a list written meanwhile is kept
   return pages;
 }
 /** A refusal from inside a change to a file's pages: nothing is written, and the route answers with its status and words. */
@@ -719,9 +762,18 @@ async function screenFiles(ref) {
   return [...own.map((e) => e.file), ...framesOf(await pagesOf(ref)).map((x) => x.file)];
 }
 
+/** Every answer but Baker's own pages (sendPage; the page Share opens): under the rules of served.mjs. */
 function send(res, code, body, type = "text/plain; charset=utf-8", headers = {}) {
-  res.writeHead(code, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff", ...headers });
+  res.writeHead(code, served(type, headers));
   res.end(body);
+}
+/** The bytes of a design system's or a design file's own file, `as` its extension or its type: never as a page (storedType). */
+const sendStored = (res, body, as, headers = {}) => send(res, 200, body, storedType(as), headers);
+/** Baker's own page: the app, a shared file's and a shared system's, under PAGE_POLICY. */
+async function sendPage(res, headers = {}) {
+  const html = await fs.readFile(path.join(RENDERER, "index.html"));
+  res.writeHead(200, { "cache-control": "no-store", ...headers, "content-type": TYPES[".html"], "x-content-type-options": "nosniff", "content-security-policy": PAGE_POLICY });
+  res.end(html);
 }
 const json = (res, data) => send(res, 200, JSON.stringify(data), TYPES[".json"]);
 
@@ -737,7 +789,7 @@ const LONG_REQUESTS = new Set(["/api/prompt", "/api/prompt/many", "/api/repair",
 function keptOpen(res) {
   const out = new EventEmitter(), chunks = [];
   let status = 200, headers = {};
-  res.writeHead(200, { "content-type": "application/x-baker-wait", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+  res.writeHead(200, served("application/x-baker-wait"));
   res.write(" ");
   const beat = setInterval(() => res.write(" "), 5000);
   res.on("close", () => { clearInterval(beat); if (!out.writableEnded) out.emit("close"); });
@@ -791,13 +843,13 @@ async function ownRequest(req, res, origin, fields, limit, optional = [], tooLar
 
 /** What a dashboard card shows for a flow: its title, when it was last edited, how many screens are built. */
 async function card(ref) {
-  const name = ref.split("/")[1], own = await ownFlow(ref);
+  const name = ref.split("/")[1], lists = await fileState(ref), own = lists.reason ? null : await ownFlow(ref); // lists: Files says “Can’t be opened” for such a file
   const saved = await screensOnDisk(ref);
   const times = await Promise.all(saved.map((f) => fs.stat(f).then((s) => s.mtimeMs, () => 0)));
   const edited = times.length ? new Date(Math.max(...times)).toISOString() : null;
-  const meta = own ? await flowMeta(ref) : {};
+  const meta = own ? lists.meta : {};
   const given = meta.title; // a title given by renaming
-  const title = typeof given === "string" && given.trim() ? given : own ? ((await fs.readFile(inFiles(ref, "brief.md"), "utf8").catch(() => "")).match(/^#\s+(.+)$/m) || [])[1] : null;
+  const title = typeof given === "string" && given.trim() ? given : own || lists.reason ? ((await fs.readFile(inFiles(ref, "brief.md"), "utf8").catch(() => "")).match(/^#\s+(.+)$/m) || [])[1] : null;
   const states = saved.filter((f) => f.endsWith(".html")).length;
   // The oldest release any of its screens was last saved with, from the file's own document: a file can say it is behind.
   // Only screens that are there: an entry a deleted screen left (in a file saved before deletes took theirs) says nothing. Read only (C8).
@@ -805,7 +857,7 @@ async function card(ref) {
   const with_ = isObj(meta.screens) ? [...new Set(Object.entries(meta.screens).filter(([f]) => there.has(f)).map(([, x]) => (x && typeof x.release === "string" ? x.release : "")).filter(Boolean))].sort() : [];
   const system = await profileOfFlow(ref); // the file's own design system: what its card says, and what it opens with
   const missing = await missingSystem(ref); // an imported file whose system is not on this Baker: the card says which it needs (Shell S1)
-  return { name, title: title ? title.trim().slice(0, 120) : name, editedAt: edited, states, folder: typeof meta.folder === "string" ? meta.folder : null, savedWith: with_[0] || null, profile: system?.id || null, profileName: system?.name || "", ...(missing ? { missingSystem: missing } : {}) };
+  return { ...(lists.reason ? { state: lists.reason } : {}), name, title: title ? title.trim().slice(0, 120) : name, editedAt: edited, states, folder: typeof meta.folder === "string" ? meta.folder : null, savedWith: with_[0] || null, profile: system?.id || null, profileName: system?.name || "", ...(missing ? { missingSystem: missing } : {}) };
 }
 
 // ── Save and revisions ──────────────────────────────────────────────────────
@@ -896,6 +948,7 @@ async function save(req, res, origin) {
   const flow = flowRef(body.flow);
   if (!flow || typeof body.file !== "string" || typeof body.html !== "string" || !/^<!doctype html>/i.test(body.html) || ("auto" in body && typeof body.auto !== "boolean")) return send(res, 400, "Bad request");
   req.bakerFlow = flow; // a failure from here on is said for this file (writesFile)
+  if (await refuseBrokenFile(res, flow)) return; // the open file's list went bad: refused before anything is written, so the page keeps it unsaved
   // Only a screen that exists in the flow can be saved: the name is matched, never used as given.
   const files = await screenFiles(flow).catch(() => null), file = files?.find((f) => f === body.file);
   if (!file) return send(res, 404, files ? WHY.deleted : await diskWhy({ code: "ENOENT" }, flow, "save").then((why) => (why === WHY.other ? WHY.deleted : why))); // the file itself gone: said as such
@@ -1095,6 +1148,10 @@ const capsLogged = new Set();
 // M-1's warning on a model's answer (the provider read far less than was sent), kept so its note is there after a reload: a
 // trimmed string of at most 400 characters, on a model message only. For the page only: talkOf takes no warning key.
 const warningOf = (m) => (m.role === "model" && typeof m.warning === "string" && m.warning.trim() ? { warning: m.warning.trim().slice(0, 400) } : {});
+/** A chat message's `kept`: [{ file, note, built }], a screen's file name, its note (a trimmed instruction, at most
+ *  PROMPT_LIMITS.instruction), built true or false; at most LIMITS.states, the rest left out. */
+const keptNotes = (list) => list.slice(0, 4 * LIMITS.states).filter((k) => k && typeof k === "object" && typeof k.file === "string" && STATE_FILE.test(k.file) && typeof k.note === "string" && k.note.trim() && k.note.length <= PROMPT_LIMITS.instruction)
+  .slice(0, LIMITS.states).map((k) => ({ file: k.file, note: k.note, built: k.built === true }));
 function cleanChat(messages) {
   if (!Array.isArray(messages)) return null;
   const out = [];
@@ -1125,6 +1182,10 @@ function cleanChat(messages) {
     if (m.role === "you" && Array.isArray(m.research)) { const research = chatResearch(m.research); if (research.length) kept.research = research; } // the answers it carried: question and source titles only, never the answer (spec-web-research.md §4.5, D7)
     if (m.role === "model") Object.assign(kept, cleanTrail(m), warningOf(m));
     if (Array.isArray(m.notes)) kept.notes = m.notes.slice(0, 40).filter((n) => typeof n === "string").map((n) => n.slice(0, 1000));
+    // A request's notes that a full brief didn't take (the page's `kept`): each screen's note whole, as its build was sent it, and
+    // whether that screen was built, so the chat keeps them after a reload with nothing cut. Bounded by what a request can have: at
+    // most a plan's states, each note an instruction's length. Never in what a model is given (talkOf takes no such key).
+    if (m.role === "model" && Array.isArray(m.kept)) { const list = keptNotes(m.kept); if (list.length) kept.kept = list; }
     // A review's findings, kept so they can still be opened after a restart: the screen, and its layer by its own name.
     if (Array.isArray(m.findings)) kept.findings = m.findings.slice(0, 40).filter((x) => x && typeof x === "object" && typeof x.fix === "string" && typeof x.file === "string" && (STATE_FILE.test(x.file) || FRAME_FILE.test(x.file)))
       .map((x, i) => ({ n: Number.isInteger(x.n) && x.n > 0 && x.n < 1000 ? x.n : i + 1, severity: ["blocker", "major", "minor"].includes(x.severity) ? x.severity : "minor", fix: x.fix.slice(0, 1000), file: x.file,
@@ -1265,6 +1326,17 @@ const fileChatMessage = (m) => { const k = cleanChat([m]); return k && k.length 
 async function writeChatFile(target, text) {
   const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${crypto.randomBytes(6).toString("hex")}.tmp`);
   try { await fs.writeFile(tmp, text, "utf8"); await fs.rename(tmp, target); return null; } catch (e) { await fs.rm(tmp, { force: true }).catch(() => {}); return e || new Error("not written"); }
+}
+/** A record written whole, the chat's way (writeChatFile): a hidden file beside it, renamed over it, removed on failure. A reader
+ *  finds the old record or the new one, never an empty or half-written one; a stop between the two leaves the old record whole
+ *  and the hidden file behind. Throws what failed. */
+async function writeWhole(target, text) {
+  // The record keeps its own file mode (the rename never makes it wider or narrower); a new one gets the usual mode, as a plain
+  // write gives it (0666 less the umask), so another account sharing the files folder can still read it.
+  const mode = await fs.stat(target).then((st) => st.mode & 0o777, () => null);
+  const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${crypto.randomBytes(6).toString("hex")}.tmp`);
+  try { await fs.writeFile(tmp, text, { encoding: "utf8", mode: mode == null ? 0o666 : 0o600 }); if (mode != null) await fs.chmod(tmp, mode); await fs.rename(tmp, target); }
+  catch (e) { await fs.rm(tmp, { force: true }).catch(() => {}); throw e; }
 }
 /** A chat read: { text } (null when there is none yet), or { error } when it is there and can't be read (never taken as empty). */
 const readChatFile = (target) => fs.readFile(target, "utf8").then((text) => ({ text }), (e) => (e?.code === "ENOENT" ? { text: null } : { error: e }));
@@ -1632,8 +1704,7 @@ function missingHeader(missing, count = Array.isArray(missing) ? missing.length 
 // hold yet (a paste from another file), and says which it couldn't find (F6).
 const PICTURE_BODY = Math.ceil(PICTURE_MAX / 3) * 4 + 4096; // the base64 of 10 MB, and the request's other fields
 const PICTURE_TOO_LARGE = "This picture is too large. A picture can be up to 10 MB."; // past the body's bound, before its name is read
-const PICTURE_HEADERS = { "x-content-type-options": "nosniff", "cache-control": "private, max-age=31536000, immutable", // a name is its bytes
-  "content-security-policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox" }; // an SVG opened by itself runs and loads nothing
+const PICTURE_HEADERS = { "cache-control": "private, max-age=31536000, immutable" }; // a name is its bytes
 const pictureWrites = new Map(); // file → its pictures being kept, one at a time (the same picture twice is kept once)
 /** The bytes and kind of the picture at `at`, when it is a plain file (never a link) that still passes the rule and is what its
  *  name says; else null. */
@@ -1688,7 +1759,7 @@ async function pictureUri(flow, name) {
 }
 async function servePicture(res, name) {
   const p = await findPicture(name);
-  return p ? send(res, 200, p.data, PICTURE_TYPES[p.kind], PICTURE_HEADERS) : send(res, 404, "Not found");
+  return p ? sendStored(res, p.data, PICTURE_TYPES[p.kind], PICTURE_HEADERS) : send(res, 404, "Not found");
 }
 /** At a save: each picture the screen names that the file doesn't keep yet is copied in from where Baker keeps it (a paste or a
  *  replace from another file). → the names found nowhere (or that couldn't be copied), for the save to say (F6). */
@@ -1865,14 +1936,16 @@ const publicArtifact = (a, who = null) => a && (({ url, version, syncedAt, label
 async function keepArtifact(flow, url, version, label, by, record, account = null) {
   await fs.mkdir(inFiles(flow), { recursive: true });
   const { account: _, ...rest } = record || {}, kept = accountOfRecord(account);
-  await fs.writeFile(inFiles(flow, "artifact.json"), JSON.stringify({ kind: "design", url, version: version || "", syncedAt: new Date().toISOString(), label, by, ...rest, ...(kept ? { account: kept } : {}) }, null, 1) + "\n", "utf8");
+  // Written whole (writeWhole), as its other writers: a sync, a pull or Apply reads it outside any turn (artifactOf), and a plain
+  // writeFile empties it first, so one read at that instant took the file as never synced (found fault, 2026-12-22).
+  await writeWhole(inFiles(flow, "artifact.json"), JSON.stringify({ kind: "design", url, version: version || "", syncedAt: new Date().toISOString(), label, by, ...rest, ...(kept ? { account: kept } : {}) }, null, 1) + "\n");
 }
 /** MS-2: after a successful pull, the account that read the canvas, written into the record only when it differs (a pull by
  *  the same account, or by one that cannot be told, leaves the record exactly as it was). */
 async function keepPullAccount(flow) {
   const now = await accountNow(), a = await readJson(inFiles(flow, "artifact.json"));
   if (!now || !a || typeof a !== "object" || a.account === now) return;
-  await fs.writeFile(inFiles(flow, "artifact.json"), JSON.stringify({ ...a, account: now }, null, 1) + "\n", "utf8");
+  await writeWhole(inFiles(flow, "artifact.json"), JSON.stringify({ ...a, account: now }, null, 1) + "\n");
 }
 // MS-2: an action on a canvas or an artifact last synced from another Claude account than the one signed in now (accountMismatch)
 // is answered 409 with the reason other-account (x-baker-reason) and starts nothing, unless the designer chose to go on
@@ -1907,7 +1980,7 @@ const badGoOn = (body) => Object.hasOwn(body, "goOn") && typeof body.goOn !== "b
 async function keepCanvasDs(flow, ds) {
   const a = await readJson(inFiles(flow, "artifact.json"));
   if (!a || typeof a !== "object" || a.ds === ds) return;
-  await fs.writeFile(inFiles(flow, "artifact.json"), JSON.stringify({ ...a, ds }, null, 1) + "\n", "utf8");
+  await writeWhole(inFiles(flow, "artifact.json"), JSON.stringify({ ...a, ds }, null, 1) + "\n");
 }
 /** Remember a file's canvas after a sync (or forget it, with an empty address). Only an address on claude.ai is kept.
  *  What was sent is read from the folder the sync was laid out in; without one, what the file is now. */
@@ -2094,6 +2167,7 @@ async function syncArtifact(req, res, origin) {
   if (!body) return;
   const flow = flowRef(body.flow);
   if (!flow || typeof body.label !== "string" || body.label.length > 60 || badGoOn(body)) return send(res, 400, "Bad request");
+  if (await refuseBrokenFile(res, flow, "synced")) return; // before anything starts (as D11)
   if (await refuseOtherAccount(res, await artifactOf(flow), body, req.who, { kind: "write" })) return; // MS-2: before the gate, before anything starts
   const done = await syncCanvas(flow, body.label, req.who, origin);
   return done.code ? canvasSend(res, done.code, done.text, done.reason) : json(res, done.data);
@@ -2321,8 +2395,12 @@ function canvasAnchor(html, detail, label) {
   return { layer: { ...(at.id && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(at.id) ? { id: at.id } : {}), path: at.path, tag: /^[a-z][a-z0-9-]{0,30}$/.test(at.tag) ? at.tag : "div",
     sig: `${one(at.cls, 60)}|${one(at.text, 40)}`.replace(/[\u0000-\u001f]/g, " "), name: one((named.match(/^[a-z]+\s+"(.+)"$/i) || [])[1] || named, 80).replace(/[\u0000-\u001f]/g, " "), lx: 0.5, ly: 0.5 } };
 }
-async function mergeCanvasComments(flow, threads) {
-  const files = await screenFiles(flow), list = await commentsOf(flow), seen = new Set();
+/** The canvas's threads merged into the file's comments, in the file's comment turn (commentTurn). */
+const mergeCanvasComments = (flow, threads) => commentTurn(flow, () => mergeCanvasCommentsNow(flow, threads));
+async function mergeCanvasCommentsNow(flow, threads) {
+  const had = await commentsToWrite(flow);
+  if (had.refuse) throw commentsRefused(had.refuse[1]);
+  const files = await screenFiles(flow), list = had.list, seen = new Set();
   const clean = (v, n) => (typeof v === "string" ? v.replace(/[\u0000-\u0008\u000b-\u001f]/g, "").trim().slice(0, n) : "");
   const point = (v) => (typeof v === "number" && v >= 0 && v <= 1 ? Math.round(v * 10000) / 10000 : null);
   const untag = (v) => clean(v, 400).replace(/<\/?untrusted-comment-[a-z0-9]*>/gi, "").trim(), htmls = new Map();
@@ -2490,6 +2568,9 @@ async function destinationSync(req, res, origin) {
   const body = await ownRequest(req, res, origin, "destination,flow,label", 4096, ["goOn"]);
   if (!body) return;
   if (typeof body.label !== "string" || body.label.length > 60 || badGoOn(body)) return send(res, 400, "Bad request");
+  // A list that can't be used (fileState): refused as a held screen is, the file named, before the destination reads anything.
+  const lists = flowRef(body.flow) && (await fileState(flowRef(body.flow))).reason;
+  if (lists) { const [status, message, , headers] = await listsRefusal(flowRef(body.flow), lists, "synced"); return send(res, status, JSON.stringify({ reason: lists, message }), TYPES[".json"], headers); }
   const d = await destinationOf(res, body);
   if (!d) return;
   // A held screen (D11): refused for every destination before anything else, so no gate, folder, job or program runs (the
@@ -2539,7 +2620,10 @@ async function destinationConnect(req, res, origin) {
 // Baker's page frames only srcdoc documents (frames.js, system-editor.js, a picture's export). A frame may never be navigated
 // anywhere, by its screen's code or a <meta refresh>: the browser checks the parent's frame-src on a child's own navigation
 // (a policy inside the srcdoc does not), so no screen can carry what it reads to another address. (frame lock, 2026-12-15)
-const PAGE_POLICY = "frame-src 'none'";
+// No page frames the app's own (frame-ancestors).
+const PAGE_POLICY = "frame-src 'none'; frame-ancestors 'none'";
+// The page /api/export?show=1 answers first: it comes back at the same address, its # kept, with the form of page the browser takes.
+const ASK_TYPES = `<!doctype html><meta charset="utf-8"><title>Claudesign</title><script>var to = new URL(location.href); to.searchParams.set("types", window.trustedTypes ? "1" : "0"); location.replace(to);</script>`;
 const SHARE_TOKEN = /^[A-Za-z0-9_-]{32}$/;
 const COMMENT = { text: 2000, name: 60, kept: 500 };
 const sameToken = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -2559,13 +2643,37 @@ async function sharedFlow(token) {
       if (s && sameToken(s.token, token)) found = ref;
     }
   }
-  return found && (await screenFiles(found).catch(() => null)) ? found : null;
+  return found && ((await screenFiles(found).catch(() => null)) || (await fileState(found)).reason) ? found : null; // one whose list can't be used: its open says why
 }
+const isComment = (c) => c && typeof c.id === "string" && typeof c.text === "string" && typeof c.screen === "string";
 async function commentsOf(flow) {
   const list = await readJson(inFiles(flow, "comments.json"));
-  return (Array.isArray(list) ? list : []).filter((c) => c && typeof c.id === "string" && typeof c.text === "string" && typeof c.screen === "string");
+  return (Array.isArray(list) ? list : []).filter(isComment);
 }
-const writeComments = async (flow, list) => { await fs.mkdir(inFiles(flow), { recursive: true }); await fs.writeFile(inFiles(flow, "comments.json"), JSON.stringify(list, null, 2) + "\n", "utf8"); };
+/** A file's comments as a write starts from them, in its comment turn (found fault, 2026-12-22): only a missing comments.json is
+ *  none. One that can't be read, or that reads but isn't a list of comments, is never written over: the write is refused with
+ *  the reason, and the file is kept as it is. → { list } or { refuse: [status, why] }; `why` follows “The comment was not
+ *  kept: ”, “It could not be done: ” or “No comments were brought in: ” on the page, so it starts lower case. */
+async function commentsToWrite(flow) {
+  let raw;
+  try { raw = await fs.readFile(inFiles(flow, "comments.json"), "utf8"); }
+  catch (e) { return e?.code === "ENOENT" ? { list: [] } : { refuse: [500, `${COMMENT_WORDS.unread} ${await diskWhy(e, flow, "read")}`] }; }
+  let list;
+  try { list = JSON.parse(raw); } catch { list = null; }
+  return Array.isArray(list) && list.every(isComment) ? { list } : { refuse: [409, COMMENT_WORDS.damaged] };
+}
+const COMMENT_WORDS = {
+  unread: "this file’s comments couldn’t be read, so nothing was changed.",
+  damaged: "this file’s comments are damaged, so they were kept as they are and nothing was changed.",
+};
+/** For mergeCanvasComments, whose failures are worded by commentsFailure (it adds the full stop). */
+const commentsRefused = (why) => Object.assign(new Error(why.replace(/\.$/, "")), { refusal: true });
+// A file's comments are read, changed and written in one turn per file (commentTurn), and written whole (writeWhole): with a
+// plain writeFile, a comment added while another was being written read the list empty and wrote back only its own, every
+// other comment lost; and two at once each wrote over the other's (found fault, 2026-12-22, H5).
+const writeComments = async (flow, list) => { await fs.mkdir(inFiles(flow), { recursive: true }); await writeWhole(inFiles(flow, "comments.json"), JSON.stringify(list, null, 2) + "\n"); };
+/** `run`, a read, change and write of `flow`'s comments, after the ones before it on that file (recordTurn's queue, keyed apart). */
+const commentTurn = (flow, run) => recordTurn(`comments:${flow.toLowerCase()}`, run);
 
 /** A file as the canvas needs it: its design system, its screen size, and every built screen. Null if there is no such file. */
 async function flowPayload(flow) {
@@ -2603,7 +2711,8 @@ async function profilePayload(id, who = null) {
   return { id: p.id, name: p.name, ...p.client, critics: Object.keys(rolesOf(p).critics), ownRoles: Object.keys(p.critics).length > 0, ...info, ...from };
 }
 /** Keep a new comment with a file. Returns { comments } or { refuse: [status, why] }. The same checks whoever sends it. */
-async function addComment(flow, body, who, shared = false) {
+const addComment = (flow, body, who, shared = false) => commentTurn(flow, () => addCommentNow(flow, body, who, shared));
+async function addCommentNow(flow, body, who, shared = false) {
   if (!body || typeof body !== "object" || Array.isArray(body) || !["name,screen,text,x,y", "layer,name,screen,text,x,y"].includes(Object.keys(body).sort().join())) return { refuse: [400, "Bad request"] };
   const clean = (v, n) => (typeof v === "string" ? v.replace(/[\u0000-\u0008\u000b-\u001f]/g, "").trim().slice(0, n) : "");
   const text = clean(body.text, COMMENT.text), name = clean(body.name, COMMENT.name).replace(/\s+/g, " ");
@@ -2624,7 +2733,9 @@ async function addComment(flow, body, who, shared = false) {
   const account = !shared && (!who || who.local) ? claudeIdentity() : null; // the state's last check, at once: never waits on one (S3-W5)
   const accountBy = account?.signedIn && account.email ? fingerprintOf(account.email) || "" : "";
   const signed = who && !who.local ? who.name || "" : shared ? "Anonymous" : accountBy ? "" : "Designer", signedBy = who && !who.local ? byOf(who) : accountBy;
-  const list = await commentsOf(flow);
+  const had = await commentsToWrite(flow);
+  if (had.refuse) return had;
+  const list = had.list;
   if (list.length >= COMMENT.kept) return { refuse: [409, "This file has as many comments as it can keep. Resolve some first."] };
   list.push({ id: crypto.randomBytes(9).toString("base64url"), screen: body.screen, x, y, ...(layer ? { layer } : {}), text, ...(signed ? { name: signed } : {}), ...(signedBy ? { by: signedBy } : {}), at: new Date().toISOString(), resolved: false });
   await writeComments(flow, list);
@@ -2647,13 +2758,20 @@ async function setShare(req, res, origin) {
   if (!body) return;
   const flow = flowRef(body.flow);
   if (!flow || typeof body.on !== "boolean") return send(res, 400, "Bad request");
+  if (body.on && (await refuseBrokenFile(res, flow, "shared"))) return; // stopping a link still works
   if (!(await screenFiles(flow).catch(() => null))) return send(res, 404, "No such flow");
-  let share = await shareOf(flow);
-  if (body.on && !share) {
-    share = { token: crypto.randomBytes(24).toString("base64url"), at: new Date().toISOString() };
-    await fs.mkdir(inFiles(flow), { recursive: true });
-    await fs.writeFile(inFiles(flow, "share.json"), JSON.stringify(share, null, 2) + "\n", "utf8");
-  } else if (!body.on) { await fs.rm(inFiles(flow, "share.json"), { force: true }); share = null; }
+  // In one turn per file, written whole (writeWhole): a plain writeFile empties share.json first, so a second “share” read at
+  // that instant found no link and made another, and the link the first one gave out stopped working; a viewer opening the
+  // link then was told it isn't there (found fault, 2026-12-22).
+  const share = await recordTurn(`share:${flow.toLowerCase()}`, async () => {
+    let share = await shareOf(flow);
+    if (body.on && !share) {
+      share = { token: crypto.randomBytes(24).toString("base64url"), at: new Date().toISOString() };
+      await fs.mkdir(inFiles(flow), { recursive: true });
+      await writeWhole(inFiles(flow, "share.json"), JSON.stringify(share, null, 2) + "\n");
+    } else if (!body.on) { await fs.rm(inFiles(flow, "share.json"), { force: true }); share = null; }
+    return share;
+  });
   json(res, { flow, token: share ? share.token : null });
 }
 // ── Sharing a design system: a view link, as a file's (owner, 2026-12-03) ──
@@ -2678,11 +2796,15 @@ async function shareSystem(req, res, origin) {
   if (!id || typeof body.on !== "boolean") return send(res, 400, "Bad request");
   if (BUILT_IN.has(id)) return send(res, 403, "This design system is part of Claudesign: every Claudesign has it, so it has no link");
   if (!Object.hasOwn(PROFILES, id)) return send(res, 404, "No such design system");
-  let share = await systemShareOf(id);
-  if (body.on && !share) {
-    share = { token: crypto.randomBytes(24).toString("base64url"), at: new Date().toISOString() };
-    await fs.writeFile(path.join(PROFILE_DIR, id, ".share.json"), JSON.stringify(share, null, 2) + "\n", "utf8");
-  } else if (!body.on) { await fs.rm(path.join(PROFILE_DIR, id, ".share.json"), { force: true }); share = null; }
+  // As a file's (setShare): one turn per system, written whole, so a second “share” never makes a second link (found fault, 2026-12-22).
+  const share = await recordTurn(`system-share:${id}`, async () => {
+    let share = await systemShareOf(id);
+    if (body.on && !share) {
+      share = { token: crypto.randomBytes(24).toString("base64url"), at: new Date().toISOString() };
+      await writeWhole(path.join(PROFILE_DIR, id, ".share.json"), JSON.stringify(share, null, 2) + "\n");
+    } else if (!body.on) { await fs.rm(path.join(PROFILE_DIR, id, ".share.json"), { force: true }); share = null; }
+    return share;
+  });
   json(res, { id, token: share ? share.token : null });
 }
 /** A shared design system's page: the system as saved, to look at. Nothing about who uses it, where it comes from, or how to change it. */
@@ -2692,7 +2814,7 @@ async function sharedSystemPage(req, res, pathname) {
   if (!id) return send(res, 404, "This link does not open a shared design system. It may have been stopped.");
   const quiet = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" };
   if (req.method !== "GET") return send(res, 405, "Method not allowed");
-  if (!rest) return send(res, 200, await fs.readFile(path.join(RENDERER, "index.html")), TYPES[".html"], { ...quiet, "content-security-policy": PAGE_POLICY + "; frame-ancestors 'none'" });
+  if (!rest) return sendPage(res, quiet);
   if (rest === "me") return send(res, 200, JSON.stringify({ email: req.who.email, name: req.who.name, admin: false, signedIn: !req.who.local }), TYPES[".json"], quiet);
   if (rest !== "system") return send(res, 404, "Not found");
   const d = await systemDetail(id);
@@ -2704,10 +2826,17 @@ async function resolveComment(req, res, origin) {
   if (!body) return;
   const flow = flowRef(body.flow);
   if (!flow || typeof body.id !== "string" || typeof body.resolved !== "boolean") return send(res, 400, "Bad request");
-  const list = await commentsOf(flow), c = list.find((x) => x.id === body.id);
-  if (!c) return send(res, 404, "No such comment");
-  c.resolved = body.resolved;
-  await writeComments(flow, list);
+  const list = await commentTurn(flow, async () => {
+    const had = await commentsToWrite(flow);
+    if (had.refuse) return had;
+    const list = had.list, c = list.find((x) => x.id === body.id);
+    if (!c) return null;
+    c.resolved = body.resolved;
+    await writeComments(flow, list);
+    return list;
+  });
+  if (list?.refuse) return send(res, ...list.refuse);
+  if (!list) return send(res, 404, "No such comment");
   json(res, { comments: commentsFor(list, askerBy(req.who)) });
 }
 /** Everything under /s/<address>: Baker's canvas for that one file (to look at and comment on, never to change), and what
@@ -2718,8 +2847,9 @@ async function shared(req, res, pathname, origin) {
   // One answer for every address that is not a shared file: wrong, stopped or never made.
   if (!flow) return send(res, 404, "This link does not open a shared file. It may have been stopped.");
   const quiet = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" };
-  if (req.method === "GET" && !rest) return send(res, 200, await fs.readFile(path.join(RENDERER, "index.html")), TYPES[".html"], { ...quiet, "content-security-policy": PAGE_POLICY + "; frame-ancestors 'none'" });
+  if (req.method === "GET" && !rest) return sendPage(res, quiet);
   if (req.method === "GET" && rest === "flow") {
+    if (await refuseBrokenFile(res, flow, "viewer")) return; // as the open does, in a viewer's words
     const payload = await flowPayload(flow);
     if (!payload) return send(res, 404, "This file can't be read.");
     // What a viewer is given: the screens as last saved, on their pages. Not the brief, the plan or what is still to be built.
@@ -2842,8 +2972,7 @@ Log, the run before (the last 200 lines):
 ${process.env.BAKER_LOG ? await tail(process.env.BAKER_LOG.replace(/\.log$/, ".previous.log"), 200) : "(none: Claudesign was not started by its app)"}
 `;
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
-  res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "content-disposition": `attachment; filename="baker-report-${stamp}.txt"`, "cache-control": "no-store" });
-  res.end(text);
+  send(res, 200, text, undefined, { "content-disposition": `attachment; filename="baker-report-${stamp}.txt"` });
 }
 
 /** Run `job(run)` with the provider the request names. One model job at a time; an empty working
@@ -3820,6 +3949,7 @@ async function setDevice(req, res, origin) {
   if (!body) return;
   const flow = flowRef(body.flow);
   if (!flow) return send(res, 400, "Bad request");
+  if (await refuseBrokenFile(res, flow, "write")) return;
   if (!(await screenFiles(flow).catch(() => null))) return send(res, 404, "No such flow");
   const profile = await profileOfFlow(flow);
   if (!deviceIn(profile, body.device)) return send(res, 400, "This design system has no such screen size");
@@ -3853,11 +3983,16 @@ const shownName = (v) => (typeof v === "string" && v.trim() && v.trim().length <
 const exists = (p) => fs.stat(p).then(() => true, () => false);
 
 /** A flow of Baker's own that may be changed: { flow, project, name }, or a refusal. */
-async function ownedFlow(v) {
+async function ownedFlow(v, broken = false) {
   const flow = flowRef(v);
   if (!flow) return { refuse: [400, "Bad request"] };
   const [project, name] = flow.split("/");
-  if (!(await ownFlow(flow))) return { refuse: [404, "No such flow"] };
+  if (!(await ownFlow(flow))) {
+    // Its list of screens can't be used (fileState): its reason, not “No such flow”; `broken`: let through (the Trash).
+    const lists = (await fileState(flow)).reason;
+    if (!lists) return { refuse: [404, "No such flow"] };
+    if (!broken) return { refuse: await listsRefusal(flow, lists) };
+  }
   return { flow, project, name };
 }
 /** A project of Baker's own that may be changed: { project, info }, or a refusal. */
@@ -3997,7 +4132,10 @@ function foldersOf(info) {
 }
 const levelOf = (list, id) => { let n = 0; for (let p = list.find((x) => x.id === id); p; p = list.find((x) => x.id === p.parent)) n++; return n; }; // 0 for the project's top
 const heightOf = (list, id) => 1 + Math.max(0, ...list.filter((x) => x.parent === id).map((x) => heightOf(list, x.id)));
-const writeRecord = (project, info) => fs.writeFile(path.join(FILES, project, "project.json"), JSON.stringify(info, null, 2) + "\n", "utf8");
+// Written whole (writeWhole): a request reads the record outside the folder's turn (ownedProject), and a plain writeFile empties
+// it first, so a read at that instant found nothing, answered 404 “No such project”, and its change was lost (folder-race's
+// renameAndRename, about 1 run in 20).
+const writeRecord = (project, info) => writeWhole(path.join(FILES, project, "project.json"), JSON.stringify(info, null, 2) + "\n");
 /** A route's change to a folder's record, made in the folder's turn from the record as it is then, read afresh: two changes
  *  from one moment (a rename racing a new subfolder) both land, each on the other's result, and each refusal is judged on the
  *  latest record (found fault named 2026-12-14). `change(info)` returns { info: the new record, answer } or { refuse }; the
@@ -4096,6 +4234,7 @@ async function placeFlow(req, res, origin) {
   if (!body) return;
   const at = await ownedFlow(body.flow);
   if (at.refuse) return send(res, ...at.refuse);
+  if (await refuseBrokenFile(res, at.flow)) return;
   // In the folder's turn, read there (inFolderTurn): a subfolder deleted at the same moment is never left holding this file.
   const folder = await recordTurn(at.project, async () => {
     const to = placeIn(foldersOf(await projectInfo(at.project)), body.folder);
@@ -4122,6 +4261,8 @@ async function pagesFor(body, req) {
   const at = await ownedFlow(body.flow);
   if (at.refuse) return at;
   if (req) req.bakerFlow = at.flow; // a failure from here on is said for this file (writesFile)
+  const lists = (await fileState(at.flow)).reason; // a list that can't be used: its reason, not “No such file”
+  if (lists) return { refuse: await listsRefusal(at.flow, lists) };
   const plan = await ownFlow(at.flow);
   if (!plan) return { refuse: [404, "No such file"] };
   return { flow: at.flow, plan, pages: await pagesOf(at.flow) };
@@ -4609,6 +4750,7 @@ async function restoreFrame(req, res, origin) {
 async function moveFlow(req, res, origin) {
   const body = await ownRequest(req, res, origin, "flow,project", 4096);
   if (!body) return;
+  if (flowRef(body.flow) && (await refuseBrokenFile(res, flowRef(body.flow), "moved"))) return; // before the rename: its design.bake is written after it, and a move never fails half-done
   const at = await ownedFlow(body.flow);
   if (at.refuse) return send(res, ...at.refuse);
   const to = await ownedProject(body.project);
@@ -4627,7 +4769,7 @@ async function moveFlow(req, res, origin) {
 async function deleteFlow(req, res, origin) {
   const body = await ownRequest(req, res, origin, "flow", 4096);
   if (!body) return;
-  const at = await ownedFlow(body.flow);
+  const at = await ownedFlow(body.flow, true); // a file whose list can't be used goes to the Trash as usual
   if (at.refuse) return send(res, ...at.refuse);
   json(res, { trashed: await toTrash("flow", at.flow, (await card(at.flow)).title) });
 }
@@ -4669,6 +4811,8 @@ async function duplicateOne(who, from) {
   // Only a file of Baker's own, on disk (a file in the Trash is not), that this person may change.
   if (!ref) return projectId(from) && (await projectInfo(from)) || FOLDER_ID.test(from) ? refuse("not-a-file", "Only files can be duplicated.") : refuse("gone", "This file is not there any more.");
   if (!who.local && !(await can(who, project, "viewer"))) return refuse("gone", "This file is not there any more."); // one not seen is not there
+  const lists = (await fileState(ref)).reason; // a list that can't be used: not duplicated, the file named (as D11 does)
+  if (lists) { const r = await listsRefusal(ref, lists, "duplicated"); return refuse(lists, r[1], { title: await listedName(ref) }); }
   if (!(await ownFlow(ref))) return refuse("gone", "This file is not there any more.");
   const title = (await card(ref)).title;
   if (!who.local && !(await can(who, project, "editor"))) return refuse("view-only", "This file is in a folder you can only view.", { title });
@@ -4860,7 +5004,8 @@ async function restoreToFiles(who, entry) {
     if (!dest || !(await madeNew(dest))) continue; // made here, so no one else takes it meanwhile; the file then replaces it
     try { await fs.rename(path.join(TRASH, entry.id, "item"), dest); } catch (e) { await fs.rmdir(dest).catch(() => {}); throw e; }
     await notePicturesAt(ref); // served from its new address at once
-    await writeMeta(ref, (m) => (m.folder ? { folder: null } : null));
+    // Put back as it went: one whose list can't be used comes back as it is, its folder not cleared (Files says “Can’t be opened”).
+    await writeMeta(ref, (m) => (m.folder ? { folder: null } : null)).catch((e) => { if (!e?.listsRefused) throw e; });
     return ref;
   }
   return null;
@@ -5151,8 +5296,7 @@ async function exportSystem(res, id) {
   // Nothing held leaves Baker (D11): other HTML in the zip that the code rule holds refuses it, named, before anything is sent.
   const heldHere = heldOf(Object.fromEntries(entries.filter((e) => e.name.startsWith("project/") && /\.html$/i.test(e.name)).map((e) => [e.name, e.data.toString("utf8")])));
   if (heldHere.paths.length) return refuseHeldPages(res, heldHere, "zip", id);
-  res.writeHead(200, { "content-type": "application/zip", "cache-control": "no-store", "x-content-type-options": "nosniff", "content-disposition": `attachment; filename="${id}.zip"` });
-  res.end(zipStore(entries));
+  send(res, 200, zipStore(entries), "application/zip", { "content-disposition": `attachment; filename="${id}.zip"` });
 }
 async function importFiles(res, files, way, tooLarge = [], pageLeft = null) {
   if (Array.isArray(files) && files.length > SYSTEM_LIMITS.files) return send(res, 400, SYSTEM_TOO["too-many-files"], undefined, { "x-baker-reason": "too-many-files" }); // a refusal, never half an import
@@ -5699,7 +5843,7 @@ const changeModels = (fields, change) => async (req, res, origin) => {
   const body = await ownRequest(req, res, origin, fields, 4096);
   if (!body) return;
   if (locked()) return send(res, 403, "The list of models is fixed on this server");
-  const done = await change(body);
+  const done = await recordTurn("models:list", () => change(body)); // one change to the list at a time, each reading it afresh (recordTurn's queue, keyed apart)
   if (done.refuse) return send(res, ...done.refuse);
   if (typeof done.id === "string") await recheckProvider(MODELS, done.id).catch(() => {}); // a model added or taken off is in the state at once
   json(res, done);
@@ -5738,8 +5882,7 @@ async function signOutModel(req, res, origin) {
 /** What the browser shows when it comes back from OpenAI's sign-in: one line, no script, nothing of the sign-in itself. */
 function signedInPage(res, out) {
   const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-  res.writeHead(out.ok ? 200 : 400, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'" });
-  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Claudesign</title><style>body{margin:0;display:grid;place-items:center;min-height:100vh;background:#f5f5f5;color:#1e1e1e;font:14px/22px -apple-system,system-ui,sans-serif}main{max-width:420px;padding:24px;text-align:center}h1{margin:0 0 8px;font-size:18px}p{margin:0;color:#00000099}</style></head><body><main><h1>${out.ok ? "You're signed in" : "The sign-in did not finish"}</h1><p>${esc(out.ok ? "Close this tab and go back to Claudesign." : out.why)}</p></main></body></html>`);
+  send(res, out.ok ? 200 : 400, `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Claudesign</title><style>body{margin:0;display:grid;place-items:center;min-height:100vh;background:#f5f5f5;color:#1e1e1e;font:14px/22px -apple-system,system-ui,sans-serif}main{max-width:420px;padding:24px;text-align:center}h1{margin:0 0 8px;font-size:18px}p{margin:0;color:#00000099}</style></head><body><main><h1>${out.ok ? "You're signed in" : "The sign-in did not finish"}</h1><p>${esc(out.ok ? "Close this tab and go back to Claudesign." : out.why)}</p></main></body></html>`, TYPES[".html"], { "referrer-policy": "no-referrer" });
 }
 const defaultModel = changeModels("id", (b) => (typeof b.id === "string" ? makeDefault(MODELS, b.id) : { refuse: [400, "Bad request"] }));
 /** One small request, in the structured form Baker needs: does the model answer, and how fast. It costs what one tiny request costs. */
@@ -5826,8 +5969,9 @@ async function builtSiblings(flow, plan, entry, held = []) {
 }
 
 async function build(req, res, origin) {
-  const body = await ownRequest(req, res, origin, ["file,flow,model,starters", "attachments,file,flow,model,starters"], 20 * 1024 * 1024, ["pages", "research"]);
+  const body = await ownRequest(req, res, origin, ["file,flow,model,starters", "attachments,file,flow,model,starters"], 20 * 1024 * 1024, ["pages", "research", "note"]);
   if (!body) return;
+  if (body.note !== undefined && typeof body.note !== "string") return send(res, 400, "Bad request"); // the screen's note the brief had no room for (briefForBuild)
   const attached = readAttachments(body.attachments);
   if (!attached) return send(res, 400, "An attached file is not one Claudesign takes: up to 4 pictures (PNG, JPEG, WebP, GIF, 3 MB each) or text files (400 KB each)");
   const webPages = readPages(body.pages);
@@ -5843,7 +5987,8 @@ async function build(req, res, origin) {
   const profile = await profileOfFlow(flow);
   await withModel(res, body.model, async (run, canRead) => {
     const reads = canRead && profile.readDir ? profile.readDir : null, held = [];
-    const job = await rolesOf(profile).build({ lean: !!reads, built: await builtSiblings(flow, plan, entry, held), device: await deviceOf(flow, profile), brief: await fs.readFile(inFiles(flow, "brief.md"), "utf8").catch(() => ""), plan, starters,
+    const brief = briefForBuild(await fs.readFile(inFiles(flow, "brief.md"), "utf8").catch(() => ""), body.note === undefined ? [] : [{ file, text: body.note }]);
+    const job = await rolesOf(profile).build({ lean: !!reads, built: await builtSiblings(flow, plan, entry, held), device: await deviceOf(flow, profile), brief, plan, starters,
       entry: { ...entry, components: (Array.isArray(entry.components) ? entry.components : []).slice(0, LIMITS.components), template: text(entry.template, 200) } });
     if (!job) return send(res, 502, "The profile's screen builder could not be read");
     const result = await run(job.system + readingNote(profile, !!reads), attachedText(attached) + pagesText(webPages) + researchText(research) + job.input, BUILD_SCHEMA, reads ? 480 : 360, attached.images, reads);
@@ -5871,7 +6016,7 @@ const BUILD_FLOW_SCHEMA = {
     properties: { file: { type: "string" }, html: { type: "string" }, title: { type: "string" }, protos: { type: "array", items: { type: "string" } }, notes: { type: "string" } } } } },
 };
 async function buildFlow(req, res, origin) {
-  const body = await ownRequest(req, res, origin, ["files,flow,model", "attachments,files,flow,model"], 20 * 1024 * 1024, ["pages", "research"]);
+  const body = await ownRequest(req, res, origin, ["files,flow,model", "attachments,files,flow,model"], 20 * 1024 * 1024, ["pages", "research", "notes"]);
   if (!body) return;
   const attached = readAttachments(body.attachments);
   if (!attached) return send(res, 400, "An attached file is not one Claudesign takes: up to 4 pictures (PNG, JPEG, WebP, GIF, 3 MB each) or text files (400 KB each)");
@@ -5882,6 +6027,8 @@ async function buildFlow(req, res, origin) {
   if (webPages.length + research.length > RESEARCH.items) return tooManyWebItems(res);
   const flow = flowRef(body.flow), plan = flow && (await ownFlow(flow));
   if (!flow || !Array.isArray(body.files) || !body.files.length || body.files.length > FLOW_BUILD.states || body.files.some((f) => typeof f !== "string") || new Set(body.files).size !== body.files.length) return send(res, 400, "Bad request");
+  // notes: { file: text }, the notes the brief had no room for, of files built now (briefForBuild).
+  if (body.notes !== undefined && (!body.notes || typeof body.notes !== "object" || Array.isArray(body.notes) || Object.entries(body.notes).some(([f, t]) => !body.files.includes(f) || typeof t !== "string"))) return send(res, 400, "Bad request");
   const entries = plan && body.files.map((f) => plan.find((e) => e.file === f));
   if (!entries || entries.some((e) => !e)) return send(res, 404, "This screen is no longer in the file, so it was not built.");
   const profile = await profileOfFlow(flow), roles = rolesOf(profile);
@@ -5897,7 +6044,8 @@ async function buildFlow(req, res, origin) {
       const inner = html && ((html.match(/<body[^>]*>([\s\S]*)<\/body>/i) || [])[1] || "").replace(/<script\b[^>]*\bsrc=[^>]*>\s*<\/script>/gi, "").trim();
       if (inner && inner.replace(/<[^>]*>/g, "").trim() && inner.length <= BUILT.chars) built.push({ file: e.file, html: inner });
     }
-    const job = await roles.buildFlow({ built, device: await deviceOf(flow, profile), brief: await fs.readFile(inFiles(flow, "brief.md"), "utf8").catch(() => ""), plan,
+    const brief = briefForBuild(await fs.readFile(inFiles(flow, "brief.md"), "utf8").catch(() => ""), body.files.filter((f) => body.notes && Object.hasOwn(body.notes, f)).map((f) => ({ file: f, text: body.notes[f] })));
+    const job = await roles.buildFlow({ built, device: await deviceOf(flow, profile), brief, plan,
       entries: entries.map((e) => ({ ...e, components: (Array.isArray(e.components) ? e.components : []).slice(0, LIMITS.components), template: text(e.template, 200) })) });
     const result = await run(job.system + readingNote(profile, true), attachedText(attached) + pagesText(webPages) + researchText(research) + job.input, BUILD_FLOW_SCHEMA, FLOW_BUILD.seconds, attached.images, reads, FLOW_BUILD.usd);
     const got = Array.isArray(result.output?.screens) ? result.output.screens : [];
@@ -6080,6 +6228,23 @@ async function askFile(req, res, origin) {
     json(res, { reply: o.reply.slice(0, 4000), actions, dropped: dropped + Math.max(0, o.actions.length - FILE_ASK.actions), droppedWhy: droppedWhy.slice(0, 12), ...usage(result) });
   }, { kind: "planner", screens: body.outline.length });
 }
+/** A note as the brief holds it, and the notes added under one heading after the brief (extendFlow writes them; a build call
+ *  gets the same text beside a full brief, briefForBuild). */
+const noteLine = (file, text) => `- ${file.replace(/\.html$/, "")}: ${text.replace(/\s+/g, " ").trim().slice(0, 2000)}`;
+const briefAdded = (brief, lines) => `${brief.trimEnd()}\n\n## Added ${new Date().toISOString().slice(0, 10)}\n${lines.join("\n")}\n`;
+/** The brief a build call gets (owner, M6, 2026-12-22 “ok”): with a screen's note that the brief had no room for (extendFlow's
+ *  `unkept`), as the brief would have given it, and only while the brief still has no room for it, so a page can't add text to a
+ *  brief with room. Nothing is written. No note, or none carried: the brief exactly as read. `notes`: [{ file, text }]. */
+function briefForBuild(brief, notes) {
+  const lines = notes.filter((n) => typeof n.text === "string" && n.text.trim()).map((n) => noteLine(n.file, n.text)).filter((line) => briefAdded(brief, [line]).length > LIMITS.brief);
+  return lines.length ? briefAdded(brief, lines) : brief;
+}
+// What extendFlow says when the brief can't be read or written, then the disk's reason (diskWhy); the page shows it after
+// “No screen was added: ” (app.js, refusal), so it starts lower case.
+const BRIEF_WORDS = {
+  unread: "this file’s brief couldn’t be read, so nothing was changed.",
+  unwritten: "this file’s brief couldn’t be written, so nothing was changed.",
+};
 /** New states join a file's plan: they take their place on the canvas and can be built. What each is for is added to the brief, which is what a builder reads. */
 async function extendFlow(req, res, origin) {
   const body = await ownRequest(req, res, origin, ["flow,notes,screens", "flow,notes,page,screens"], MAX_SAVE);
@@ -6094,22 +6259,50 @@ async function extendFlow(req, res, origin) {
   const fresh = (more || []).filter((e) => !plan.some((p) => p.file === e.file)).slice(0, Math.max(0, Math.min(LIMITS.states - onTarget, LIMITS.fileStates - plan.length)));
   if (!Array.isArray(body.notes) || body.notes.length > 40) return send(res, 400, "Bad request");
   // A note is about a state that joins now, or one the plan already has (the blank a file starts with, about to be built).
-  const notes = body.notes.filter((n) => n && typeof n === "object" && (fresh.some((e) => e.file === n.file) || plan.some((e) => e.file === n.file)) && typeof n.text === "string" && n.text.trim()).map((n) => `- ${n.file.replace(/\.html$/, "")}: ${n.text.replace(/\s+/g, " ").trim().slice(0, 2000)}`);
+  const notes = body.notes.filter((n) => n && typeof n === "object" && (fresh.some((e) => e.file === n.file) || plan.some((e) => e.file === n.file)) && typeof n.text === "string" && n.text.trim()).map((n) => ({ file: n.file, line: noteLine(n.file, n.text) }));
   if (!fresh.length && !notes.length) return send(res, 400, "Bad request");
   // They join the plan as it is when the write runs (writePlan), so a page deleted, copied or put back meanwhile keeps them;
   // one added meanwhile under the same name is not added twice. Then they take their place on the page they were asked from.
   let added = [];
-  if (fresh.length) {
-    try {
-      await writePlan(flow, (now) => {
-        added = fresh.filter((e) => !now.some((p) => p.file === e.file)).slice(0, Math.max(0, LIMITS.fileStates - now.length));
-        return added.length ? [...now, ...added] : null;
-      });
-    } catch (e) { if (e?.pagesRefused) return send(res, 404, "Screens can be added only to a file made in Claudesign"); throw e; }
+  const join = async () => {
+    if (!fresh.length) return;
+    await writePlan(flow, (now) => {
+      added = fresh.filter((e) => !now.some((p) => p.file === e.file)).slice(0, Math.max(0, LIMITS.fileStates - now.length));
+      return added.length ? [...now, ...added] : null;
+    });
     if (added.length) await placeOnPage(flow, added.map((e) => e.file), typeof body.page === "string" ? body.page : "", titles);
-  }
-  if (notes.length) { const was = await fs.readFile(inFiles(flow, "brief.md"), "utf8").catch(() => ""); await fs.writeFile(inFiles(flow, "brief.md"), `${was.trimEnd()}\n\n## Added ${new Date().toISOString().slice(0, 10)}\n${notes.join("\n")}\n`.slice(0, LIMITS.brief), "utf8"); }
-  json(res, { added: added.map((e) => e.file) });
+  };
+  const notAdded = (e) => { if (e?.pagesRefused) return send(res, 404, "Screens can be added only to a file made in Claudesign"); throw e; };
+  if (!notes.length) { try { await join(); } catch (e) { return notAdded(e); } return json(res, { added: added.map((e) => e.file) }); }
+  // The notes go into the brief first, in the brief's turn, and only then do the screens join: a brief that can't be read refuses
+  // before any screen joins the plan or the canvas, so the page builds nothing and the designer is told (found fault,
+  // 2026-12-22: an unreadable brief was read as empty and written over). Only a brief that isn't there is empty. A full brief
+  // never refuses (ux ruling, 2026-12-22): whole notes are added in order while they fit, none is cut and no older text goes;
+  // the heading only when one fits; the files whose notes weren't kept are answered as `unkept` (before, the cut dropped them
+  // behind a 200). In one turn per file and written whole (writeWhole), so notes added at once keep each other. If the screens
+  // then fail to join, the brief is put back as it was.
+  const brief = inFiles(flow, "brief.md"), unkept = [];
+  const done = await recordTurn(`brief:${flow.toLowerCase()}`, async () => {
+    const read = await fs.readFile(brief, "utf8").then((text) => ({ text }), (e) => (e?.code === "ENOENT" ? { text: "", none: true } : { error: e }));
+    if (read.error) return { refuse: [500, `${BRIEF_WORDS.unread} ${await diskWhy(read.error, flow, "read")}`] };
+    // In order, each whole note that still fits is kept; one that doesn't is skipped, so every unkept note still doesn't fit in
+    // the brief as written, which is what a build call checks before it carries it (briefForBuild).
+    const lines = [];
+    for (const n of notes) {
+      if (briefAdded(read.text, [...lines, n.line]).length <= LIMITS.brief) lines.push(n.line);
+      else if (!unkept.includes(n.file)) unkept.push(n.file);
+    }
+    const kept = lines.length, next = kept ? briefAdded(read.text, lines) : "";
+    if (kept) { try { await writeWhole(brief, next); } catch (e) { return { refuse: [500, `${BRIEF_WORDS.unwritten} ${await diskWhy(e, flow, "save")}`] }; } }
+    try { await join(); } catch (e) {
+      if (kept) await (read.none ? fs.rm(brief, { force: true }) : writeWhole(brief, read.text)).catch((r) => logEvent("brief not put back", { code: r?.code || null }));
+      throw e;
+    }
+    return {};
+  }).catch((e) => ({ thrown: e }));
+  if (done.thrown) return notAdded(done.thrown);
+  if (done.refuse) return send(res, ...done.refuse);
+  json(res, { added: added.map((e) => e.file), ...(unkept.length ? { unkept } : {}) });
 }
 
 // ── Requests ────────────────────────────────────────────────────────────────
@@ -6925,6 +7118,7 @@ async function importedSystem(flow) {
   if (rematched.get(flow) === seen) return null;
   const match = await matchSystem(want);
   if (!match) { rematched.set(flow, seen); return null; }
+  if ((await fileState(flow)).reason) return null; // read while listing: a file whose list can't be used is left as it is
   await writeMeta(flow, { profile: match.id });
   await fs.rm(inFiles(flow, WANTED), { force: true });
   rematched.delete(flow);
@@ -6984,7 +7178,7 @@ async function filePictures(flow, screens) {
  *  picture is today's v1 zip, byte for byte; one that carries some says version 2 and has them last, under assets/. */
 async function fileZip(flow) {
   let files;
-  try { await pagesOf(flow); files = await screenFiles(flow); } catch { return { refuse: [404, "This file is not there any more."] }; }
+  try { await pagesOf(flow); files = await screenFiles(flow); } catch (e) { return { refuse: e?.listsRefused ? await listsRefusal(flow, e.listsRefused, "exported") : [404, "This file is not there any more."] }; }
   const meta = await flowMeta(flow), listed = [];
   for (const p of cleanPages(meta.pages)) for (const s of p.sections) for (const x of Array.isArray(s?.frames) ? s.frames : []) if (typeof x?.file === "string") listed.push(x.file);
   const screens = [...new Set([...files, ...listed])].filter((f) => STATE_FILE.test(f) || FRAME_FILE.test(f));
@@ -7037,8 +7231,7 @@ function zipDisposition(name, fallback) {
 async function downloadZip(res, flow) {
   const out = await fileZip(flow);
   if (out.refuse) return send(res, ...out.refuse);
-  res.writeHead(200, { "content-type": "application/zip", "cache-control": "no-store", "x-content-type-options": "nosniff", "content-disposition": zipDisposition(out.name, flow.split("/")[1]), ...missingHeader(out.missing) }); // the pictures it couldn't carry, as ⌘E says them
-  res.end(out.data);
+  send(res, 200, out.data, "application/zip", { "content-disposition": zipDisposition(out.name, flow.split("/")[1]), ...missingHeader(out.missing) }); // the pictures it couldn't carry, as ⌘E says them
 }
 
 /** design.bake's known keys and what each must be; a key Baker does not know is kept as it is. The words name the part. */
@@ -7226,6 +7419,7 @@ async function chooseImportedSystem(req, res, origin) {
   if (!body) return;
   const flow = flowRef(body.flow);
   if (!flow || typeof body.profile !== "string") return send(res, 400, "Bad request");
+  if (await refuseBrokenFile(res, flow)) return;
   if (!(await ownFlow(flow))) return send(res, 404, "This file is not there any more.");
   const chosen = fileProfile(body.profile);
   if (!chosen) return send(res, 400, "That design system is not on this Claudesign.");
@@ -7327,7 +7521,9 @@ async function setAccess(req, res, origin) {
   if (!owner || !["none", "view", "edit"].includes(body.everyone) || !list || !list.every((m) => m && typeof m === "object" && Object.keys(m).sort().join() === "email,role" && email(m.email) && (m.role === "viewer" || m.role === "editor"))) return send(res, 400, "Bad request");
   const members = {};
   for (const m of list) if (email(m.email) !== owner) members[email(m.email)] = m.role; // the owner is not also a member
-  await fs.writeFile(path.join(FILES, project, "access.json"), JSON.stringify({ owner, everyone: body.everyone, members, changedBy: byOf(req.who), changedAt: new Date().toISOString() }, null, 2) + "\n", "utf8");
+  // Written whole (writeWhole): every request on a signed-in Baker reads it outside any turn (allowed, accessOf), and a plain
+  // writeFile empties it first, so one read at that instant found no owner and no members and was refused (found fault, 2026-12-22).
+  await writeWhole(path.join(FILES, project, "access.json"), JSON.stringify({ owner, everyone: body.everyone, members, changedBy: byOf(req.who), changedAt: new Date().toISOString() }, null, 2) + "\n");
   json(res, { project, ...(await accessOf(project)) });
 }
 
@@ -7802,7 +7998,7 @@ async function handle(req, res, port, ctx) {
       if (!role) continue;
       const flows = [];
       for (const f of await fs.readdir(path.join(FILES, d.name), { withFileTypes: true }).catch(() => [])) {
-        if (f.isDirectory() && flowName(f.name) && (await ownFlow(`${d.name}/${f.name}`))) flows.push(f.name);
+        if (f.isDirectory() && flowName(f.name) && ((await ownFlow(`${d.name}/${f.name}`)) || (await fileState(`${d.name}/${f.name}`)).reason)) flows.push(f.name); // one whose list went bad is listed, as “Can’t be opened”
       }
       const profile = await profileOf(d.name);
       const folders = foldersOf(info), known = new Set(folders.map((x) => x.id));
@@ -7816,6 +8012,7 @@ async function handle(req, res, port, ctx) {
     const flow = flowRef(url.searchParams.get("name"));
     if (!flow) return send(res, 400, "Bad flow name");
     await sweepBakeTemps(flow);
+    if (await refuseBrokenFile(res, flow, "open")) return; // a list that can't be used: refused, with its reason and the file's name, and nothing written
     const payload = await flowPayload(flow);
     return payload ? json(res, { ...payload, role: await roleOf(who, flow.split("/")[0]) }) : send(res, 404, "No such flow");
   }
@@ -7848,10 +8045,11 @@ async function handle(req, res, port, ctx) {
     if (!(await ownFlow(flow).catch(() => null))) return send(res, 404, "No such file");
     return json(res, await systemLibrary(flow));
   }
-  if (pathname === "/api/flow/zip") { const flow = flowRef(url.searchParams.get("flow")); return flow ? downloadZip(res, flow) : send(res, 400, "Bad request"); } // a file's zip (Shell S1)
+  if (pathname === "/api/flow/zip") { const flow = flowRef(url.searchParams.get("flow")); return !flow ? send(res, 400, "Bad request") : (await refuseBrokenFile(res, flow, "exported")) ? undefined : downloadZip(res, flow); } // a file's zip (Shell S1)
   if (pathname === "/api/export") {
     const flow = flowRef(url.searchParams.get("flow"));
     if (!flow) return send(res, 400, "Bad flow name");
+    if (await refuseBrokenFile(res, flow, "exported")) return;
     let out;
     try { out = await exportFlow(flow); } catch (e) { return e?.held ? sendHeld(res, 409, e.held) : send(res, 404, "No such flow"); } // a held screen: refused, named (D11)
     if (!out.states) return send(res, 404, "This flow has no built screens to export");
@@ -7863,14 +8061,15 @@ async function handle(req, res, port, ctx) {
       return json(res, { title: sync.title, files: Object.fromEntries(sync.changed.map((p) => [p, sync.files[p]])), publish: sync.publish, local: sync.local, ds, record: sync.record, artifact: publicArtifact(sync.existing, req.who), type: DESIGN_TYPE, twoWay: sync.twoWay });
     }
     // Shown, for its pictures or to print (the Share dialog opens it so): the page itself, under the policy it carries, never framed.
+    // It has the frame lock, as every page a screen is drawn in; the file downloaded below has none (D3). The lock's form is
+    // the browser's, so it is asked first, by a page that holds nothing of the file and comes back with the answer.
     if (url.searchParams.get("show") === "1") {
+      const types = url.searchParams.get("types");
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
-        "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" });
-      return res.end(out.html);
+        "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-modals allow-downloads" });
+      return res.end(types === "1" || types === "0" ? frameLocked(out.html, types === "1", "") : ASK_TYPES);
     }
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff",
-      "content-disposition": `attachment; filename="${flow.split("/")[1]}.html"`, ...missingHeader(out.missing, out.missingCount) }); // a download: never rendered on Baker's own origin
-    return res.end(out.html);
+    return send(res, 200, out.html, TYPES[".html"], { "content-disposition": `attachment; filename="${flow.split("/")[1]}.html"`, ...missingHeader(out.missing, out.missingCount) }); // a download: never rendered on Baker's own origin
   }
 
   // A picture a file keeps (C9 step 1), by its name: the same trust as a design system's /_blob/<id> (folder.mjs). Its name holds
@@ -7891,9 +8090,10 @@ async function handle(req, res, port, ctx) {
   let file = null, font = false;
   for (const p of Object.values(PROFILES)) {
     const hit = p.serve ? await p.serve(pathname) : await p.resolve(pathname); // serve: a system's fonts at their keyed address only (folder.mjs FONT_KEY)
-    if (hit && typeof hit === "object") return send(res, 200, hit.body, hit.type);
-    if (hit) { file = hit; font = (TYPES[path.extname(hit).toLowerCase()] || "").startsWith("font/"); break; }
+    if (hit && typeof hit === "object") return sendStored(res, hit.body, hit.type);
+    if (hit) { file = hit; font = storedType(path.extname(hit)).startsWith("font/"); break; }
   }
+  const stored = !!file; // a system's own file, not one of the viewer's
   file ||= under(RENDERER, pathname === "/" ? "index.html" : pathname);
   if (!file) return send(res, 404, "Not found");
   try {
@@ -7902,7 +8102,8 @@ async function handle(req, res, port, ctx) {
     // the system's stylesheets as this server sends them carry, so another opaque-origin page (a sandboxed frame, a file://
     // page) cannot fetch it by its plain address. Nothing else of a profile is opened up.
     const headers = font ? { vary: "origin", ...(req.headers.origin === "null" ? { "access-control-allow-origin": "null" } : {}) } : {};
-    if (file === path.join(RENDERER, "index.html")) headers["content-security-policy"] = PAGE_POLICY; // the page itself: see PAGE_POLICY
+    if (stored) return sendStored(res, await fs.readFile(file), path.extname(file), headers);
+    if (file === path.join(RENDERER, "index.html")) return await sendPage(res); // the page itself: see PAGE_POLICY
     send(res, 200, await fs.readFile(file), TYPES[path.extname(file).toLowerCase()] || "application/octet-stream", headers);
   } catch { send(res, 404, "Not found"); }
 }
@@ -7982,7 +8183,7 @@ export function startServer(port = 0, env = process.env) {
     const server = http.createServer((req, res) => {
       if (draining) return send(res, 503, "Claudesign is quitting.", undefined, { connection: "close" }); // the drain, above
       track(req, res);
-      handle(req, res, server.address()?.port ?? port, ctx).catch(() => { if (!res.headersSent) send(res, 500, WHY.other); }); // address() is null once close() was called, while a kept-open connection can still bring a request
+      handle(req, res, server.address()?.port ?? port, ctx).catch((e) => { if (!res.headersSent) e?.listsRefused ? send(res, ...e.pagesRefused) : send(res, 500, WHY.other); }); // address() is null once close() was called, while a kept-open connection can still bring a request
     });
     servers.add(server); server.once("close", () => { servers.delete(server); if (!servers.size) unwatchSystems(); }); // the watchers go with the last server
     server.once("error", reject);

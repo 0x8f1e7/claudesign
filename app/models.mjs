@@ -915,7 +915,33 @@ export async function describe(p, { file = true, local = false } = {}) {
 
 // ── The list, changed from the page ─────────────────────────────────────────
 const readList = async (file) => { try { const l = JSON.parse(await fs.readFile(file, "utf8")); return Array.isArray(l) ? l : null; } catch { return null; } };
-const writeList = (file, list) => fs.writeFile(file, JSON.stringify(list, null, 2) + "\n", "utf8");
+/** The list as a change starts from it (found fault, 2026-12-22): only a missing models.json is none ({ list: null }, and the
+ *  change starts from what is offered). One that can't be read, or reads but isn't a list, is never written over: the change
+ *  is refused with the reason, which the models settings show after “The model wasn’t added.” and the like, and the file is
+ *  kept as it is. → { list } or { refuse: [status, why] }. */
+async function listToWrite(file) {
+  let raw;
+  try { raw = await fs.readFile(file, "utf8"); }
+  catch (e) { return e?.code === "ENOENT" ? { list: null } : { refuse: [500, LIST_WORDS.unread] }; }
+  let list;
+  try { list = JSON.parse(raw); } catch { list = null; }
+  return Array.isArray(list) ? { list } : { refuse: [409, LIST_WORDS.damaged] };
+}
+const LIST_WORDS = {
+  unread: "the list of models couldn’t be read, so nothing was changed.",
+  damaged: "the list of models is damaged, so it was kept as it is and nothing was changed.",
+};
+// Written whole, as dev-server.mjs's writeWhole writes a record (a hidden file beside it, renamed over it, removed on failure):
+// every request reads the list outside any turn (loadProviders), and a plain writeFile empties it first, so one read at that
+// instant found no list, fell back to Claude Code alone, and an add made then wrote that back, every other model lost
+// (found fault, 2026-12-22). This module can't import dev-server.mjs, so the form is repeated here.
+const writeList = async (file, list) => {
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${crypto.randomBytes(6).toString("hex")}.tmp`);
+  // The list can hold keys: the temp is made owner-only and then takes the list's own mode, never a wider one.
+  const mode = await fs.stat(file).then((st) => st.mode & 0o777, () => 0o600);
+  try { await fs.writeFile(tmp, JSON.stringify(list, null, 2) + "\n", { encoding: "utf8", mode: 0o600 }); await fs.chmod(tmp, mode); await fs.rename(tmp, file); }
+  catch (e) { await fs.rm(tmp, { force: true }).catch(() => {}); throw e; }
+};
 const slug = (v) => v.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[đĐ]/g, "d").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
 /** Whether the list comes from a file (false: there is none, and Baker offers Claude Code by itself). */
 export const hasFile = async (file) => (await readList(file)) != null;
@@ -930,7 +956,9 @@ export async function addProvider(file, { name, preset, model, host, key }) {
   const id = slug(shown);
   if (!ID.test(id)) return { refuse: [400, "That name can’t be used for a model"] };
   // Start from what is offered now, so adding the first model does not lose Claude Code.
-  const current = await loadProviders(file), list = (await readList(file)) || current.map((p) => ({ id: p.id, name: p.name, type: p.type, model: p.model }));
+  const had = await listToWrite(file);
+  if (had.refuse) return had;
+  const current = await loadProviders(file), list = had.list || current.map((p) => ({ id: p.id, name: p.name, type: p.type, model: p.model }));
   if (current.some((p) => p.id === id)) return { refuse: [409, "A model with this name is already listed"] };
   const entry = { id, name: shown, type: from.type, model: modelId };
   if (from.type === "anthropic") entry.key = "owner";
@@ -946,7 +974,9 @@ export async function addProvider(file, { name, preset, model, host, key }) {
 }
 /** Take a model off the list. */
 export async function removeProvider(file, id) {
-  const list = await readList(file);
+  const had = await listToWrite(file);
+  if (had.refuse) return had;
+  const list = had.list;
   if (!list) return { refuse: [403, "This is the model Claudesign offers when none is listed"] };
   if (!list.some((p) => p && p.id === id)) return { refuse: [404, "No such model"] };
   await writeList(file, list.filter((p) => !p || p.id !== id));
@@ -955,9 +985,11 @@ export async function removeProvider(file, id) {
 }
 /** Put a model first: the first one that is ready is the one a file starts with. */
 export async function makeDefault(file, id) {
+  const had = await listToWrite(file);
+  if (had.refuse) return had;
   const current = await loadProviders(file);
   if (!current.some((p) => p.id === id)) return { refuse: [404, "No such model"] };
-  const list = (await readList(file)) || current.map((p) => ({ id: p.id, name: p.name, type: p.type, model: p.model }));
+  const list = had.list || current.map((p) => ({ id: p.id, name: p.name, type: p.type, model: p.model }));
   await writeList(file, [list.find((p) => p && p.id === id), ...list.filter((p) => !p || p.id !== id)]);
   return { id };
 }

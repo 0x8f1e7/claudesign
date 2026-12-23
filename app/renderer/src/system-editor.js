@@ -11,7 +11,9 @@
 import { askDeleteSystem, deletedWords } from "./delete-system.js";
 import { icon } from "./icons.js";
 import { PARKED } from "./frames.js";
+import { blankFrames } from "./frames.js"; // a preview says so when a page embedded in it shows nothing, as a screen's frame does
 import { dragOf } from "./frames.js"; // a preview's word about a drag of files, read as a screen's frame's is
+import { locked } from "./frame-lock.mjs"; // a preview has the frame lock, as a screen's frame does (D10)
 import { NO_SCROLLBARS } from "./frames.js"; // a preview hides its scroll bars as a screen's frame does (owner, 2026-12-21, “Hide everywhere”)
 import { markdown, styles, stylesFacts } from "./reading.js";
 import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
@@ -29,6 +31,15 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 const REMOTE_NOTE = "This design system uses files from the internet, such as a web font. Claudesign shows screens without going online, so they’re left out and text shows in a fallback font. To see it as designed, the system’s owners can add those files to it.";
 const UI = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui")) || 1; // the zoom of Baker's own UI (styles.css :root)
 const hex6 = (v) => (/^#[0-9a-f]{6}$/i.test(v || "") ? v.toLowerCase() : /^#[0-9a-f]{3}$/i.test(v || "") ? "#" + [...v.slice(1)].map((c) => c + c).join("").toLowerCase() : "#000000");
+// An Esc that nothing on a design system's page took is marked handled and does nothing, so the Mac app doesn't beep (the owner's
+// Mac app test, 2026-12-22; ff99cc7 did the same for the canvas). It listens last, on the window as the key bubbles, so every
+// Esc of its own goes first and is left as it is: a menu, a dropdown, a dialog, a rename, the pickers, the chat's add-a-page
+// field. A field keeps its own Esc, and so does an open menu or dialog the keyboard isn't in.
+addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.defaultPrevented || document.body.dataset.view !== "system") return;
+  if (e.target.closest?.("input, select, textarea, [contenteditable]:not([contenteditable='false']), dialog, .menu") || document.querySelector("dialog[open], .menu, .color-pop, .web-pop")) return;
+  e.preventDefault();
+});
 
 /** deps: { h, post, getJson, refusal, notify, changed() → the lists that show design systems are read again, details(id) → its summary, with Remove,
  *  state() → its tab shows whether it has unsaved changes, reason() → why a request to the chosen model can't go now ({ key, name }
@@ -779,6 +790,18 @@ export function initSystemEditor(deps) {
     reloadTold = s;
     notify("A preview keeps reloading itself, so Claudesign stopped showing it.");
   }
+  // A page embedded in a preview that shows nothing (blankFrames): said with the component's name, once per component per open of
+  // this page, those within 400 ms together (ux, 2026-12-23). Nothing is written.
+  let blankTold = { open: null, names: new Set() }, blankBatch = null;
+  function blankOf(frame, draw) {
+    if (!previews.has(frame) || frame.parked || draw !== frame.draw || !s || !frame.component || !node.getClientRects().length) return;
+    if (blankTold.open !== s) blankTold = { open: s, names: new Set() };
+    if (blankTold.names.has(frame.component)) return;
+    blankTold.names.add(frame.component);
+    if (blankBatch) return void blankBatch.push(frame.component);
+    const names = blankBatch = [frame.component];
+    setTimeout(() => { blankBatch = null; notify(names.length === 1 ? `“${names[0]}” has an embedded page Claudesign can’t show, so that part is blank.` : `${names.length} components have embedded pages Claudesign can’t show, so those parts are blank.`); }, 400);
+  }
   const onRefused = (e) => {
     if (!/^frame-src\b/.test(e.effectiveDirective || e.violatedDirective || "") || !s || !node.getClientRects().length) return;
     const at = performance.now(), open = s;
@@ -812,7 +835,7 @@ export function initSystemEditor(deps) {
   });
   function compCard(c, go, entries = null) { // entries: its ⋯ menu's rows, the same on a right-click (F10)
     const frame = h("iframe", { class: "thumb", sandbox: "allow-scripts", tabindex: "-1", "aria-hidden": "true", referrerpolicy: "no-referrer", title: "" });
-    previews.add(frame);
+    previews.add(frame); frame.component = c.name;
     frame.doc = () => { drawing(frame); return previewDoc(c.preview, false, frame.draw); }; // the load that comes next is Baker's
     frame.addEventListener("load", () => { if (frame.hasAttribute("srcdoc")) frame.parentElement?.classList.add("ready"); });
     frame.addEventListener("load", () => loaded(frame, () => { frame.srcdoc = frame.doc(); }));
@@ -1068,7 +1091,7 @@ export function initSystemEditor(deps) {
     // in a rect 1 / zoom of its size, so "Send money" hovered showed a band (design-exp-bugs.md 2). Its sizes: styles.css.
     const frame = h("iframe", { class: "comp-preview", sandbox: "allow-scripts", scrolling: "no", title: `Preview of ${current.name}`, referrerpolicy: "no-referrer" });
     frame.style.zoom = String(1 / UI());
-    previews.add(frame);
+    previews.add(frame); frame.component = current.name;
     const show = () => { drawing(frame); frame.srcdoc = previewDoc(current.preview, true, frame.draw); }; // the load that comes next is Baker's
     frame.addEventListener("load", () => loaded(frame, show));
     const previewBox = h("div", { class: "comp-preview-box" }, frame);
@@ -1132,6 +1155,11 @@ export function initSystemEditor(deps) {
       if (from) readyOf(from, e.source, e.data.bkPreviewReady);
       return;
     }
+    if (e.data && Number.isInteger(e.data.bkPreviewBlank) && Object.keys(e.data).length === 1) { // blankFrames, in the preview: { bkPreviewBlank: its drawing's number }
+      const from = [...node.querySelectorAll("iframe")].find((f) => f.contentWindow === e.source);
+      if (from) blankOf(from, e.data.bkPreviewBlank);
+      return;
+    }
     const frame = document.querySelector("#system iframe.comp-preview"), tall = e.data && e.data.bkPreviewHeight;
     if (frame && e.source === frame.contentWindow && Number.isFinite(tall)) frame.style.height = Math.ceil(Math.max(120, Math.min(8000, Math.ceil(tall))) * UI()) + "px"; // whole pixels, as before
     const turn = e.data && e.data.bkPreviewWheel;
@@ -1172,6 +1200,7 @@ export function initSystemEditor(deps) {
     if (from && s.data.script) doc.body.append(Object.assign(doc.createElement("script"), { src: `${from}/components/bundle.js` }));
   }
   const PREVIEW_READY = (draw) => `parent.postMessage({ bkPreviewReady: ${Number.isInteger(draw) ? draw : 0} }, "*");`;
+  const BLANK_FRAMES = (draw) => ` { const up = parent; (${blankFrames})(() => up.postMessage({ bkPreviewBlank: ${Number.isInteger(draw) ? draw : 0} }, "*")); }`;
   function previewDoc(markup, tall = false, draw = 0) {
     const here = location.origin, parsed = new DOMParser().parseFromString(markup, "text/html");
     const doc = document.implementation.createHTMLDocument("");
@@ -1179,7 +1208,7 @@ export function initSystemEditor(deps) {
     policy.httpEquiv = "Content-Security-Policy";
     policy.content = ["default-src 'none'", `script-src ${here} 'unsafe-inline'`, `style-src ${here} 'unsafe-inline'`, `img-src ${here} data: blob:`, `font-src ${here} data:`, `connect-src ${here}`, `base-uri ${here}`, "form-action 'none'"].join("; ");
     const base = doc.createElement("base"); base.href = here + "/";
-    const ready = Object.assign(doc.createElement("script"), { textContent: PREVIEW_READY(draw) }), catchDrag = Object.assign(doc.createElement("script"), { textContent: CATCH_DRAG });
+    const ready = Object.assign(doc.createElement("script"), { textContent: PREVIEW_READY(draw) + BLANK_FRAMES(draw) }), catchDrag = Object.assign(doc.createElement("script"), { textContent: CATCH_DRAG });
     doc.head.append(policy, base, ready, catchDrag, ...systemSheets(doc));
     doc.documentElement.setAttribute("data-theme", shown());
     if (/dark|night/i.test(shown())) doc.documentElement.style.colorScheme = "dark"; // a page that paints no background of its own is dark too
@@ -1198,7 +1227,7 @@ export function initSystemEditor(deps) {
     // The live preview is scaled here, as the page around it is (its frame is out of that zoom: see where it is made).
     if (tall) { doc.documentElement.style.height = "auto"; doc.documentElement.style.zoom = String(UI()); doc.body.append(Object.assign(doc.createElement("script"), { textContent: TELL_HEIGHT + "\n" + HAND_ON_WHEEL })); }
     doc.body.append(Object.assign(doc.createElement("script"), { textContent: STOP_BACK })); // every preview, the gallery's and a shared system's too
-    return "<!doctype html>\n" + doc.documentElement.outerHTML;
+    return locked("<!doctype html>\n" + doc.documentElement.outerHTML);
   }
   /** The system's page around a component on the canvas (canvas-ds-edit-spec.md §2.1; app.js, the component host): what previewDoc
    *  gives a preview, laid on the frame's own copy of the document (frames.js, frameMarkup's screen.frameHead), never on the

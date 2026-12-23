@@ -21,6 +21,7 @@ import fs from "node:fs/promises";
 import { quietReference } from "../strip-code.mjs"; // what a model reads of the system: Review’s quietCode and block escape, for every call
 import path from "node:path";
 import { readTokens, tokenNames } from "./tokens.mjs";
+import { svgHolds } from "../svg-read.mjs";
 
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const RESERVED = new Set(["plain"]); // the built-in profile's id
@@ -59,7 +60,7 @@ const HISTORY_DOC = /changelog|history|release|version/i; // what changed and wh
 const BUILDING_DOC = /layout|content|writing|voice/i; // what a screen built from nothing has to follow
 const COMPONENT = /^[A-Za-z][A-Za-z0-9]{0,39}$/;
 const PICTURE = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]);
-const RUNS_IN_SVG = /<script|<foreignObject|\son[a-z]+\s*=|javascript:|<iframe|<embed|<object/i; // an SVG that holds any of this is not shown or served
+const notDrawn = (svg) => svg == null || svgHolds(svg) !== null; // an SVG that holds more than a drawing, or can't be read whole, is not shown or served
 const DEVICES = [
   { id: "phone", name: "Phone", width: 390, height: 844, rootStyle: {} },
   { id: "tablet", name: "Tablet", width: 768, height: 1024, rootStyle: {} },
@@ -144,7 +145,7 @@ export async function readSystem(dir, id, { types, under }) {
     const files = g && g.files && typeof g.files === "object" ? g.files : {}, order = Array.isArray(g?.order) ? g.order.map(String) : [], list = [];
     for (const [key, f] of Object.entries(files).sort((a, b) => ((order.indexOf(a[1]?.name) + 1) || 1e6) - ((order.indexOf(b[1]?.name) + 1) || 1e6) || a[0].localeCompare(b[0]))) {
       if (list.length >= 2000 || !f || blobs.get(f.blob) !== `assets/${group}/${key}` || !(await file(`assets/${group}/${key}`, 15 * 1024 * 1024))) continue;
-      if (/\.svg$/i.test(key) && RUNS_IN_SVG.test((await text(`assets/${group}/${key}`, 2 * 1024 * 1024)) ?? "<script")) continue; // not one Baker serves: not one it lists
+      if (/\.svg$/i.test(key) && notDrawn(await text(`assets/${group}/${key}`, 2 * 1024 * 1024))) continue; // not one Baker serves: not one it lists
       list.push({ key, name: str(String(f.name ?? key), 120) || key, id: f.blob });
     }
     if (list.length) pictureGroups.push({ key: group, name: str(String(g.name ?? group), 60) || group, tile: ["l", "m", "s", "xs"].includes(g.tile) ? g.tile : "m", files: list });
@@ -154,7 +155,7 @@ export async function readSystem(dir, id, { types, under }) {
     const rel = blobs.get(id), abs = rel ? await file(rel, 15 * 1024 * 1024) : null;
     if (!abs || path.extname(abs).toLowerCase() !== ".svg") return abs;
     const body = await fs.readFile(abs, "utf8");
-    return RUNS_IN_SVG.test(body) ? null : { body, type: "image/svg+xml" };
+    return notDrawn(body) ? null : { body, type: "image/svg+xml" };
   };
 
   // ── Tokens: tokens.json is the source. A tokens.css beside it (the artifact's page generates one) is used as it is.

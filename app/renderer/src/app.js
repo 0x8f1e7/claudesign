@@ -17,6 +17,7 @@ import { initSystemEditor } from "./system-editor.js";
 import { webPages as makeWebPages, BUTTON as ADD, droppedOf as droppedWeb } from "./web-pages.js"; // “Add a web page…”: the “+” menu, the field, the page chips and their preview (spec-add-a-page.md)
 import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
 import { icon, ICONS } from "./icons.js";
+import { locked } from "./frame-lock.mjs"; // the frame a picture is drawn in has the frame lock too (D10)
 import { viewRect, zoomOf } from "./view-rect.js";
 import { INSTANCE, SRC, OF, OVERRIDES, VARIANT as VARIANT_ATTR, COMPONENT_NAME, keptAcross, overridesOf, fillInstance, detach, lookAsWritten, instancesIn as allInstancesIn, keyedMarkup, onlyText, partByKey, ownerOf, isPlaceholder, hasOwnContent, formOf, isPlace, rootKeyOf, rootOf as oneTopOf } from "./instances.js";
 import { classesOf, partsOf, fitOf } from "./fit.js";
@@ -705,6 +706,7 @@ function flowSwitch(from, to, by) {
 /** A file has another address: its tab, its work in this page and its place in Recents follow it. */
 function flowMoved(from, to) {
   if (state.flow === from) flowSwitch(from, to, "a move to another folder");
+  if (saveFor === from) saveFor = to; // autosave's retry is tried at the new address (canvas-savetry)
   tabs = tabs.map((r) => (r === from ? to : r));
   for (const kept of [sessions, chats]) if (kept.has(from)) { kept.set(to, kept.get(from)); kept.delete(from); }
   chatSaver.move(from, to, { flow: to }); // what waits to be saved goes to the new address
@@ -1464,7 +1466,7 @@ function follow(screen, anchorId, was, group) {
     if (!twin || twin.outerHTML !== was) continue; // the state has made this layer its own: it keeps it
     if (state.multi?.some((m) => m.el === twin)) continue; // selected too (twins across states, ⌥⌘A): its own edit writes it, once, and no states note
     const id = idOf(other, twin) || (snapshot(other, twin), idOf(other, twin)), before = snapshot(other, twin);
-    if (now) { const copy = other.doc.importNode(now, true); other.ids.set(copy, id); twin.replaceWith(copy); state.history.push({ screen: other, id, before, after: snapshot(other, copy), label: "Followed its default", group, followed: true }); }
+    if (now) { const copy = other.doc.importNode(now, true); other.ids.set(copy, id); twin.replaceWith(copy); staysPicked(other, twin, [], copy); state.history.push({ screen: other, id, before, after: snapshot(other, copy), label: "Followed its default", group, followed: true }); }
     else continue; // removed in the default: a removal is not followed (the parent's change carries it)
     state.done++; n++;
     refresh(other, null, false, true);
@@ -2075,7 +2077,7 @@ const written = (p) => { writing.add(p); p.finally(() => writing.delete(p)).catc
  *  save in flight, then what is still unsaved. Resolves "" when all is saved, or why it is not; then nothing is deleted. */
 async function saveBeforeGone() {
   await finishEdit();
-  clearTimeout(saveTimer);
+  clearTimeout(saveTimer); saveTimer = 0; // stopped, so autosave's retry is set anew after (canvas-savetry)
   while (saving) await saving.catch(() => {});
   writeOutComponents(); // as ⌘S does: a component saved now reaches its instances in the same save
   const work = unsaved().map((screen) => ({ screen, html: serialize(screen) }));
@@ -2535,7 +2537,8 @@ function resetBaseOf(screen, wrap, master) {
  *  attribute is then read against the component itself, so it holds the variant too and stays what a save records (C23). A
  *  Baker-made instance keeps its overrides against its variant frame (whose layer ids are the main's), as fillInstance wrote them. */
 function resetFill(screen, wrap, master, base, next) {
-  fillInstance(wrap, base, next);
+  const kids = [...wrap.childNodes], put = fillInstance(wrap, base, next).el;
+  staysPicked(screen, wrap, kids, put);
   const from = fromBodyIn(screen, master);
   if (base === from || (typeof bakerVariants === "function" && bakerVariants(wrap.getAttribute(INSTANCE), wrap))) return;
   const o = overridesOf(wrap, from);
@@ -2570,6 +2573,71 @@ function fromBodyIn(screen, master) {
 /** An instance written out again may be a new element (fillInstance: its tag changed with its form): it takes the old one's
  *  session id, as "Followed its default" does, so the undo step and the selection still find it. Returns the element. */
 function sameId(screen, from, to) { if (to !== from) { const id = screen.ids.get(from); if (id) screen.ids.set(to, id); } return to; }
+// ── A layer whose nodes were replaced (found fault, lost work, 2026-12-22) ──
+// An instance written out again has new nodes inside. A layer selected in it stayed selected on the old ones, off the screen: the next
+// change went there, was on no canvas and no disk, and left a step whose ⌘Z only failed.
+const tookOver = new WeakMap(); // a node taken off with an instance written out: its top ones inside, with how many elements they were (beside), or (whole) the instance itself → the instance now (at)
+/** The layer on the screen now that this one is: itself, the one with its id or its name, or the same part of the same instance. Null: gone. */
+function nowOn(screen, el) {
+  if (!el || screen.doc.contains(el)) return el || null;
+  const id = screen.ids.get(el), same = id && [...screen.doc.querySelectorAll("*")].find((n) => screen.ids.get(n) === id), layer = el.getAttribute(LAYER), key = el.getAttribute(OF);
+  if (same || layer) return same || screen.doc.querySelector(`[${LAYER}="${CSS.escape(layer)}"]`);
+  let root = el; while (root.parentElement) root = root.parentElement;
+  const from = tookOver.get(root), owner = ownerOf(el);
+  if (from?.whole && root === el) return nowOn(screen, from.at);
+  const on = key === null ? null : owner ? nowOn(screen, owner) : from ? nowOn(screen, from.at) : null, at = on && (on.hasAttribute(INSTANCE) ? on : ownerOf(on));
+  const now = at && [...at.querySelectorAll(`[${OF}="${CSS.escape(key)}"]`)].find((n) => ownerOf(n) === at);
+  return now && samePlace(el, now, at) ? now : null;
+}
+/** A part with no name of its own is known by its place ("k2x9qa.0.1", ".0.1"), which another part takes when one before it goes or comes. It
+ *  is the same one only if it, and each around it up to the named layer or the instance it is in (itself an instance or not), is the same kind of
+ *  element among as many, and its words, when they are others now, don't stand on another of its kind there (one went and one came; two that
+ *  changed places). Where the words say nothing (icons alone, or the same words twice), two parts of one kind can't be told apart. */
+function samePlace(was, now, at) {
+  for (let own = true; was && now && (own || !was.hasAttribute(INSTANCE)) && (was.getAttribute(OF) || "").includes("."); own = false, was = was.parentElement, now = now.parentElement) {
+    if (was.localName !== now.localName || (was.parentElement ? was.parentElement.children.length : tookOver.get(was)?.beside) !== now.parentElement?.children.length) return false;
+    const words = was.textContent.trim();
+    if (words && words !== now.textContent.trim() && [...at.querySelectorAll(was.localName)].some((n) => n !== now && !n.contains(now) && !now.contains(n) && n.textContent.trim() === words)) return false;
+  }
+  return true;
+}
+const tookKids = (kids, at) => { const own = kids.filter((n) => n.nodeType === 1); for (const n of own) if (n.parentNode !== at) tookOver.set(n, { at, beside: own.length }); };
+/** Layers told by a frame (a press's hit test, the wrappers), as they are on the screen now: the ones gone are left out. A drawn part (C15) stands
+ *  by its holder, which is in the list. */
+const standing = (screen, list) => [...list].map((n) => (isDrawn(n) ? n : nowOn(screen, n))).filter(Boolean);
+/** An instance (or a copy of a layer) written out: was, with what it held (kids), is now put. What is selected in it stays selected on the same
+ *  layer there (C7); one that is gone, its instance is, shown so. */
+function staysPicked(screen, was, kids, put) {
+  tookKids(kids, put);
+  if (was !== put) tookOver.set(was, { at: put, whole: true });
+  let gone = false;
+  for (const m of new Set([state.sel, ...(state.multi || [])])) {
+    if (!m?.el || m.item?.frame.screen !== screen || isDrawn(m.el) || screen.doc.contains(m.el)) continue;
+    const now = nowOn(screen, m.el);
+    m.el = now || put; gone ||= !now;
+  }
+  if (gone) queueMicrotask(() => { if (state.multi?.length > 1) setMany(state.multi.filter((m, i, all) => all.findIndex((x) => x.el === m.el) === i)); else if (state.sel?.item.frame.screen === screen) select(state.sel.item, state.sel.el); });
+}
+/** The layer a change is asked of, on the screen: one that is off it (a field drawn before its instance was written out) takes its place there
+ *  again, as the layer is now, so the change lands on it. False: it is gone. */
+function backOn(screen, el) {
+  const now = nowOn(screen, el);
+  if (!now || now === el) return !!now;
+  if (now.localName !== el.localName) return false;
+  for (const a of [...el.attributes]) el.removeAttribute(a.name);
+  for (const a of [...now.attributes]) el.setAttribute(a.name, a.value);
+  const kids = [...el.childNodes]; el.replaceChildren(...now.childNodes); tookKids(kids, el);
+  screen.ids.set(el, idOf(screen, now)); now.replaceWith(el); screen.layers = null;
+  for (const m of [state.sel, ...(state.multi || [])]) if (m?.el === now) m.el = el;
+  return true;
+}
+// Said when a layer is not found again: gone, or still there but not surely the same one (samePlace). True of both (ux, 2026-12-22).
+const LAYER_LOST = "Claudesign lost track of that layer, so nothing was changed. If it’s still there, select it and try again.", LAYERS_LOST = "Claudesign lost track of those layers, so nothing was changed. If they’re still there, select them and try again.";
+let wordsTyped = ""; // while a text field of the panel commits: what was typed in it (textInput), offered with Copy when its layer is gone, as other lost words are
+function layerLost(several = false) {
+  const words = wordsTyped;
+  notify(several ? LAYERS_LOST : LAYER_LOST, null, words ? { label: "Copy", run: async () => notify((await copyText(words)) ? TEXT_LOST.copied : TEXT_LOST.notCopied) } : null);
+}
 /** Instances a model (or a pull from the canvas) left empty (<div data-bk-instance="Name"></div>) are filled from their
  *  component as saved, in the layer form (C19: the component's one top element is the instance; a component with several top
  *  elements is wrapped, Q-a). What the placeholder carried of its own (a model's class, style or attribute) becomes its top
@@ -2580,7 +2648,7 @@ function fillPlaceholders(screen, notes = null) {
     const master = sourceOf(wrap); // the frame of the variant it names (§4.5), else its component
     if (!master || master === screen || !isPlaceholder(wrap) || hasOwnContent(wrap, savedBody(master))) continue; // placed and filled already (a layer-form text has no element in it, and has its key); or words a model wrote in it, left as written (D4)
     const { el, lost } = fillInstance(wrap, savedBody(master), overridesOf(wrap, null), { form: "layer" });
-    sameId(screen, wrap, el); n++;
+    sameId(screen, wrap, el); staysPicked(screen, wrap, [], el); n++;
     if (lost.length) notes?.push({ screen, name: wrap.getAttribute(INSTANCE), n: lost.length, el, keys: lost }); // nothing guessed onto another part: said (F6)
   }
   return n;
@@ -2605,7 +2673,7 @@ function followComponents(screen, notes = null) {
     // element, so its attributes go back in their own order and nothing is unsaved (C8; qa on 972c95e: a file opened with its
     // instance's data-layer before data-bk-instance showed unsaved with nothing to undo).
     if (put === wrap && canonNode(put) === sameAs) { for (const a of [...wrap.attributes]) wrap.removeAttribute(a.name); for (const [k, v] of attrs) wrap.setAttribute(k, v); wrap.replaceChildren(...kids); continue; }
-    n++;
+    staysPicked(screen, wrap, kids, put); n++;
   }
   return n;
 }
@@ -2655,7 +2723,7 @@ function writeOutComponents() {
       const was = wrap.outerHTML, edges = edgeless(wrap), id = idOf(other, wrap) || (snapshot(other, wrap), idOf(other, wrap)), snap = snapshot(other, wrap), kids = [...wrap.childNodes];
       const { el: put, lost: gone } = fillInstance(wrap, fromBody(master), overridesOf(wrap, then));
       if (put.outerHTML === was || (put === wrap && edgeless(put) === edges)) { if (put === wrap) wrap.replaceChildren(...kids); continue; }
-      sameId(other, wrap, put);
+      sameId(other, wrap, put); staysPicked(other, wrap, kids, put);
       const told = freshLost(state.flow, other, put, gone); // once per open, by instance and key (F6)
       if (told.length) lostAt(other, key, told.length);
       state.history.length = state.done;
@@ -2690,7 +2758,7 @@ function writeOutComponents() {
         if (put.outerHTML === was || (put === wrap && edgeless(put) === edges)) { if (put === wrap) wrap.replaceChildren(...kids); continue; }
         if (form) ({ el: put, lost: gone } = fillInstance(put, master.doc.body, over, { form }));
         if (older) keptOlder.add(`${other.file}|${wrap.getAttribute(LAYER) || idOf(other, wrap)}|${wrap.getAttribute(INSTANCE)}`);
-        sameId(other, wrap, put);
+        sameId(other, wrap, put); staysPicked(other, wrap, kids, put);
         const told = freshLost(state.flow, other, put, gone); // once per open, by instance and key (F6): a key the open or an earlier save said isn't said again
         if (told.length) lostAt(other, f.component, told.length);
         state.history.length = state.done; // undone like any edit: the instance goes back, and follows again at the next save
@@ -2720,7 +2788,7 @@ function writeOutComponents() {
         const id = idOf(other, wrap) || (snapshot(other, wrap), idOf(other, wrap)), snap = snapshot(other, wrap), copy = wrap.cloneNode(true);
         copy.removeAttribute(VARIANT_ATTR);
         const put = fillInstance(copy, master.doc.body, overridesOf(wrap, null)).el;
-        wrap.replaceWith(put); sameId(other, wrap, put);
+        wrap.replaceWith(put); sameId(other, wrap, put); staysPicked(other, wrap, [], put);
         state.history.length = state.done;
         state.history.push({ screen: other, id, before: snap, after: snapshot(other, put), label: `Followed ${f.component}`, group: own, followed: true });
         state.done++; changed = true; n++;
@@ -3523,7 +3591,7 @@ function pickBack(p) {
   if (!item) return null;
   if (item.held) return { item, el: null }; // a held place has no layers: the place itself (C7)
   const doc = item.frame.screen.doc;
-  if (p.el && doc.contains(p.el)) return { item, el: p.el };
+  if (p.el && (doc.contains(p.el) || p.ids.length || p.el.ownerDocument === doc)) { const el = isDrawn(p.el) ? null : nowOn(item.frame.screen, p.el); if (el) return { item, el }; } // the same part of an instance written out meanwhile too
   for (const id of p.ids) { const el = doc.querySelector(`[${LAYER}="${CSS.escape(id)}"]`); if (el) return { item, el }; }
   return { item, el: null };
 }
@@ -3710,6 +3778,7 @@ const linkEdit = (...args) => (state.host ? void notify(HOST_SAYS.prototype) : a
 function edit(screen, el, label, change, then = null, quiet = false) { // returns the redraw, when there was a change
   if (outsideScreen(el)) return void refuseDrawn(el); // a part the system's script drew, or what holds it: nothing is written, no step (C15)
   if (state.host) { const off = hostOff(screen, el); if (off) return void notify(off); } // a design system's component: only its main, and only where the system can be changed (§4)
+  if (!backOn(screen, el)) return void layerLost(); // never a step on what is off the screen (F6)
   const part = !partWrite && partOfInstance(el);
   if (part) return void notify(PART_OF(part.getAttribute(INSTANCE)));
   if (typing?.screen === screen) commitEdit(); // a text being edited on this screen is written first
@@ -3773,6 +3842,7 @@ function together(run, naming = true, after = null) { // naming: false for an un
 function replace(screen, el, next, label, then = next, group = Date.now() + Math.random(), by = null) { // by "model": the selection stays the designer's
   if (state.host) { const off = hostOff(screen, el); if (off) return void notify(off); } // as edit (§4)
   if (outsideScreen(el)) return void refuseDrawn(el); // C15: never written
+  if (!(el = nowOn(screen, el))) return void layerLost(); // as edit
   if (typing?.screen === screen) commitEdit(); // a text being edited on this screen is written first
   if (next.outerHTML === el.outerHTML) return false;
   const before = snapshot(screen, el), id = idOf(screen, el); // the snapshot first: it gives an element its id when it has none yet (a screen on another page, never drawn, has none; C2 step 6)
@@ -3780,6 +3850,7 @@ function replace(screen, el, next, label, then = next, group = Date.now() + Math
   const anchor = el.closest(`[${LAYER}]`), anchorId = anchor?.getAttribute(LAYER), anchorWas = anchor?.outerHTML;
   screen.ids.set(next, id);
   el.replaceWith(next);
+  if (by === "model") staysPicked(screen, el, [], next); // the layer selected in what the answer repeats stays the designer's (C6)
   screen.layers = null; stampLayers(screen, true); screen.layers = null; // named before "after" is taken, as in edit (C4 part 5)
   state.history.length = state.done;
   state.history.push({ screen, id, before, after: snapshot(screen, next), label, group });
@@ -4027,6 +4098,7 @@ const chatTimers = new Map(); // flow → its pending save: each file waits only
 // conversation()). chatData: a file's chat in that form, pending answers left out.
 const chatData = (flow) => (chats.get(flow) || []).filter((m) => !m.pending).map(chatItem), chatItem = (m) => m.kind === "research" ? { id: (m.id ||= newId()), ...webPages.kept(m) } : ({ id: (m.id ||= newId()), role: m.role, text: m.text, ...(m.role === "edit" && m.detail && { detail: m.detail }), ...(Number.isFinite(m.cost) && { cost: m.cost }), ...(m.scope && { scope: m.scope }), ...(m.role === "you" && m.pages?.length && { pages: m.pages }), ...(m.role === "you" && m.research?.length && { research: m.research }), ...(m.meta && { meta: m.meta }), ...(m.role === "model" && m.of && { of: m.of }), ...(m.at && { at: m.at }), ...(m.error && { error: true }), ...(m.unsent === true && { unsent: true }),
   ...(notesOf(m).length && { notes: notesOf(m) }), ...(m.steps?.length && { steps: m.steps.map(({ label, status, reason, kind }) => ({ label, status, ...(reason && { reason }), ...(typeof kind === "string" && kind && { kind }) })) }), ...(m.reads?.length && { reads: m.reads }),
+  ...(m.role === "model" && Array.isArray(m.kept) && m.kept.length && { kept: m.kept.map(({ file, note, built }) => ({ file, note, built: built === true })) }), // notes a full brief didn't take (keptWords); never in a request's conversation
   ...(m.role === "model" && typeof m.warning === "string" && m.warning && { warning: m.warning }), // M-1's sentence, drawn under the answer; never in a request's conversation
   ...(m.role === "model" && Number.isFinite(m.worked) && m.worked >= 0 && { worked: m.worked }), // the progress block's (canvas-progress-block-ux.md §2.6): a step's kind, the request's own time
   // A review's findings keep their screen and their layer's own name (not this session's ids), so they still open after a restart.
@@ -4105,7 +4177,7 @@ const chatSaver = makeChatSaver({
   gone: (res) => res.status === 404 && res.headers.get("x-baker-reason") === "gone", // the file or system went away: stop
   goneWhy: (system) => (system ? "The design system isn’t in Claudesign anymore." : "The file was moved or deleted."), // said once, if messages were waiting
   forgot: (res) => { const out = res.status === 403 && !res.headers.get("x-baker-reason"); if (out) session = null; return out; }, // a token from before a restart
-  tell: tellChatSaves,
+  tell: tellChatSaves, saved: (key) => saidNoMore(chatAbout(key)),
   log: logToBaker,
 });
 // A Fix all's or a file build's answer says screens were changed: the chat that holds it is written only once those screens are,
@@ -4313,6 +4385,7 @@ function chatMessage(m, top) {
     ...(repair ? [] : droppedNodes(lostHere, m.part || "screen", "meta note")), // before any other note (Canvas's review, 6)
     ...(repair ? m.repair.left : loose).map((n) => h("p", { class: "meta note" }, repair ? n : shownText(n))),
     ...(!repair && !build && m.step?.screen && answerAbout(m.step.screen) === m && refusedRow(m.step.screen) ? [h("p", { class: "meta note refused" }, refusedRow(m.step.screen))] : []), // a prompt or a Fix whose screen was then refused at a save (#39 §4)
+    !m.pending && keptWords(m.kept) && h("p", { class: "meta note" }, shownText(keptWords(m.kept))), // the notes a full brief didn't take, whole (F6)
     !m.pending && typeof m.warning === "string" && m.warning && h("p", { class: "meta note" }, m.warning), // M-1 (F6): the model may have read only part of this request; once, under its answer, as its other notes
     // Only when it has something (ux review of step 2, fault 2): an error answer with nothing spent has no empty 22 px under it.
     !m.pending && (m.meta || m.worked >= 1000 || (m.step && m.step === top) || answered || repair) && h("div", { class: "foot" },
@@ -5100,6 +5173,11 @@ async function sendPrompt() {
   const scope = promptScope(), text = $("prompt-text"), typed = text.value.trim(), flow = state.flow;
   if (!scope || scope.kind === "none" || !typed) return;
   if (requestRunning()) return void notify(sayFor("busy-here")); // one request at a time (F15); Enter reaches here past Send's Stop
+  // A text still ending (a press in the prompt or on Send, a moment ago; finishEdit) is waited for inside the request: the request
+  // is made first, with the words, the selection and what is attached at Enter, and the box cleared; then, before any screen is
+  // read or posted, the text's last words are written, at most the frame's own second. So the request never carries the old words,
+  // Stop is obeyed meanwhile, a second press finds it running (the double-click that sent it, F5), and a file opened meanwhile
+  // leaves it running in its own file, as any request.
   if (scope.kind === "all") return sendToFile(typed);
   if (scope.kind === "many") return sendToMany(typed, scope);
   if (modelKept(scope.screen)) return void notify(`“${screenLabel(scope.screen)}” wasn’t sent to the model. ${modelKeptWhy(scope.screen)}`); // D12, #39: the draft stays
@@ -5124,8 +5202,10 @@ async function sendPrompt() {
   text.value = ""; text.style.height = "auto";
   try {
     seat = holdComposer(); renderPrompt();
+    if (typing) await finishEdit(); // the text being ended is written first (see above)
+    if (stopper.signal.aborted) return fail("Stopped. Nothing was changed.");
     session ||= (await getJson("/api/session")).token;
-    const res = await post("/api/prompt", { flow: state.flow, file: scope.screen.file, scope: scope.kind, html: scope.el.outerHTML, instruction: instruction.slice(0, 2000), ...componentsFor(scope.screen), ...editsFor(scope.screen), ...(talk.length ? { conversation: talk } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(pages) }, stopper.signal, progressTo(reply));
+    const res = await post("/api/prompt", { flow, file: scope.screen.file, scope: scope.kind, html: scope.el.outerHTML, instruction: instruction.slice(0, 2000), ...componentsFor(scope.screen), ...editsFor(scope.screen), ...(talk.length ? { conversation: talk } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(pages) }, stopper.signal, progressTo(reply));
     if (!res.ok) return fail(`The model could not be asked: ${await refusal(res)}`);
     const out = await res.json();
     answered = true;
@@ -5226,6 +5306,19 @@ const rowReason = (row) => (row.why === "code-left" ? builtWords("code-left") : 
 /** A row that wasn't built, as its note says it: stopped before it, another file opened before it was built again, or why it failed. */
 const notBuilt = (row) => (row.status === "skipped" ? `not built: ${row.note || "the build was stopped before this screen"}` : `not built${rowReason(row) ? `: ${rowReason(row)}` : ""}`);
 const takenFiles = (rows) => rows.filter((x) => x.status === "built" && x.why === "code-taken").map((x) => x.file).slice(0, 40);
+/** The notes a full brief didn't take (a request's `kept`: [{ file, note, built }]), in ux's words, by what each screen's build came
+ *  to: all built, none built, or some. "" when there are none. The screen is named as the request named it; shownText gives its label. */
+function keptWords(kept) {
+  const by = new Map(); // a screen named twice in one plan: its notes together, once
+  for (const k of Array.isArray(kept) ? kept : []) if (k && typeof k.file === "string" && typeof k.note === "string" && k.note) { const was = by.get(k.file); by.set(k.file, was ? { ...was, note: `${was.note}\n\n${k.note}` } : { file: k.file, note: k.note, built: k.built === true }); }
+  const all = [...by.values()];
+  if (!all.length) return "";
+  const name = (f) => f.replace(/\.html$/, ""), n = all.filter((k) => k.built === true).length;
+  if (all.length === 1) { const [{ file, note }] = all, s = name(file); return n ? `This file’s brief is full, so what ${s} is for wasn’t added to it. This build uses it all the same, and it’s kept here: “${note}” A later rebuild of ${s} won’t have it.` : `This file’s brief is full, so what ${s} is for wasn’t added to it. It’s kept here: “${note}” To build ${s} later, add this to your request.`; }
+  const lines = all.map((k) => `${name(k.file)}: “${k.note}”`);
+  if (n === all.length) return [`This file’s brief is full, so what ${all.length} screens are for wasn’t added to it. This build uses it all the same, and it’s kept here:`, ...lines, "A later rebuild of these screens won’t have it."].join("\n");
+  return [`This file’s brief is full, so what ${all.length} screens are for wasn’t added to it. It’s kept here:`, ...lines, n ? "To build or rebuild any of them later, add its line to your request." : "To build these screens later, add their lines to your request."].join("\n");
+}
 /** A message's notes with what its answer lost to code, in words, for what keeps the chat as text (the save, the model's talk):
  *  a screen's lines in its row's note, the rest first, before any other note. */
 function notesOf(m) {
@@ -5310,6 +5403,7 @@ async function sendToMany(typed, scope) {
   };
   try {
     seat = holdComposer(); renderPrompt();
+    if (typing) await finishEdit(); // a text still ending is written before any screen is read (sendPrompt); Stop meanwhile ends the loops
     if (list.some((m) => m.el)) {
       for (const [i, m] of list.entries()) {
         if (run.stop || state.flow !== flow) break;
@@ -5548,6 +5642,12 @@ async function sendToFile(typed) {
   let cost = 0, question = null; // the model's question, and the screen it is about when there is one
   const made = []; // the screens the plan added or filled and the build made: a build answer's (C2 step 6, §1)
   let builtRows = []; // the build's rows, for the screens it made with code taken out (§4.5)
+  // The notes the file's brief had no room for (extend's unkept): file → the instructions sent with it (a plan that names one blank
+  // screen twice has two), in the plan's order. They go with that screen's build only, and are kept on the answer's own `kept`
+  // field when the request ends, however it ends (done, stopped, failed, a throw, another file opened), each with what its
+  // screen's build came to: drawn under the answer (keptWords), saved whole, never in what a model is given (F6, F15; M6).
+  const unkept = new Map();
+  const keptOf = () => { const built = new Set(builtRows.filter((row) => row.status === "built").map((row) => row.file)); return [...unkept].flatMap(([file, list]) => list.map((note) => ({ file, note, built: built.has(file) }))); };
   // The screens it changes: its chat waits for them to be written (ab777cf). Its steps are told apart from the steps before it
   // as a set: a reading again keeps this same history, drops the steps of the screens the disk rewrote and leaves gap markers
   // (keepHistory), so a count would point elsewhere. A step with no screen (a gap marker, a page's step) is not waited on.
@@ -5573,6 +5673,7 @@ async function sendToFile(typed) {
   const finish = (fields) => {
     const away = !run.stop && !question && state.flow !== flow, words = away && awayWords(flow, reply.since);
     settleSteps(reply.steps, run.stop ? "it was stopped before this" : question ? "the model asked a question first" : away ? words.why : "");
+    if (unkept.size) { try { fields = { ...fields, kept: keptOf() }; } catch (e) { logToBaker("request end", String(e?.stack || e).slice(0, 4000)); } } // never lost to a throw of its own
     Object.assign(reply, { pending: false, stop: null, worked: Date.now() - reply.since }, fields, awayNote(reply, away, fields, words));
     if (!run.answered) you.unsent = reply.unsent = true; // refused, not reached or stopped before the plan came back: never in a later request's talk
     freeComposer(seat);
@@ -5582,6 +5683,8 @@ async function sendToFile(typed) {
   };
   try {
     seat = holdComposer(); renderPrompt();
+    if (typing) await finishEdit(); // a text still ending is written before the file is read and posted (sendPrompt)
+    if (run.stop) return finish({ text: "Stopped. Nothing was changed." });
     const held = [...(state.held || new Map()).keys()]; // D12: the server leaves these out by name; never their markup (#39, Model's contract)
     const res = await post("/api/file/ask", { flow, ...(state.page ? { page: state.page } : {}), ...(held.length ? { held } : {}), request: typed.slice(0, 2000), outline: outlineFor(typed), ...(talk.length ? { talk } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(pages) }, run.ctl.signal, run.progress);
     if (!res.ok) return finish({ text: `The model could not be asked: ${await refusal(res)}`, error: true });
@@ -5615,6 +5718,10 @@ async function sendToFile(typed) {
       if (!joined) { /* another file opened: the steps wait, and the end says why */ }
       else if (!joined.ok) { const why = await refusal(joined); notes.push(`No screen was added: ${why}`); for (const a of [...fills, ...adds, ...copies]) mark(a, "failed", `no screen was added: ${why}`); }
       else {
+        // The notes the file's brief had no room for (unkept): each goes with its screen's build request; the request's end keeps
+        // them on the answer (keptOf), however it ends. A screen named twice carries all its instructions: which didn't fit isn't said.
+        const told = await joined.json().catch(() => ({})), full = new Set(Array.isArray(told?.unkept) ? told.unkept.filter((f) => typeof f === "string") : []);
+        for (const a of steps) if ((fills.includes(a) || adds.includes(a)) && full.has(a.file) && typeof a.instruction === "string" && a.instruction.trim()) unkept.set(a.file, [...(unkept.get(a.file) || []), a.instruction]);
         for (const a of copies) {
           if (state.flow !== flow) break;
           const from = state.screens.find((s) => s.file === a.from), kept = from && (await post("/api/save", { flow, file: a.file, html: copyTitled(from, a.file) }));
@@ -5622,7 +5729,7 @@ async function sendToFile(typed) {
         }
         await reopen();
         if (adds.length && !run.stop && state.flow === flow) {
-          const together = [...fills.map((a) => ({ file: a.file, template: "", components: [] })), ...adds.map((a) => ({ file: a.file, template: a.template, components: a.components }))];
+          const together = [...fills.map((a) => ({ file: a.file, template: "", components: [] })), ...adds.map((a) => ({ file: a.file, template: a.template, components: a.components }))].map((e) => (unkept.has(e.file) ? { ...e, unkept: unkept.get(e.file).join("\n\n") } : e)); // a note the brief had no room for rides with its screen's build
           saying(`Building ${together.length} ${together.length === 1 ? "screen" : "screens"}: watch the canvas.`);
           // Readiness asked again before each build request (4b.1 §8): a model turned off meanwhile sends nothing; the row says why.
           const gate = () => { const on = chosen(state.model); return OFF.includes(on.status) ? sayFor(on.reason, { name: (state.models || []).find((x) => x.id === state.model)?.name }) : ""; };
@@ -6543,6 +6650,14 @@ const absPending = new WeakSet(), absActs = new WeakMap();
 const absWaiting = new Set();
 const cancelAbs = () => { if (!absWaiting.size) return false; for (const p of absWaiting) p.cancelled = true; absWaiting.clear(); return true; };
 const ABS_GONE = "This layer is no longer there, so it wasn’t set to Absolute.";
+/** A selection colour changed in every layer that uses it, one step (V8). The parts were read as the row was drawn, and an instance among them may
+ *  have been written out since: each is found again as it is written, inside the layer the colours are of; one that is gone is said (F6). */
+const COLOUR_LOST = (n) => (n === 1 ? "Claudesign lost track of one of the layers with that color, so it wasn’t changed. The others were." : `Claudesign lost track of ${n} of the layers with that color, so they weren’t changed. The others were.`); // ux, 2026-12-22
+function recolour(layers, v) {
+  let gone = 0, done = 0;
+  together(() => { for (const one of layers) edit(one.screen, one.el, `${one.name} selection colour`, () => { for (const [node, prop] of one.uses) { const now = nowOn(one.screen, node); if (now && one.el.contains(now)) { restyle(now, { [prop]: v }); done++; } else gone++; } }); });
+  if (gone) done ? notify(COLOUR_LOST(gone)) : layerLost(gone > 1);
+}
 function designParts(screen, el, layer, computed, look, faces = [], named = null, opts = {}) {
   const c = computed || {}, tokens = tokenLists(computed), usage = state.ds.tokenUsage || {};
   const names = new Set(state.ds.tokens || []);
@@ -7273,8 +7388,8 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
         const ownVar = (node, prop) => tokenIn(declarations(node.getAttribute("style") || "").findLast(([p]) => p === prop)?.[1]);
         const value = token && uses.every(([node, prop]) => ownVar(node, prop)) ? `var(${token})` : n; // set on every one of them: the chip as set
         return colorRow(`Selection colour ${n}`, "color", { value, token: token ? { name: token, own: false, from: null } : null, pick: `Selection ${i}`,
-          set: (v) => together(() => { for (const one of layers) edit(one.screen, one.el, `${one.name} selection colour`, () => { for (const [node, prop] of one.uses) restyle(node, { [prop]: v }); }); }),
-          live: (v) => uses.map(([node, prop]) => [node, prop, v]) });
+          set: (v) => recolour(layers, v),
+          live: (v) => layers.flatMap((one) => one.uses.map(([node, prop]) => [nowOn(one.screen, node) || node, prop, v])) });
       });
       out.push(part("Selection colors", {}, ...rows, groups.size > 12 ? h("p", { class: "note" }, `and ${groups.size - 12} more`) : null));
     }
@@ -8062,7 +8177,7 @@ function updateFromSystem(names) {
         const before = drawnBody && showsVersion(wrap, drawnNow.markup) ? drawnBody : copyBody, own = overridesOf(wrap, before), kept = keptAcross(own, before, after);
         const id = idOf(screen, wrap) || (snapshot(screen, wrap), idOf(screen, wrap)), snap = snapshot(screen, wrap);
         const put = fillInstance(wrap.cloneNode(true), after, kept).el; // written on a copy, then put in place (as writeOutComponents)
-        wrap.replaceWith(put); sameId(screen, wrap, put);
+        wrap.replaceWith(put); sameId(screen, wrap, put); staysPicked(screen, wrap, [], put);
         places++; dropped += droppedBy(own, kept);
         state.history.length = state.done;
         state.history.push({ screen, id, before: snap, after: snapshot(screen, put), label, group, quiet: true, system: tie });
@@ -8519,10 +8634,16 @@ function queueEditDot() {
 // put away. ⌘S saves at once and marks a step in the file's history. (It can be turned off for a browser by setting
 // baker.autosave to false in its storage, which is how the checks of the editor's own unsaved states run.)
 const autosaving = () => store.get("baker.autosave", true) !== false && !looking();
-let saveTimer = 0, saveFailed = false;
+let saveTimer = 0, saveFailed = false, saveFor = null;
+// Autosave, and its retry after a failed save, goes on while Files or a system's page is in front: the file stays loaded there
+// (state.flow). The timer is the file's it was set for (saveFor, which follows a move): when it fires, another file in front, a
+// system's component on the canvas, a file gone to the Trash or autosave turned off, it does nothing. While it backs off after a
+// failure, going between Files and the file keeps it, not set anew (canvas-savetry, 2026-12-22: a retry set while Files showed
+// lapsed, and the edit was never written).
 function queueSave(delay = 1200) {
-  clearTimeout(saveTimer);
-  if (autosaving() && state.view === "editor" && unsaved().length) saveTimer = setTimeout(() => (typing || liveMove ? queueSave(delay) : save({ auto: true })), delay); // not while a text is edited: after
+  if (saveFailed && saveTimer && saveFor === state.flow) return;
+  clearTimeout(saveTimer); saveTimer = 0;
+  if (autosaving() && state.flow && unsaved().length) { saveFor = state.flow; saveTimer = setTimeout(() => { saveTimer = 0; if (!autosaving() || state.flow !== saveFor) return; typing || liveMove ? queueSave(delay) : save({ auto: true, flow: saveFor }); }, delay); } // not while a text is edited: after
 }
 function renderEdits(note = "", chat = true) {
   const list = unsaved(), n = unsavedNow().length, refused = refusedIn(state.screens), sig = refused.map((s) => `${s.file}|${s.refused.why.join()}`).join(";");
@@ -8754,7 +8875,7 @@ async function heldSet(step, forward) {
     Object.assign(screen, { saved: x.text, touched: true });
     if (!state.screens.includes(screen)) state.screens.push(screen);
   } else {
-    clearTimeout(saveTimer);
+    clearTimeout(saveTimer); saveTimer = 0; // stopped, so autosave's retry is set anew after (canvas-savetry)
     while (saving) await saving.catch(() => {}); // an autosave of the clean text in flight lands first, then is undone
     if (screen.saved !== x.text) {
       const why = await putHeldBack(file, x.text);
@@ -8821,7 +8942,7 @@ const shownInChat = (screen) => { const last = state.flow ? [...chat()].reverse(
 const refusedRow = (screen) => (screen?.refused && stillUnsaved(screen) ? keptWhy(screen) || ["Not saved: it holds code that could run when it’s opened again.", reasonLine(screen.refused.why), KEEP_ONE].filter(Boolean).join(" ") : "");
 /** Say a refusal (§1, §2): ⌘S every time; autosave once per screen per refusal, and not for a screen the latest answer shows. */
 function tellRefused(refused, auto, flow = state.flow, lost = null) { // lost: missingSaid's words, said in the same toast
-  if (auto && !refused.some(({ screen }) => !screen.refused?.told && !shownInChat(screen))) { if (lost) autoSay(flow, () => notify(lost.text, null, null, lost.full !== lost.text ? lost.full : "")); return; }
+  if (auto && !refused.some(({ screen }) => !screen.refused?.told && !shownInChat(screen))) { if (lost) autoSay(flow, () => notify(lost.text, null, null, lost.full !== lost.text ? lost.full : ""), {}); return; }
   for (const { screen } of refused) if (screen.refused) screen.refused.told = true;
   // Each kind in its own words (2026-12-20): the code refusals as they were, then the kept ones, the first's own why and how many
   // others. ⌘Z Undo is offered for code only: a copy not kept is saved by trying again.
@@ -8829,8 +8950,8 @@ function tellRefused(refused, auto, flow = state.flow, lost = null) { // lost: m
   const first = n ? screenLabel(codes[0].screen) : "", split = k > 1 && kepts.every((x) => x.mixed?.name === kepts[0].mixed?.name) ? kepts[0].mixed : null; // several screens refused because one component's screens disagree: their one sentence (part 2 (a′))
   const words = [!n ? "" : n === 1 ? `“${first}” ${auto ? "isn’t" : "wasn’t"} saved. ${WHY_ONE} ${KEEP_ONE}` : `“${first}” and ${n - 1} other ${n - 1 === 1 ? "screen" : "screens"} aren’t saved. ${WHY_MANY} ${KEEP_MANY}`,
     !k ? "" : split ? MIXED_WORDS.many(k, split.name, split.other) : `${kepts[0].said || keptWhy(kepts[0].screen)}${k === 1 ? "" : ` ${k - 1} other ${k - 1 === 1 ? "screen wasn’t" : "screens weren’t"} saved either.`}`].filter(Boolean).join(" ");
-  const say = () => notify(lost ? `${words} ${lost.text}` : words, n ? ["⌘Z", "Undo"] : null, null, lost && lost.full !== lost.text ? `${words} ${lost.full}` : "");
-  if (auto) autoSay(flow, say); else say();
+  const say = () => notify(lost ? `${words} ${lost.text}` : words, n ? ["⌘Z", "Undo"] : null, null, lost && lost.full !== lost.text ? `${words} ${lost.full}` : ""), what = { about: [flow], lost };
+  if (auto) autoSay(flow, say, what); else sayKept(say, what);
 }
 // One fault, one place (F6; ux ruling of 2026-12-20, shell-refusal-once-ruling.md): from the press of Change… until the folder
 // change settles (settings.js saveFirst), it says a save refusal of an open file itself, in its row or its own toast. The
@@ -8839,9 +8960,24 @@ function tellRefused(refused, auto, flow = state.flow, lost = null) { // lost: m
 // again), is said when the change settles only if the row didn't and the file is still unsaved (a model at work, too slow).
 let hushed = 0, heldSays = [], autoToast = null, openRefused = null; // autoToast: { flow, el }, the autosave's toast; openRefused: saveOpenFiles' last refusal
 /** An autosave's refusal for `flow`: the front file's held while a folder change runs, else its toast, remembered as about that file. */
-function autoSay(flow, say) {
+function autoSay(flow, say, what = { about: [flow] }) {
   if (hushed && flow === state.flow) { heldSays.push({ flow, say }); return; }
-  say(); autoToast = { flow, el: toastEl?.firstChild || null };
+  const holding = !!typedHold; // the toast up is another's: this one waits behind it
+  sayKept(say, what); const waits = holding ? typedHold.waiting.at(-1) : null;
+  autoToast = { flow, el: waits ? null : toastEl?.firstChild || null, waits };
+}
+/** Said so that a later toast never replaces it while it waits (notify, kept): what a save refused, didn't keep or couldn't do, said once. */
+function sayKept(say, what = {}) { keepSaying = what; try { say(); } finally { keepSaying = null; } }
+/** What waits to be said about a file (its key; a chat's) is no longer true: it went through. what.about: the keys it is about, dropped once all of
+ *  them did; none: true whatever is saved after (a picture not kept). what.hard: only no answer, untrue at the next one. what.lost: missing pictures
+ *  named in the same toast, still said. Only what waits: a toast that shows goes by itself, as ever. */
+function saidNoMore(key, hardOnly = false) {
+  if (typedHold) typedHold.waiting = typedHold.waiting.flatMap((x) => {
+    const what = x[4].kept, about = what?.about;
+    if (!about?.includes(key) || (hardOnly && !what.hard)) return [x];
+    if (about.length > 1) { what.about = about.filter((k) => k !== key); return [x]; }
+    return what.lost ? [[what.lost.text, null, null, what.lost.full !== what.lost.text ? what.lost.full : "", { ...x[4], kept: {} }]] : [];
+  });
 }
 /** Settings' folder change, at its press: { told() when it has said saveOpenFiles' refusal, done() when it settles }. */
 export function hushRefusals() {
@@ -8853,8 +8989,10 @@ export function hushRefusals() {
       if (!r) return;
       heldSays = heldSays.filter((x) => x.flow !== r.flow);
       if (r.hard && r.flow === state.flow) saveFailed = true; // as the autosave that says it: no second toast, the back-off kept
+      if (r.hard && r.kind) { const told = (save.told ||= new Map()); told.set(r.flow, (told.get(r.flow) || new Set()).add(r.kind)); } // told for its file and kind, as save's own (canvas-savetry)
       for (const s of r.screens) if (s.refused) s.refused.told = true;
-      if (autoToast?.flow === r.flow && toastEl && !toastEl.hidden && toastEl.firstChild === autoToast.el) { clearTimeout(noticeUntil); toastEl.hidden = true; } // instantly, as any toast closes
+      if (autoToast?.flow === r.flow && toastEl && !toastEl.hidden && toastEl.firstChild === autoToast.el) { clearTimeout(noticeUntil); toastEl.hidden = true; if (typedHold) { delete toastEl.dataset.held; waitingNow(endTypedHold()); } } // instantly, as any toast closes; what waited behind it shows
+      if (autoToast?.flow === r.flow && autoToast.waits && typedHold) typedHold.waiting = typedHold.waiting.filter((x) => x !== autoToast.waits); // still waiting: the row has said it
       if (autoToast?.flow === r.flow) autoToast = null;
     },
     done() {
@@ -8876,10 +9014,12 @@ let saving = null; // the save in flight: one at a time, so a slow one is never 
  *  before); nothing otherwise. Create component and Add variant read it (their “couldn’t be saved. {reason}”, ux 2026-12-21). */
 async function save({ auto = false } = {}) {
   if (!auto) commitEdit(); // saved by hand (⌘S): what is being typed is saved too; along the way, the editing goes on
-  clearTimeout(saveTimer);
+  const only = arguments[0]?.flow || null; // autosave's timer names the file it was set for (canvas-savetry); read apart, so save's head stays as the checks read it
+  clearTimeout(saveTimer); saveTimer = 0;
   // A free drag's preview is never saved: the save waits for its release or Esc (CF1-c, D3).
   await moveSettled();
   if (saving) { await saving; if (!unsaved().length) return; }
+  if (only && state.flow !== only) return; // autosave's timer: another file came in front while it waited, so nothing
   writeOutComponents(); // a component saved now reaches its instances in the same save
   // What is saved is fixed now, before anything is waited for: the file and the screens as they are at this moment,
   // even if another tab is in front by the time the server answers.
@@ -8889,21 +9029,29 @@ async function save({ auto = false } = {}) {
     try {
       const refused = await writeScreens(flow, work, auto);
       saveFailed = false; // a refusal is not a failure: no back-off, no "trying again" (#39 §2)
+      save.told?.delete(flow); // a save went through: the next failure of this file is said
       const lost = missingSaid(flow, refused.missing);
       if (refused.length) tellRefused(refused, auto, flow, lost);
-      else if (lost) { const say = () => notify(lost.text, null, null, lost.full !== lost.text ? lost.full : ""); if (auto) autoSay(flow, say); else say(); }
+      else if (lost) { const say = () => notify(lost.text, null, null, lost.full !== lost.text ? lost.full : ""); if (auto) autoSay(flow, say, {}); else sayKept(say); }
       renderEdits("Saved", false); savedInPlace(); // never the panels: a field being typed in is left as it is (2026-12-13). A refused screen holds the line instead of "Saved"
       return null;
     } catch (e) {
       // A save made by hand says at once that it failed. One made along the way says so once and tries again. The file is
       // named, then the server's reason as its own sentence (C1b, 2026-12-12); with no answer at all, that Baker isn't answering.
       const why = e.res ? await refusal(e.res) : NO_ANSWER; // resolved whether said or not
-      if (!auto || !saveFailed) {
+      // Told once per file and kind of reason (its status and x-baker-reason) until a save of that file goes through, so a retry
+      // that fails again, or two reasons in turn, say nothing more; a ⌘S always says. Nothing is said of a file no longer open
+      // (gone to the Trash, or moved: the old address's “not found”), nor while Baker's server is stopped: its dialog says it.
+      const kind = e.res ? `${e.res.status}|${e.res.headers.get("x-baker-reason") || ""}` : "none", told = (save.told ||= new Map()), kinds = told.get(flow) || new Set(), fresh = !kinds.has(kind);
+      const open = state.flow === flow || sessions.has(flow), quiet = auto && (!open || !!document.getElementById("server-stopped")?.open);
+      if (!auto || (fresh && !quiet)) {
+        kinds.add(kind); told.set(flow, kinds); // save.told: file → the kinds told since its last good save; only what was said
         const title = flowTitle(flow);
         const say = () => notify(`${!title ? "Your changes weren’t saved." : auto ? `“${title}” isn’t saved yet.` : `“${title}” wasn’t saved.`} ${why}`);
-        if (auto) autoSay(flow, say); else say();
+        const what = { about: [flow], hard: true };
+        if (auto) autoSay(flow, say, what); else sayKept(say, what);
       }
-      saveFailed = auto && e.res?.headers.get("x-baker-reason") !== "held"; // the server held it (422): the same markup would be held again, so no "trying again" (#39 §2)
+      saveFailed = (auto || autosaving()) && e.res?.headers.get("x-baker-reason") !== "held"; // the server held it (422): the same markup would be held again, so no "trying again" (#39 §2). A ⌘S that failed with autosave on backs off as an autosave does (canvas-savetry)
       renderEdits("", false);
       return why;
     }
@@ -8982,7 +9130,7 @@ function missingSaid(flow, missing, file = "") {
  *  at once, wherever the designer is, in the “in “{File}”” forms unless the file is the one in front; the same once-per record. */
 function tellMissing(flow, missing) {
   const away = !(state.view === "editor" && flow === state.flow), lost = missingSaid(flow, missing, away ? flowTitle(flow) || "" : "");
-  if (lost) notify(lost.text, null, null, lost.full !== lost.text ? lost.full : "");
+  if (lost) sayKept(() => notify(lost.text, null, null, lost.full !== lost.text ? lost.full : ""));
 }
 /** ⌘E's words when the export left pictures out (ux's words): { text, full }, the tooltip listing ““{picture}” on “{Screen}””.
  *  count: the true total (the list may be cut); {n} is the count, the names come from the list. */
@@ -9035,6 +9183,7 @@ async function writeScreens(flow, work, auto) {
       diskNewer.get(flow)?.delete(screen.file); // the designer's version is on disk now: nothing more is said (C7, “A”)
     }
   } catch (e) { throw Object.assign(e, { refused }); }
+  saidNoMore(flow, refused.length > 0 || work.some(({ screen }) => screen.refused)); // “… isn’t saved” that still waits to be said isn't true now
   if (chatHeld.delete(flow)) queueChatSave(flow, 0); // the chat that waited for these screens (held again while one is refused: answerUnsaved)
   return refused;
 }
@@ -9064,7 +9213,7 @@ export async function saveOpenFiles() {
   if (working) return { title: flowTitle(working), why: "A model is working on it. Wait or stop it, then try again." };
   await finishEdit(); // a text being edited is written first, with the keys still on their way to it
   while (writing.size) await Promise.allSettled([...writing]); // design.bake writes in flight (written), one started meanwhile too
-  clearTimeout(saveTimer);
+  clearTimeout(saveTimer); saveTimer = 0; // stopped, so autosave's retry is set anew after (canvas-savetry)
   while (saving) await saving.catch(() => {}); // one save at a time: one in flight ends first
   for (const ref of [state.flow, ...files.filter((r) => r !== state.flow)]) {
     const front = ref === state.flow, screens = front ? state.screens : sessions.get(ref)?.screens;
@@ -9074,7 +9223,7 @@ export async function saveOpenFiles() {
     if (!work.length) continue;
     let why = "", out = null; // out: what the caller's telling counts as told (hushRefusals)
     saving = writeScreens(ref, work, true).then((refused) => { tellMissing(ref, refused.missing); if (refused.length) { why = refusedShort(refused[0].screen); out = { flow: ref, hard: false, screens: refused.map((x) => x.screen) }; } }, async (e) => {
-      why = e.res ? await refusal(e.res) : NO_ANSWER; out = { flow: ref, hard: e.res?.headers.get("x-baker-reason") !== "held", screens: (e.refused || []).map((x) => x.screen) };
+      why = e.res ? await refusal(e.res) : NO_ANSWER; out = { flow: ref, hard: e.res?.headers.get("x-baker-reason") !== "held", kind: e.res ? `${e.res.status}|${e.res.headers.get("x-baker-reason") || ""}` : "none", screens: (e.refused || []).map((x) => x.screen) };
     }); // a refused screen: the short form (#39 §1)
     try { await saving; } finally { saving = null; }
     if (front) { if (!why) saveFailed = false; renderEdits(why ? "" : "Saved", false); savedInPlace(); } else renderTabs();
@@ -10005,6 +10154,7 @@ async function exportFlow() {
 }
 // A chat not saved yet (canvas-chat-save-words.md, ux, 2026-12-22): told once its first automatic retry has failed too, once per
 // chat until a save succeeds. “Baker will keep trying” stays true after the file's tab is closed: its outbox is kept (chat-save.js).
+const chatAbout = (key) => `chat ${key}`; // what a toast about a chat is about (saidNoMore)
 const chatName = (t) => (t.length > 28 ? `${t.slice(0, 27)}…` : t);
 /** A chat's name in what is said: its file's, or its design system's (one written while another was open has no title of its own). */
 const chatTitle = (x) => x.title || (x.key.startsWith("ds:") ? state.profiles?.find((p) => p.id === x.key.slice(3))?.name : flowTitle(x.key)) || "Untitled";
@@ -10012,9 +10162,11 @@ function tellChatSaves(list) {
   const said = (one, cut) => { const name = cut ? chatName(chatTitle(one)) : chatTitle(one), why = asSentence(one.reason);
     return one.final ? `The chat in “${name}” isn’t saved.${why ? ` ${why}` : ""}` : `The chat in “${name}” isn’t saved yet.${why ? ` ${why}` : ""} Claudesign will keep trying.`; };
   const finals = list.filter((x) => x.final), rest = list.filter((x) => !x.final);
-  for (const one of finals) notify(said(one, true), null, null, said(one, false));
-  if (rest.length === 1) notify(said(rest[0], true), null, null, said(rest[0], false));
-  else if (rest.length > 1) notify(`The chats in ${rest.length} files aren’t saved yet. Claudesign will keep trying.`);
+  for (const one of finals) sayKept(() => notify(said(one, true), null, null, said(one, false)), { about: [chatAbout(one.key)] });
+  sayKept(() => {
+    if (rest.length === 1) notify(said(rest[0], true), null, null, said(rest[0], false));
+    else if (rest.length > 1) notify(`The chats in ${rest.length} files aren’t saved yet. Claudesign will keep trying.`);
+  }, { about: rest.map((x) => chatAbout(x.key)) });
 }
 /** Every chat into its outbox and written now, for the quit and the folder change: null when all are saved, or what isn't. */
 async function flushChats() {
@@ -10169,6 +10321,10 @@ addEventListener("keydown", (e) => {
   // ⌥⌘A (Figma's): Select matching layers, where ⌥⌘K acts (C5); not in Comment mode, focus or a shared link, where it says nothing
   // (C9). Read by its code: ⌥ makes its key “å”. ⌘A keeps its meaning.
   if (mod && e.altKey && e.code === "KeyA") { e.preventDefault(); if (!field && !typing && !focus && !looking() && state.ui !== "comments" && !e.target.closest?.(".menu, [contenteditable]:not([contenteditable='false'])") && !document.querySelector(".menu")) selectMatching(); return; }
+  // ⌘⌫ means nothing on the canvas yet (Figma's Ungroup, G3, not built): taken and nothing done, so the Mac app doesn't beep (the
+  // owner's Mac app test, 2026-12-22). It never deletes the selected layer. A field (returned above, the empty prompt too) keeps
+  // macOS's own delete to the line's start, and so does a text being edited, whose keys are its frame's (C5).
+  if (mod && e.key === "Backspace" && !field && !e.target.closest?.("[contenteditable]:not([contenteditable='false'])")) { e.preventDefault(); return; }
   if (field || mod) return;
   // Enter, ⇧Enter, Tab and ⇧Tab move the selection (C4; ux spec item 10): with the keyboard on the page, the canvas or a
   // layer's row; never in a field, on a button, in a menu or the prompt (C5), where they keep their own meaning. Taken only
@@ -10306,9 +10462,11 @@ async function levelOne(item) {
 }
 /** The layer a hover or a click takes from a hit chain (innermost first), or null (the screen itself). */
 async function targetAt(item, chain, inner = false) {
-  const screen = item.frame.screen, layers = layersOf(screen), hit = chain.find((e) => findLayer(layers, e)) || null;
+  const screen = item.frame.screen;
+  let hit = chain.find((e) => findLayer(layersOf(screen), e)) || null;
   if (!hit || inner) return hit;
-  const pass = await wrappersOf(item), path = [];
+  const pass = new Set(standing(screen, await wrappersOf(item))), path = [];
+  hit = standing(screen, chain).find((e) => findLayer(layersOf(screen), e)) || null; // a save may have written its instance out meanwhile
   for (let p = hit; p; p = parentOf(screen, p)) path.unshift(p);
   // The context: the selection's ancestors, not the selection itself, so a press inside it keeps it (2026-12-07).
   const context = new Set([null, ...pass]);
@@ -10568,7 +10726,13 @@ function onPick(...args) {
   // Keys typed from this press on are its own, held from now while a text is edited or about to be (see held): it is done in
   // turn, after what came before it, and they must not go to that (qa under load, 2026-12-08: keys typed after a press went
   // into the text a double-click before it was opening).
+  if (held && ime.composing()) ime.shut(true); // a word composed since the last press is that press's, as its keys are
   const hold = typing || held ? holdKeys(lastPress) : null;
+  // The catch field from now on, not from the text's opening (a hit test, the first text's end and its frame drawn again later): with no field
+  // focused a word composed meanwhile went nowhere, with nothing to hold or say (a Vietnamese letter typed at once after the press; qa,
+  // 2026-12-22). Once the press has moved the keyboard itself (its mousedown). A press that opens no text closes it (letGo).
+  const [item, x, y, , byName, shift] = args;
+  if (hold && canType(item) && !byName && !shift) setTimeout(() => { if (held === hold && !hold.edit) catchFor(item, null, { x, y }); }, 0);
   // A press while a text is edited may end it, once its hit test is answered: until the frame is sent its "finish", a "took" from
   // it holds its "flush", which would press keys typed after this press into the text being closed (check.mjs, panel, the forced
   // B-and-C case: B in the first text, under load, the hit test slower than the page's answer to "took"). Once "finish" is sent,
@@ -10582,16 +10746,29 @@ function onPick(...args) {
   if (editing) run.then(done, done);
   return run;
 }
+/** The text a press lands on: the one under it, or the one that holds what is. An icon or an image inside a text (media) is a layer of its own, yet
+ *  a press on it while another text is edited edits that text (C10; ux ruling 5 of canvas-media-layers-ux.md, 2026-12-16), the caret beside it on
+ *  the side nearer the press. */
+function pressedText(item, chain) {
+  const layers = layersOf(item.frame.screen), hit = chain.find((e) => findLayer(layers, e)) || null, media = hit && /^(svg|img)$/.test(hit.localName) && hit.parentElement ? hit : null;
+  return { text: editable(item, hit) || (media && editable(item, media.parentElement)) || drawnIn(item, chain), media };
+}
 async function pickNow(hold, item, x, y, deep, byName = false, shift = false, inner = false) {
   // A press while a text is edited ends it, once what is under the press is known and the frame has typed every key it was
   // given (finishEdit); its frame is drawn again after. On another text, that one is edited, the caret where it was pressed
   // (Figma); on anything else, it is selected. Keys typed until the next text's editing opens are held and typed into it.
+  // What it meant is kept with the hold (unsure): a text, from the frame's answer on, until it opens; or nothing known, when the frame never
+  // answered. A text that then doesn't open (it is gone, its frame doesn't answer) leaves its keys said, never pressed on the canvas, where ⌫
+  // would delete a layer (letGo).
   if (!hold && typing) hold = holdKeys();
-  let live = false; // this press holds its screen live (§3.1)
+  let live = false, ended = null; // this press holds its screen live (§3.1); the text it ends, drawn again (null: none)
+  let meant = null; // the text pressed, as the frame told it
+  const asked = async (said) => { const got = await hitTest(item.frame, x, y, true); if (ended && got) meant = pressedText(item, got).text; else if (ended && hold) hold.unsure = {}; return got || (said ? null : []); };
   try {
-    let chain = null, ended = null;
+    let chain = null;
     if (typing) {
-      if (item && !byName && !item.bitmap && !item.frame?.unloaded && !item.held && !item.frame.stuck) chain = await hitTest(item.frame, x, y);
+      ended = Promise.resolve();
+      if (item && !byName && !item.bitmap && !item.frame?.unloaded && !item.held && !item.frame.stuck) chain = await asked();
       ended = (await finishEdit(hold?.at, hold))?.redraw || Promise.resolve(); // keys typed before this press are the text's (its time)
     }
     // A click on a comment's pin opens that comment, whatever the sidebar shows.
@@ -10630,23 +10807,51 @@ async function pickNow(hold, item, x, y, deep, byName = false, shift = false, in
     if (item.bitmap) {
       const guess = keptChain(item, x, y); // what the hover showed from the kept boxes (§3.2): the live answer wins, and a difference is counted
       live = holdLive(item);
-      chain = await hitTest(item.frame, x, y, true);
+      chain = await asked(true);
       if (!chain) { notify(SILENT_ONE); return select(item); }
       if (guess) { boxStats.presses++; if ((guess[0] || null) !== (chain.find((e) => findLayer(layersOf(item.frame.screen), e)) || null)) boxStats.miss++; }
     }
     chain ||= await hitTest(item.frame, x, y);
-    const layers = layersOf(item.frame.screen), el = await targetAt(item, chain, inner);
+    if (meant && hold) hold.unsure = { screen: item.frame.screen, el: meant };
+    const el = await targetAt(item, chain, inner), screen = item.frame.screen, layers = layersOf(screen);
+    chain = standing(screen, chain); // as they are now: a save may have written their instance out since the frame told them
     if (!el && layers.length && !item.bitmap) { select(null); if (cameFrom) setMode(cameFrom, "back"); return; } // a screen's blank: as the empty canvas (A)
     select(item, el);
     // A press on another text while one is edited edits that one, the caret where it was pressed, whatever its depth.
-    // An icon or an image inside a text is a layer of its own, yet a press on it here edits that text (C10; ux ruling 5 of
-    // canvas-media-layers-ux.md, 2026-12-16), the caret beside it on the side nearer the press.
-    const hit = chain.find((e) => findLayer(layers, e)) || null, media = hit && /^(svg|img)$/.test(hit.localName) && hit.parentElement ? hit : null;
-    const next = ended && (editable(item, hit) || (media && editable(item, media.parentElement)) || drawnIn(item, chain));
+    // One with no words opens only if it is an emptied text (emptiedText); a box is selected (Figma, H1; ⌫ then deletes it), and Enter or a
+    // double-click still opens either. An empty box reads as an emptied text in the markup (layers.js emptied), so the frame is asked how it
+    // is drawn, once the text that ended is drawn again.
+    const { text, media } = ended ? pressedText(item, chain) : {};
+    const opens = text && (allWords(text) ? true : (await ended, await emptiedText(item, nowOn(screen, text) || text))), next = opens ? text : null; // null: not told in time what it is
+    if (opens === false && hold) hold.unsure = null; // a box, selected: the keys are the canvas's
     let at = { x, y };
     if (next && media) { const r = await rectOf(item.frame, media); if (r) at = { x: x < r.x + r.width / 2 ? r.x - 1 : r.x + r.width + 1, y: r.y + r.height / 2 }; }
-    if (next) { await ended; if (state.sel?.item === item && state.sel.el === el) startEdit(item, next, at, hold); } // still what this press selected
+    // Still what this press selected, the layer and the text as they are now: the autosave may have written their instance out meanwhile.
+    if (next) { await ended; const on = nowOn(screen, next); if (on && state.sel?.item === item && state.sel.el && state.sel.el === nowOn(screen, el) && startEdit(item, on, at, hold) && hold) hold.unsure = null; }
   } finally { if (live) liveHolds--; if (hold) letGo(hold); }
+}
+
+/** What an emptied text is kept by: its layer id; an instance's text, which has none, by its instance and its key in the component
+ *  (layerIdOf). null with neither: such a one is never kept, or every layer without a name would be taken for it. */
+const emptiedKey = (el) => layerIdOf(el) || el.getAttribute(LAYER) || null;
+/** Whether a layer with no words, pressed while a text is edited, is an emptied text to open (ux's ruling (b), 2026-12-22,
+ *  canvas-chat-save-words.md): its words were taken out in this session (screen.emptied), whatever it paints; or it paints nothing (no
+ *  background, border, shadow or picture) and would have no height or no width of its own without the room Baker gives an emptied
+ *  text (frames.js EMPTY_TEXT: one line of its font, an em of width for an inline one). Anything else is a box, selected; so is one the
+ *  frame doesn't answer for (null: nothing is known of it). Read from the styles the browser settled on and the box, nothing touched (C8; the coordinator, 2026-12-22,
+ *  “(b)”). Named limit: a box set to exactly one line's height (with line-height normal, up to 1.3 em) reads as having none, and opens. */
+async function emptiedText(item, el) {
+  if (item.frame.screen.emptied?.has(emptiedKey(el))) return true;
+  const SIDES = ["top", "right", "bottom", "left"], props = ["background-color", "background-image", "box-shadow", ...SIDES.flatMap((d) => [`border-${d}-width`, `padding-${d}`]), "min-height", "min-width", "font-size", "line-height", "display"];
+  const [st, box] = await Promise.all([stylesOf(item.frame, el, props), rectOf(item.frame, el)]);
+  if (!st || !box) return null;
+  const px = (p) => parseFloat(st[p]) || 0, clear = (v) => !v || v === "transparent" || /^rgba\(.*,\s*0\)$/.test(v);
+  if (!clear(st["background-color"]) || (st["background-image"] || "none") !== "none" || (st["box-shadow"] || "none") !== "none" || SIDES.some((d) => px(`border-${d}-width`) > 0)) return false; // it paints
+  const em = px("font-size"), line = /px$/.test(st["line-height"] || "") ? px("line-height") : em * 1.3;
+  const noHeight = !px("padding-top") && !px("padding-bottom") && !(px("min-height") > 0) && box.height <= line + 0.5;
+  const room = /^inline/.test(st.display || "") && Math.abs(px("min-width") - em) < 0.5; // Baker's em of width, not its own
+  const noWidth = !px("padding-left") && !px("padding-right") && (!(px("min-width") > 0) || room) && box.width <= em + 0.5;
+  return noHeight || noWidth;
 }
 
 // ── A screen shown as its picture, gone into (canvas-next-specs.md §3.1, B7 corrected; ux, 2026-12-19) ──
@@ -10814,16 +11019,44 @@ const holdKeys = (at = null) => (held = { keys: [], frame: null, edit: null, str
 let lastPress = null;
 addEventListener("pointerdown", (e) => { lastPress = e.timeStamp + performance.timeOrigin; }, true);
 const CMD_KEYS = ["KeyS", "KeyE", "KeyK", "KeyA", "KeyZ", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Backspace", "Delete", "KeyD", "BracketLeft", "BracketRight", "KeyB", "KeyI", "KeyU"];
-/** A held key pressed in the page, as it would have been (a paste's text: nothing, the canvas takes none). */
+/** A held key pressed in the page, as it would have been (a paste's text: nothing, the canvas takes none). Never in Baker's own catch field: a
+ *  newer press's may have the keyboard by now, and a key sent there acts on nothing. */
 function pressHere({ k, c, s, a, n }) {
   if (k === "text") return;
-  (document.activeElement || document.body).dispatchEvent(new KeyboardEvent("keydown", k === "cmd" ? { key: n || c.replace(/^Key/, "").toLowerCase(), code: c, metaKey: true, shiftKey: s, bubbles: true, cancelable: true } : { key: k, code: c, shiftKey: s, altKey: a, bubbles: true, cancelable: true }));
+  const on = document.activeElement;
+  (on && on !== catchEl ? on : document.body).dispatchEvent(new KeyboardEvent("keydown", k === "cmd" ? { key: n || c.replace(/^Key/, "").toLowerCase(), code: c, metaKey: true, shiftKey: s, bubbles: true, cancelable: true } : { key: k, code: c, shiftKey: s, altKey: a, bubbles: true, cancelable: true }));
 }
 /** The hold of something that edited nothing after all: its keys are pressed in the page, as they would have been. */
 function letGo(hold) {
   if (hold.edit) return; // it went to an editing (which ends it)
-  if (held === hold) held = null;
-  for (const key of hold.keys) pressHere(key);
+  let open = "";
+  if (held === hold) { held = null; open = ime.shut(); } // the field opened at its press closes with it; a word still composed there is the press's too
+  // An input method's text from the press's field (fromIme) was typed for no text after all (a press that selected a shape): plain keys are
+  // pressed on the canvas as the held keys are, as they would have been with no input method (V, C right after the press); a word that isn't
+  // (đ, ê) has nowhere to go and is said with Copy, never dropped (F6; the coordinator, 2026-12-22). A paste held here still presses nothing.
+  const left = [], plain = (t) => /^[\x20-\x7e]+$/.test(t);
+  const asKeys = (t) => [...t].map((ch) => ({ k: ch, c: /[a-z]/i.test(ch) ? `Key${ch.toUpperCase()}` : /\d/.test(ch) ? `Digit${ch}` : ch === " " ? "Space" : "", s: /[A-Z]/.test(ch), a: false }));
+  let keys = open ? [...hold.keys, { k: "text", t: open, typed: true }] : hold.keys;
+  // A text that never opened, or a layer nothing is known of (hold.unsure): what was typed was, or may have been, meant for it, and a ⌫ would
+  // delete a layer. Said with Copy, as keys a text never took; only the keys that are Baker's in a text too (⌘S, ⌘E, ⌘K) are pressed. Which
+  // text isn't known when the frame never told what was pressed (no el).
+  if (hold.unsure) {
+    const said = keys.filter((x) => !(x.k === "cmd" && ["KeyS", "KeyE", "KeyK"].includes(x.c))), typed = typedIn(said);
+    if (said.some((x) => x.k !== "Escape")) hold.unsure.el ? missedKeys(hold.unsure, said, { hold: !!typed, unopened: true }) : typed ? typedNowhere(typed, { hold: true }) : notify(MISSED.unanswered); // held 8 s: the save on its way says its own, after; Esc alone asked for nothing there
+    keys = keys.filter((x) => !said.includes(x));
+  }
+  for (const key of keys) {
+    if (key.k === "text" && (key.typed || fromIme.has(key)) && typeof key.t === "string") { if (plain(key.t)) asKeys(key.t).forEach(pressHere); else left.push(key.t); }
+    else pressHere(key);
+  }
+  if (left.length) typedNowhere(left.join(""));
+}
+/** What held keys type, in order: characters, and an input method's text or a paste; nothing for ⌫, the arrows, Enter or a ⌘ key. */
+const typedIn = (keys) => keys.map((k) => (k.k === "text" ? (typeof k.t === "string" ? k.t : "") : k.k !== "cmd" && [...k.k].length === 1 ? k.k : "")).join("");
+/** An input method's word typed right after a press that opened no text: said with Copy, as keys a text never took are (missedKeys). */
+function typedNowhere(typed, how = {}) {
+  const ch = [...typed], said = MISSED.nowhere(ch.length > 40 ? `${ch.slice(0, 40).join("")}…` : typed), full = MISSED.nowhere(typed);
+  notify(said, null, { label: "Copy", run: async () => { notify((await copyText(typed)) ? MISSED.copied : MISSED.notCopied); keepTyping(); } }, said === full ? "" : full, how);
 }
 const HELD_KEYS = new Set(["Enter", "Backspace", "Delete", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Escape"]);
 const holding = (e) => !!held && e.isTrusted && (e.target === catchEl || !e.target.closest?.("input, textarea, select, [contenteditable]"));
@@ -10832,7 +11065,8 @@ const holdKey = (key) => { if (held.frame) { typeText(held.frame, [key]); held.e
 // word joins the hold. Baker's own, never in a screen.
 const catchEl = h("textarea", { id: "ime-catch", tabindex: "-1", "aria-label": "Text", autocomplete: "off", autocorrect: "off", autocapitalize: "off", spellcheck: "false" });
 document.body.append(catchEl);
-const ime = imeCatch(catchEl, { hold: (k) => { if (held) holdKey(k); }, give: (f) => { if (held?.frame === f) giveKeyboard(f); }, esc: () => { if (held) holdKey({ k: "Escape", c: "Escape", s: false, a: false }); } });
+const fromIme = new WeakSet(); // what the field held as text: an input method's, not a paste (letGo)
+const ime = imeCatch(catchEl, { hold: (k) => { if (held) { if (k.k === "text") fromIme.add(k); holdKey(k); } }, give: (f) => { if (held?.frame === f) giveKeyboard(f); }, esc: () => { if (held) holdKey({ k: "Escape", c: "Escape", s: false, a: false }); } });
 /** The catch field at the text's caret point on the canvas (the press, or the text's start for Enter), named as Layers names it. */
 function catchFor(item, t, at) {
   const r = canvas.stage.getBoundingClientRect(), v = canvas.view, rect = state.sel?.el === t ? state.sel.rect : null;
@@ -10953,7 +11187,7 @@ function heard(t, m) {
 function commitEdit(answered = false, drop = false) { // answered: by the frame's last word (heard); drop: Discard's (hostEndOpen), the words thrown away, nothing written or said
   const t = typing;
   if (!t) return null;
-  const open = ime.shut(); // a word still being composed in the catch field
+  const open = !held || held.edit === t ? ime.shut() : ""; // a word still being composed in the catch field; a newer press's field stays open for the text it opens
   if (open && !answered && !drop) (t.handed ||= []).push({ k: "text", t: open }); // ended with no press (a redraw, a leave): it reached no text, so it is said with Copy (keysLeft), never lost; after the frame's last word (an Esc) it was cancelled
   typing = null; canvas.editing = null; $("stage").classList.remove("typing");
   queueEditDot(); // the editing's own dot goes; a written edit keeps the screen's (unsaved)
@@ -10963,6 +11197,10 @@ function commitEdit(answered = false, drop = false) { // answered: by the frame'
   if (drop) { t.finished?.({ redraw: null }); return null; }
   const gone = !t.screen.doc.contains(t.el);
   const redraw = !t.nodes || gone ? null : edit(t.screen, t.el, `${findLayer(layersOf(t.screen), t.el)?.name || "Text"} text`, () => writeText(t), null, "keep") || null;
+  // Its words taken out here: an emptied text, whatever it paints (emptiedText). By its layer id (emptiedKey), which an undo and a redo keep, where they make
+  // a new element. Page memory only (D3). The same text in the other states, which followed, isn't marked: named.
+  const key = redraw && t.words && !allWords(t.el) ? emptiedKey(t.el) : null;
+  if (key) (t.screen.emptied ||= new Set()).add(key);
   const left = keysLeft(t, answered, gone || !t.nodes);
   if (gone || !t.nodes) lostText(t, gone, left);
   t.finished?.({ redraw });
@@ -10974,12 +11212,18 @@ function commitEdit(answered = false, drop = false) { // answered: by the frame'
 function keysLeft(t, answered, lost = false) { // lost: lostText says them, with its own (returned)
   const left = [...(t.handed?.splice(0) || []), ...(t.late?.splice(0) || [])];
   if (!left.length) return [];
-  if (answered) strayInto(left, t.next || held); /* the press that ended it, not a newer one's */ else if (lost) return left; else missedKeys(t, left);
+  // The press that ended it, not a newer one's; ahead of all its hold has: they were typed before that press (“zMW”, not “MWz”).
+  const hold = t.next || held;
+  // With no hold to take them (a press in the prompt or on Send keeps none), they are said with Copy, never dropped (F6).
+  if (answered && hold && !hold.frame) { hold.keys.unshift(...left); hold.stray += left.length; } else if (answered && hold) strayInto(left, hold); else if (lost) return left; else missedKeys(t, left);
   return [];
 }
 const MISSED = {
   typed: (words, typed) => `What you typed last didn’t reach “${words}”: “${typed}”.`,
   none: (words) => `Your last keys didn’t reach “${words}”, so nothing was typed there.`,
+  unopened: (words) => `Your last keys didn’t reach “${words}”, so nothing changed there. If it’s still there, press it and try again.`, // a text that never opened (ux, 2026-12-22)
+  unanswered: "Your last keys didn’t reach what you pressed, so nothing changed there. Press it and try again.", // the frame never told what was pressed: it may have been a shape
+  nowhere: (typed) => `What you typed last didn’t go into a text: “${typed}”.`,
   copied: "Copied.",
   notCopied: "It couldn’t be copied. Type it again where it belongs.",
 };
@@ -10987,14 +11231,14 @@ const MISSED = {
  *  characters; {typed}, the keys that type something, in order, as their values (an input method's text included, its raw keys
  *  for a composition: a named limit), up to 40. Each cut ends in “…”, the whole in the tooltip (V2). Copy writes nothing, moves
  *  no focus (the toast gives it back where it came from) and adds no undo step. */
-function missedKeys(t, keys) {
+function missedKeys(t, keys, how = {}) { // how: held, as other typed text not kept (notify); unopened: the text they were for never opened
   const cut = (v, n) => { const ch = [...v]; return ch.length > n ? `${ch.slice(0, n).join("")}…` : v; };
   const whole = allWords(t.el) || findLayer(layersOf(t.screen), t.el)?.name || "Text";
-  const typed = keys.map((k) => (k.k === "text" ? (typeof k.t === "string" ? k.t : "") : k.k !== "cmd" && [...k.k].length === 1 ? k.k : "")).join("");
+  const typed = typedIn(keys);
   const words = cut(whole, 24);
-  if (!typed) { const full = MISSED.none(whole), said = MISSED.none(words); return notify(said, null, null, said === full ? "" : full); }
+  if (!typed) { const say = how.unopened ? MISSED.unopened : MISSED.none, full = say(whole), said = say(words); return notify(said, null, null, said === full ? "" : full); }
   const full = MISSED.typed(whole, typed), said = MISSED.typed(words, cut(typed, 40));
-  notify(said, null, { label: "Copy", run: async () => { notify((await copyText(typed)) ? MISSED.copied : MISSED.notCopied); keepTyping(); } }, said === full ? "" : full);
+  notify(said, null, { label: "Copy", run: async () => { notify((await copyText(typed)) ? MISSED.copied : MISSED.notCopied); keepTyping(); } }, said === full ? "" : full, how);
 }
 const TEXT_LOST = {
   gone: (words) => `What you typed in “${words}” couldn’t be kept: that text is no longer on the screen.`,
@@ -11104,7 +11348,7 @@ async function doubleNow(item, x, y, inner, hold) {
   const from = pressedFrom[0], sel = state.sel;
   if (typing || !canType(item) || sel?.item !== item || !sel.el || state.multi?.length > 1) return;
   if (from?.item === item && from.el === sel.el && isDrawn(sel.el) && textOf(sel.el) === sel.el) return void drawnText(sel.el); // a drawn text is never edited (C10, C15 §3); a drawn part with parts inside goes one level in, as any layer
-  if (from?.item === item && from.el === sel.el && textOf(sel.el) === sel.el) return void startEdit(item, sel.el, { x, y }, hold);
+  if (from?.item === item && (from.el === sel.el || nowOn(item.frame.screen, from.el) === sel.el) && textOf(sel.el) === sel.el) return void startEdit(item, sel.el, { x, y }, hold); // the same one, its instance written out between the two presses
   if (inner) return;
   const screen = item.frame.screen, layers = layersOf(screen), [chain, pass] = await Promise.all([hitTest(item.frame, x, y), wrappersOf(item)]);
   if (state.sel !== sel || typing) return;
@@ -11129,10 +11373,17 @@ addEventListener("pointerdown", (e) => {
   const stage = $("stage"), on = stage.contains(e.target);
   if (on && e.button === 1) return;
   // Mid-composition in the catch field, the press commits the word as composed so far, as a native field does (the coordinator,
-  // 2026-12-20): into the text's own hold before the press makes its own, and the frame types it before its finish.
-  const word = held?.edit === typing && ime.composing() && ime.shut(true);
-  if (on) { const r = stage.getBoundingClientRect(); if (e.button === 0 && canvas.itemAt(e.clientX - r.left, e.clientY - r.top)) return; }
-  if (word) finishEdit(); // its last word confirms the word, then the text is written
+  // 2026-12-20): into the hold the field is open for, before the press makes its own. That is the text's own (then the frame types it
+  // before its finish), or a newer press's that is opening another text (onPick, from its press on), whose text it goes to; as onPick
+  // does, else a press here mid-word lost it (canvas-ime read, 2026-12-22).
+  const own = held?.edit === typing, word = !!held && ime.composing() && ime.shut(true);
+  let blank = false; // the empty canvas: no screen, name, arrow or handle there
+  if (on) { const r = stage.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top; if (e.button === 0 && canvas.itemAt(x, y)) return; blank = e.button === 0 && (e.target === stage || e.target.id === "world") && !canvas.labelAt(x, y) && !canvas.arrowHover && !canvas.handleHover; }
+  // The prompt and the empty canvas act on nothing written, so there the text ends as on a press on another screen: its frame types what it
+  // still holds from before the press first (finishEdit), where a write at once lost it. A request waits for that (sendPrompt).
+  if (blank) { const hold = holdKeys(lastPress); finishEdit(lastPress, hold).then(() => letGo(hold)); } // typed since the press: the canvas's keys, once the text is written
+  else if (e.target.closest?.("#prompt-text, #prompt-send")) { finishEdit(lastPress); held = null; } // typed since: the prompt has it, or, if it still reached the frame, it is said with Copy (onStrayKeys)
+  else if (word && own) finishEdit(); // its last word confirms the word, then the text is written
   else commitEdit();
 }, true);
 
@@ -11386,7 +11637,7 @@ function raiseCatcher() {
   else dropCatcher.removeAttribute("style");
   clearTimeout(catchTimer); catchTimer = setTimeout(lowerCatcher, 1000);
 }
-function lowerCatcher() { clearTimeout(catchTimer); catchTimer = 0; dropCatcher.hidden = true; if (dropping) dropPill.classList.remove("on"); else dropFeedback(null); } // a drop being taken keeps its line until its place is read (addPictures)
+function lowerCatcher() { clearTimeout(catchTimer); catchTimer = 0; dropCatcher.hidden = true; if (dropping) dropPill.classList.remove("on"); else dropFeedback(null, 0, 0, true); } // a drop being taken keeps its line until its place is read (addPictures); a refusing pill stays its 4 s (dropFeedback)
 for (const type of ["dragenter", "dragover"]) addEventListener(type, (e) => { if (outsideDrag(e) && !screenDrag) raiseCatcher(); }, true);
 addEventListener("drop", (e) => { if (outsideDrag(e)) setTimeout(lowerCatcher, 0); }, true); // after the drop has reached what is under it
 addEventListener("dragend", lowerCatcher, true);
@@ -11513,6 +11764,19 @@ function pictureSize(w0, h0, room = Infinity, cap = PICTURE_CAP) {
 const dropPill = h("div", { class: "import-drop no-ring picture-drop", "aria-hidden": "true" }, h("span", { class: "pill" }));
 const dropSaid = h("p", { class: "sr", "aria-live": "polite" });
 document.body.append(dropSaid);
+// A refusing pill stays after the drag (canvas-image-drop-ux.md §3.3; the owner's Mac app test, 2026-12-22, a link dragged from
+// Safari that “shows nothing”): 4 s after the last dragover, then it fades out (140 ms, styles.css; none under reduced motion).
+// A place that refuses has no drop, so the page can't tell a release from Esc: the pill claims nothing about either, and nothing
+// is said on release. It goes at once when the drag leaves the window, another place takes over, a new drag starts or the mouse
+// is pressed. “Drop to add as a new frame” is no refusal and goes as before.
+const PILL_STAYS = 4000;
+let pillTimer = 0, pillRefusing = false, pillSaid = "";
+function pillOff(now) {
+  clearTimeout(pillTimer); pillTimer = 0; pillRefusing = false; pillSaid = "";
+  if (!now) return void dropPill.classList.remove("on");
+  dropPill.style.transition = "none"; dropPill.classList.remove("on"); void dropPill.offsetWidth; dropPill.style.transition = ""; // gone without the fade
+}
+for (const type of ["pointerdown", "dragstart"]) addEventListener(type, () => { if (pillRefusing) pillOff(true); }, true);
 let dropBusy = false; // while a drop's pictures are stored and placed
 let dropping = false; // from a drop until its place is read: the line's measuring isn't ended under it (insertGen)
 let dropFlow = null; // { item, at, result } for the screen in flow under the pointer: insertOver's place, and the last one it found
@@ -11540,8 +11804,9 @@ function dropPlaceAt(x, y) {
   if (!free && item.bitmap) return { words: DROP_WORDS.zoom }; // shown as its picture: no line can be found there
   return { kind: free ? "frame" : "flow", item }; // a frame the designer drew; a system's screen, a component's main or a variant in flow (C13)
 }
-/** What shows while dragging: the pill (in a region, or by the pointer), the frame's outline, the parent and its insertion line. */
-function dropFeedback(place, x = 0, y = 0) {
+/** What shows while dragging: the pill (in a region, or by the pointer), the frame's outline, the parent and its insertion line.
+ *  ended: the drag is over (a release, Esc, the catcher's backstop): a refusing pill stays to its time; anything else goes. */
+function dropFeedback(place, x = 0, y = 0, ended = false) {
   // The canvas's part: a drawn frame outlined whole, in --accent, no line; a screen in flow, its parent and line once measured.
   if (place?.kind === "frame") { dropFlow = null; ++insertGen; insertDrop = null; canvas.moving = { item: place.item, parentEl: null, parent: { x: 0, y: 0, width: place.item.w, height: place.item.h }, ghost: null, line: null, drop: true }; canvas.draw(); }
   else if (place?.kind === "flow") {
@@ -11556,14 +11821,23 @@ function dropFeedback(place, x = 0, y = 0) {
     dropPill.classList.toggle("at-pointer", !place.region);
     if (place.region) { const r = viewRect(place.region); Object.assign(dropPill.style, { left: `${r.left / z}px`, top: `${r.top / z}px`, width: `${r.width / z}px`, height: `${r.height / z}px` }); }
     else {
-      // 12 px right of and 16 px under the pointer (clear of the system's copy badge), kept 8 px inside the window.
+      // 12 px right of and 16 px under the pointer (clear of the system's copy badge), kept 8 px inside the window. A drag with no
+      // files on a screen or the empty canvas (place.above): centred above the pointer, its bottom 16 px above it, where a dragged
+      // link's own picture doesn't cover it (§3.3); with no room above, where the others go.
       const vw = innerWidth / z, vh = innerHeight / z;
       Object.assign(dropPill.style, { left: "0px", top: "0px", width: `${Math.max(0, vw - 16)}px`, height: "0px" });
-      const pw = pill.offsetWidth, ph = pill.offsetHeight;
-      Object.assign(dropPill.style, { left: `${Math.max(8, Math.min(x / z + 12, vw - 8 - pw))}px`, top: `${Math.max(8, Math.min(y / z + 16, vh - 8 - ph))}px`, width: `${pw}px`, height: `${ph}px` });
+      const pw = pill.offsetWidth, ph = pill.offsetHeight, above = y / z - 16 - ph;
+      const [left, top] = place.above && above >= 8 ? [x / z - pw / 2, above] : [x / z + 12, y / z + 16];
+      Object.assign(dropPill.style, { left: `${Math.max(8, Math.min(left, vw - 8 - pw))}px`, top: `${Math.max(8, Math.min(top, vh - 8 - ph))}px`, width: `${pw}px`, height: `${ph}px` });
     }
     dropPill.classList.add("on");
-  } else dropPill.classList.remove("on");
+    clearTimeout(pillTimer); pillTimer = 0;
+    pillRefusing = words !== DROP_WORDS.canvas;
+    if (pillRefusing) {
+      pillTimer = setTimeout(() => pillOff(false), PILL_STAYS); // each dragover starts the 4 s again
+      if (pillSaid !== words) dropSaid.textContent = pillSaid = words; // once per place, in the status that says “Added…”
+    }
+  } else if (!(ended && pillRefusing)) pillOff(pillRefusing); // a refusing pill at once; the canvas's own as before, with its fade
 }
 /** The pill over a screen in flow where the last measure found no place: its cause in the designer's words, or "" (by the pointer). */
 const flowWords = (d) => (d?.result !== null || !d.why?.cause ? "" : d.why.cause === "zoom" ? DROP_WORDS.zoom : d.why.cause === "instance" ? DROP_WORDS.instance(d.why.name) : DROP_WORDS.root(d.why.name));
@@ -11575,7 +11849,7 @@ const pictureDragOver = (e) => {
   if (screenDrag) { e.dataTransfer.dropEffect = "none"; return void dropFeedback(null); } // a screen's own drag: nothing shows (ux)
   // A drag that carries no files (a link, text from another app) adds nothing: refused with why, by the pointer, or with the
   // place's own reason where it has one.
-  const shown = filesDragged(e) || place.words ? place : { words: DROP_WORDS.notPicture };
+  const shown = filesDragged(e) || place.words ? place : { words: DROP_WORDS.notPicture, above: true };
   dropFeedback(shown, e.clientX, e.clientY);
   // A screen in flow with no place under the pointer (shown as its picture, no one root, inside an instance): no line is drawn and
   // nothing is taken, as the Insert card's drag (canvas-ds-library-ux.md §2).
@@ -11591,12 +11865,12 @@ addEventListener("drop", (e) => {
   const place = dropPlaceAt(e.clientX, e.clientY);
   if (!place) return void dropFeedback(null);
   e.preventDefault(); // nothing opens the file, and Shell's listener steps aside
-  if (screenDrag || !filesDragged(e)) return void dropFeedback(null); // a screen's own drag, or no files: nothing added, no toast (the pill said why, if anything)
+  if (screenDrag || !filesDragged(e)) return void dropFeedback(null, 0, 0, true); // a screen's own drag, or no files: nothing added, no toast (the pill said why, if anything, and stays its time)
   // Folders and files as the drop gives them: its items can be read only now, in this event.
   const items = [...(e.dataTransfer.items || [])].filter((i) => i.kind === "file"), files = [...(e.dataTransfer.files || [])];
   const list = files.map((file, i) => { const entry = items[i]?.webkitGetAsEntry?.(); return { file, folder: entry ? !!entry.isDirectory : !file.type && !file.size && !/\.[^./]+$/.test(file.name) }; });
   const point = { x: e.clientX, y: e.clientY };
-  if (place.words || !list.length) return void dropFeedback(null); // the pill said why (§0)
+  if (place.words || !list.length) return void dropFeedback(null, 0, 0, true); // the pill said why (§0), and stays its time
   // A screen in flow: the insertion point measured again here, from the drop's own point, never from what the last dragover left:
   // in WebKit a pointer held still gets no dragover, so the 1 s backstop has lowered the drag and cleared its line by now (qa's
   // WebKit proof, 2026-12-21: such a drop added nothing and said nothing; F6).
@@ -11893,7 +12167,7 @@ async function drawPicture(item) {
       const hear = (e) => { if (e.source === frame.contentWindow && e.data?.bakerPictureDone === screen.file) done(e.data.png); };
       addEventListener("message", hear);
       frame.addEventListener("load", () => frame.contentWindow.postMessage({ bakerPicture: screen.file, theme: item.frame.theme === "default" ? "" : item.frame.theme }, "*"), { once: true });
-      frame.srcdoc = html; document.body.append(frame);
+      frame.srcdoc = locked(html); document.body.append(frame);
     });
   } catch {}
   if (heldBy !== null) return notify(heldBy ? `No picture was drawn. ${heldBy}` : "Pictures can’t be drawn while a screen in this file holds code. Take the code out of it first."); // words, ux review 2026-12-15
@@ -12236,7 +12510,7 @@ const figField = (name, control, title, { off = false, pick = false } = {}) => h
 const figCheck = (name, box, title) => h("div", { class: "g full checkrow" }, h("label", { class: "check", "data-field": name, title }, box, h("span", {}, name)), h("span", {}));
 const figSection = (title, rows) => h("section", { class: "fig props", "data-part": title }, h("header", {}, h("h2", {}, title), h("span", { class: "spacer" })), ...rows);
 // Its title is the whole value, when drawn and after each commit, so a value cut with "…" at rest is read whole (V2); empty, none (W3).
-const textInput = (value, commit) => h("input", { type: "text", value, title: value || false, onchange: (e) => { const v = e.target.value; if (v) e.target.title = v; else e.target.removeAttribute("title"); commit(v); }, onkeydown: (e) => { if (e.key === "Enter") e.target.blur(); } });
+const textInput = (value, commit) => h("input", { type: "text", value, title: value || false, onchange: (e) => { const v = e.target.value; if (v) e.target.title = v; else e.target.removeAttribute("title"); wordsTyped = v; try { commit(v); } finally { wordsTyped = ""; } }, onkeydown: (e) => { if (e.key === "Enter") e.target.blur(); } });
 
 /** A property chosen in Design's Properties. On an instance's own element (canvas-free-variants-spec.md §3B): what the value sets
  *  is written on this instance only, as its overrides per class, attribute and declaration (C23, C24), one undo step with the
@@ -12977,8 +13251,15 @@ const blockSeen = { flow: null, told: new Set(), unnamed: false }; // files said
 const BLOCK_WORDS = {
   leave: [(name) => `“${name}” tried to open another page. A screen can’t leave Claudesign, so it stays here.`, (n) => `${n} screens tried to open other pages. A screen can’t leave Claudesign, so they stay here.`],
   form: [(name) => `“${name}” tried to send a form. A screen can’t send anything out of Claudesign, so nothing was sent.`, (n) => `${n} screens tried to send forms. A screen can’t send anything out of Claudesign, so nothing was sent.`],
+  // A page embedded in a screen that shows nothing (ux, 2026-12-23), named with the layer that holds it where there is one.
+  blank: [(name, layer) => `${layer ? `“${layer}” in ` : ""}“${name}” has an embedded page Claudesign can’t show, so that part is blank.`, (n) => `${n} screens have embedded pages Claudesign can’t show, so those parts are blank.`],
   reload: [(name) => `“${name}” keeps reloading itself, so Claudesign stopped showing it.`, (n) => `${n} screens keep reloading themselves, so Claudesign stopped showing them.`],
 };
+/** The name Layers shows for the layer that holds a frame's blank part: the nearest one with a name, or "". */
+function blankLayer(frame) {
+  for (let el = frame.blankAt ? frame.screen.byId.get(frame.blankAt) : null; el; el = el.parentElement) { const name = layerNameOf(frame.screen, el); if (name) return name; }
+  return "";
+}
 function tellFrameBlocked({ frames, unnamed, kind = "leave" }) {
   if (blockSeen.flow !== state.flow) Object.assign(blockSeen, { flow: state.flow, told: new Set(), unnamed: false });
   if (state.view !== "editor") return;
@@ -12988,12 +13269,13 @@ function tellFrameBlocked({ frames, unnamed, kind = "leave" }) {
     blockSeen.unnamed = true;
     return notify("A screen tried to open another page. A screen can’t leave Claudesign, so it stays here.");
   }
-  const key = (file) => `${kind}|${file}`;
+  const key = (file) => `${kind}|${kind === "blank" && state.host ? `${state.host.ref}|` : ""}${file}`; // a system's component on the canvas: by its system too
   const files = [...new Set(frames.filter((f) => state.screens.includes(f.screen)).map((f) => f.screen.file))].filter((file) => !blockSeen.told.has(key(file)));
   if (!files.length) return;
   for (const file of files) blockSeen.told.add(key(file));
   const [one, many] = BLOCK_WORDS[kind];
-  notify(files.length === 1 ? one(nameOf(files[0]).label) : many(files.length));
+  if (kind === "blank" && state.host) return notify(one(state.host.name)); // the component's own name, as its system's page says it
+  notify(files.length === 1 ? one(nameOf(files[0]).label, kind === "blank" ? blankLayer(frames.find((f) => f.screen.file === files[0])) : "") : many(files.length));
 }
 /** A frame stuck or shown again (frames.js, frame-block A3): its place on the canvas, its card in focus; a frame of neither (a
  *  dashboard thumbnail) is only hidden, its box's own look showing. */
@@ -13183,17 +13465,26 @@ function holdToast() {
 // The typed-text toast's hold (canvas-ds-edit-spec.md §5, ux's ruling (a), 2026-12-21): work that wasn't kept is said for at least
 // 8 s from when it shows. A toast that arrives in those 8 s waits, only the newest (older ones are dropped, as ever), and shows at
 // 8 s, or at once when the designer closes the held toast (its Copy, or Esc on it). After 8 s with nothing waiting, the held toast
-// stays until the next toast. A hold for this kind only, not a queue.
+// stays until the next toast. A hold for this kind only, not a queue, but for what is said once: a save's refusal, or more typed text that wasn't
+// kept, is never replaced by a later toast while it waits (the coordinator, 2026-12-22; F6). These show in the order they came, each for as long as
+// it takes to read while another waits behind it, then the newest of the others.
 const TYPED_HOLD = 8000;
-let typedHold = null; // { timer, waiting: the newest toast's arguments, or null }
-function endTypedHold() { // the hold over: what waits, if anything, is returned to be shown
+let typedHold = null, keepSaying = null; // { timer, waiting: the toasts' arguments, in the order they show }; keepSaying: what sayKept says
+function endTypedHold() { // the hold over: what waits is returned to be shown (waitingNow)
   const h = typedHold;
-  if (!h) return null;
+  if (!h) return [];
   clearTimeout(h.timer); typedHold = null;
   return h.waiting;
 }
-function notify(text, hint = null, action = null, title = "", { stay = false, hold = false } = {}) { // title: the message's tooltip, when the toast shows it cut (V2); stay: no close of its own, so it shows until the next toast (work that wasn't kept); hold: the typed-text toast's 8 s (above)
-  if (typedHold) return void (typedHold.waiting = [text, hint, action, title, { stay, hold }]); // in the held toast's 8 s: the newest waits
+const saidOnce = (list, text = null) => list.filter(([t, , , , how]) => (how.kept || how.hold) && t !== text); // the same words twice: once
+function waitingNow([next, ...then]) {
+  if (!next) return;
+  notify(...next.slice(0, 4), { ...next[4], then });
+  if (typeof autoToast === "object" && autoToast?.waits === next) Object.assign(autoToast, { el: toastEl.firstChild, waits: null });
+}
+function notify(text, hint = null, action = null, title = "", { stay = false, hold = false, kept = keepSaying, then = [] } = {}) { // title: the message's tooltip, when the toast shows it cut (V2); stay: no close of its own, so it shows until the next toast (work that wasn't kept); hold: the typed-text toast's 8 s (above)
+  if (typedHold) return void (typedHold.waiting = [...saidOnce(typedHold.waiting, text), [text, hint, action, title, { stay, hold, kept }]]); // in the held toast's 8 s: the newest waits, behind what is said once
+  if (hold || then.length) typedHold = { waiting: then, timer: 0 }; // from now, also while a dialog opening delays it
   const toast = (toastEl ||= $("toast"));
   if (!toastWatched) {
     toastWatched = true;
@@ -13205,7 +13496,7 @@ function notify(text, hint = null, action = null, title = "", { stay = false, ho
       const back = e.target.matches?.(":focus-visible"), waiting = endTypedHold();
       clearTimeout(noticeUntil); toast.hidden = true; delete toast.dataset.held;
       if (toastFrom?.isConnected) toastFrom.focus({ preventScroll: true, focusVisible: back });
-      if (waiting) notify(...waiting);
+      waitingNow(waiting);
     });
   }
   // Over an open modal dialog the toast goes inside it, into the top layer, in the same style (F6, Shell 3.4): placeToast, once
@@ -13229,18 +13520,21 @@ function notify(text, hint = null, action = null, title = "", { stay = false, ho
         clearTimeout(noticeUntil); toast.hidden = true;
         if (back && toastFrom?.isConnected) toastFrom.focus({ preventScroll: true, focusVisible: on });
         // Pressed on the held toast, it is closed (§5): its action's own word (Copied.) shows, then what waited, if nothing else came.
-        const waiting = toast.dataset.held != null ? endTypedHold() : null;
+        const waiting = toast.dataset.held != null ? endTypedHold() : [];
         delete toast.dataset.held;
         const ran = action.run();
-        if (waiting) { const at = toastShows; Promise.resolve(ran).finally(() => setTimeout(() => { if (toastShows <= at + 1 && !typedHold) notify(...waiting); }, toastShows > at ? 1500 : 0)); }
+        if (waiting.length) { const at = toastShows; Promise.resolve(ran).finally(() => setTimeout(() => { // something else came: only what is said once
+          if (typedHold) typedHold.waiting = [...saidOnce(waiting), ...typedHold.waiting]; else waitingNow(toastShows <= at + 1 ? waiting : saidOnce(waiting));
+        }, toastShows > at ? 1500 : 0)); }
       } }, label)] : []));
     // The keyboard goes back where it came from when the toast it was on is replaced, never to the page (as F3's menus).
     if (had && !toast.contains(document.activeElement) && toastFrom?.isConnected) toastFrom.focus({ preventScroll: true, focusVisible: ring });
     toast.hidden = false;
     placeToast(true);
     clearTimeout(noticeUntil);
-    noticeUntil = stay || hold ? 0 : setTimeout(close, Math.max(6000, toast.textContent.trim().split(/\s+/).length * 300));
-    if (hold) { toast.dataset.held = ""; typedHold = { waiting: null, timer: setTimeout(() => { const waiting = endTypedHold(); if (waiting) notify(...waiting); }, TYPED_HOLD) }; } // from when it shows
+    const read = Math.max(6000, toast.textContent.trim().split(/\s+/).length * 300);
+    noticeUntil = stay || hold || then.length ? 0 : setTimeout(close, read);
+    if (hold || then.length) { toast.dataset.held = ""; typedHold.timer = setTimeout(() => waitingNow(endTypedHold()), hold ? TYPED_HOLD : read); } // from when it shows
     else delete toast.dataset.held;
   };
   // A notice while a modal dialog is opening waits for the opening to end, then goes into it with its words and rises once there

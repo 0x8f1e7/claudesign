@@ -61,6 +61,7 @@ export function mergeIn(list, incoming) {
  *  - goneWhy(system) → why, in the designer's words, said once when messages were still waiting;
  *  - forgot(res) → true when the page's token is out of date: read it again and try again, nothing counted;
  *  - tell(list) → say it: list of { key, title, system, reason, final };
+ *  - saved(key) → a chat it told of is saved after all;
  *  - log(title, detail) → one line in Baker's log. */
 export function makeChatSaver(deps) {
   const boxes = new Map(); // key → its outbox
@@ -188,6 +189,7 @@ export function makeChatSaver(deps) {
     if (b.system && "open" in base) { b.baseSent = baseText; b.baseWant = textOf(b.base) !== baseText; }
     const other = b.rev === undefined ? !!out.before : out.before !== b.rev; // another window wrote since this page last read it
     b.rev = out.rev;
+    if (b.told) deps.saved?.(b.key); // what still waits to be said of it is dropped
     b.fails = 0; b.told = false; b.forgot = false; b.lastReason = ""; b.goneAt = ""; telling.delete(b.key); // saved: nothing is said, and the next failure is told afresh
     if (other && b.reread) await Promise.resolve(b.reread()).catch((e) => deps.log("chat not read again", String(e?.message || e)));
     return true;

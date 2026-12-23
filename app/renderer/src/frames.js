@@ -10,6 +10,7 @@ import { isText } from "./layers.js";
 import { assetPaths } from "./picture-path.mjs";
 import { ADDRESS, cleanDrawn } from "./drawn.js";
 import { LAYOUT_KINDS, sideMarginsOf } from "./layout.js";
+import { locked } from "./frame-lock.mjs"; // the frame lock (D10)
 
 // The layout probe (layout.js, the Model squad's item 7; Canvas wires it, 2026-12-07): the frame runs the page's own layout.js,
 // and the layers.js it names layers with, unchanged. A frame's policy runs no code it is sent (no eval), and adding a script to
@@ -372,7 +373,21 @@ export function fragmentHistory() {
  *  goes over that port from then on (sent before it, it waits). "ready" goes by the window, once, as the port can't exist yet.
  *  guardOf: guard above (a screen's form submit is said); historyOf: fragmentHistory above. layoutKit: the layout probe's code
  *  (LAYOUT_KIT), or null. goOf: linkOf above. */
-function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf) {
+/** Runs inside a frame, a screen's or a preview's: a second after it has loaded, the pages embedded in it (a frame that carries its
+ *  own page's text) that show nothing are said, once: say(at), at the id of the markup's element that holds it (data-bk-id), or "" when
+ *  there are several or it is in none. Only one that is seen (its box, its visibility) and goes to no address, so a frame a script
+ *  keeps for itself says nothing (ux, 2026-12-23). It reads and writes nothing (C8). Self-contained, as its text is put in the frame. */
+export function blankFrames(say) {
+  const soon = setTimeout;
+  const waits = (el) => !el.getAttribute("srcdoc") && /^(?:about:blank)?$/i.test((el.getAttribute("src") || "").trim())
+    && [...el.attributes].some((a) => a.value.trim() && a.name.includes("&#") && a.name.replace(/&#(\d+);/g, (all, n) => String.fromCharCode(n)).toLowerCase() === "srcdoc");
+  const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (el.checkVisibility ? el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) : getComputedStyle(el).visibility === "visible"); };
+  const look = (root, out) => { for (const el of root.querySelectorAll("*")) { if (el.localName === "iframe" && waits(el) && seen(el)) out.push(el); if (el.shadowRoot) look(el.shadowRoot, out); } return out; };
+  const holder = (el) => { for (let n = el; n; n = n.parentNode || n.host) if (n.nodeType === 1 && n.hasAttribute("data-bk-id")) return n.getAttribute("data-bk-id"); return ""; };
+  addEventListener("load", () => soon(() => { try { const found = look(document, []); if (found.length) say(found.length === 1 ? holder(found[0]) : ""); } catch {} }, 1000), { once: true });
+}
+
+function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf, blankOf) {
   const self = document.currentScript;
   const define = Object.defineProperty, prevent = Event.prototype.preventDefault, soon = setTimeout, apply = Reflect.apply;
   let port = null, receive = null;
@@ -390,6 +405,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
   parent.postMessage({ bk: token, type: "ready" }, parentOrigin);
   try { guardOf((type) => send({ type })); } catch {}
   try { historyOf(); } catch {}
+  try { blankOf((at) => send({ type: "blank", at })); } catch {}
   // The markup's own text, wherever the system's script moves it later (ux ruling, canvas-drawn-part-press-ruling.md, amended
   // 2026-12-20): each text put into a markup element, by the parser or by typing, seen from here on (this script runs before the
   // body is parsed). A text being edited writes back its own words, also from inside a drawn wrapper; only what is in no markup
@@ -935,8 +951,9 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf)
     if (early.length < 2000) early.push({ k: "text", t: e.data, at: stamp(e) }); // its time, as a key's: before a press, the text's
   }, true);
   // A composition (Vietnamese through Telex, an accent picker in WebKit) goes where the caret is once what was kept is in.
-  addEventListener("compositionstart", () => { if (!editing) return; flush(); composing = true; }, true);
-  addEventListener("compositionend", () => { composing = false; if (later.length) press(later.splice(0)); }, true);
+  // While what is typed is kept, one a screen's script makes up is not heard: it would press the kept keys early, into the text being closed.
+  addEventListener("compositionstart", (e) => { if (!editing || (catching && !e.isTrusted)) return; flush(); composing = true; }, true);
+  addEventListener("compositionend", (e) => { if (catching && !e.isTrusted) return; composing = false; if (later.length) press(later.splice(0)); }, true);
   addEventListener("keydown", (e) => {
     if (!editing) return;
     if (e.key !== "Backspace") editing.stop = null;
@@ -1405,7 +1422,7 @@ function frameMarkup(screen, theme, token) {
   // before any script of the screen's. It holds the token, takes the port, says "ready", guards the form methods (guard) and
   // the fragment-only history calls (fragmentHistory), then removes itself. Nothing of it is in the screen's source (D3).
   const script = copy.createElement("script");
-  script.textContent = `(${probe})(${JSON.stringify(token)}, ${JSON.stringify(location.origin)}, (${tokenResolver})(), ${LAYOUT_KIT || "null"}, ${linkOf}, ${guard}, ${fragmentHistory});`;
+  script.textContent = `(${probe})(${JSON.stringify(token)}, ${JSON.stringify(location.origin)}, (${tokenResolver})(), ${LAYOUT_KIT || "null"}, ${linkOf}, ${guard}, ${fragmentHistory}, ${blankFrames});`;
   base.after(script);
   // A design system's component on the canvas (app.js, the component host): its system's sheets and script go right after the
   // probe, before the preview page's own head, and its theme and notes on the copy, as the system's own preview draws it
@@ -1421,7 +1438,7 @@ function frameMarkup(screen, theme, token) {
   }
   if (copy.querySelector("[data-bk-empty]")) copy.head.append(Object.assign(copy.createElement("style"), { textContent: EMPTY_TEXT }));
   copy.head.append(Object.assign(copy.createElement("style"), { textContent: NO_SCROLLBARS })); // last in the head: no scroll bar takes room
-  return `<!doctype html>\n${root.outerHTML}`;
+  return locked(`<!doctype html>\n${root.outerHTML}`); // the frame lock runs first of all, and leaves nothing of itself in the page
 }
 
 const live = new Map(); // contentWindow → frame
@@ -1447,6 +1464,8 @@ const live = new Map(); // contentWindow → frame
 // - "reload": a screen that loaded itself again (its document said "ready" twice with one token from one window; heard). A
 //   reload is never refused, so it isn't told; it shares the 10 s with a redraw instead: the first in 10 s is the frame's one
 //   (it drew itself afresh, so Baker draws nothing), and another within them is a loop: the frame is stuck, and told.
+// - "blank": a page embedded in the screen shows nothing (blankFrames). Nothing is drawn again; frame.blankAt is the layer that holds
+//   it, by its id, or "".
 const BLOCK_NEAR = 1000, BLOCK_BATCH = 400, BLOCK_AGAIN = 10000;
 function blockWatch({ now, later, redraw, tell, reload }) {
   let loads = [], refusals = [], others = [], batch = null;
@@ -1501,6 +1520,8 @@ function blockWatch({ now, later, redraw, tell, reload }) {
     },
     /** The frame's screen tried to send a form. */
     form(frame) { tellKind("form", frame); },
+    /** A page embedded in the frame's screen shows nothing. */
+    blank(frame) { tellKind("blank", frame); },
     /** A frame that isn't Baker's screen frame loaded (a preview of a design system's page, Chrome's error page in one). */
     other() {
       const at = now();
@@ -1533,6 +1554,7 @@ const byToken = new Map(); // token → frame
 function heard(frame, type, source) {
   if (frame.parked) return;
   if (type === "form") return void blocks?.form(frame);
+  if (type === "blank") return void blocks?.blank(frame);
   const r = frame.ready;
   if (r && r.token === frame.token && r.source === source) return void blocks?.reloaded(frame);
   frame.ready = { token: frame.token, source };
@@ -1598,7 +1620,7 @@ function watchBlocks(iframe) {
 }
 /** How the page hears of a screen that tried to leave: { before(frame) → true if the page draws it again itself (a text being
  *  edited, written first), told({ frames, unnamed, kind }), stuck(frame) → frame.stuck changed: cover it, or show it again }. frames: those found, on show, each once (a screen may have several);
- *  unnamed: a refusal no frame was found for (WebKit); kind: "leave", "form" or "reload". frame.stuck: true (it keeps trying
+ *  unnamed: a refusal no frame was found for (WebKit); kind: "leave", "form", "reload" or "blank". frame.stuck: true (it keeps trying
  *  to leave), "reload" (it keeps reloading), or false. */
 export function onFrameBlocked(side) { Object.assign(blockSide, side); }
 const waiting = new Map(); // seq → { frame, resolve, props, post, timer, posts }
@@ -1939,6 +1961,7 @@ addEventListener("message", (e) => {
   }
   if (e.isTrusted) return; // posted by the frame's window: only "ready" comes that way (item BK); the rest is relayed from its port
   if (m.type === "form") { if (Object.keys(m).length === 2) heard(frame, "form"); return; } // { bk, type } and nothing else
+  if (m.type === "blank") { if (Object.keys(m).length === 3 && (m.at === "" || digits(m.at))) { frame.blankAt = m.at; heard(frame, "blank"); } return; } // { bk, type, at } and nothing else
   if (m.type === "go") { if (frame.onGo && typeof m.to === "string" && /^[a-z0-9][a-z0-9-]{0,80}$/.test(m.to)) frame.onGo(m.to); return; }
   if (m.type === "miss") { const b = cleanBoxes(m.boxes); if (frame.onMiss && b && finite(m.moved) && m.moved >= 0) frame.onMiss(b, m.moved); return; }
   if (m.type === "scrolled") { frame.onScrolled?.(); return; }

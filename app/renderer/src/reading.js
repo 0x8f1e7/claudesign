@@ -2,15 +2,9 @@
 // coloured code. Both build elements from the text; nothing in the text is ever treated as markup, so a document
 // cannot bring a script, a style or a picture from outside with it. A link is kept only if it is a plain web address, and not Baker's own.
 
-const el = (tag, cls, ...kids) => { const n = document.createElement(tag); if (cls) n.className = cls; n.append(...kids.filter((k) => k != null)); return n; };
+import { isBaker } from "./own-address.mjs"; // a text's link leads out to the web, never into Baker: such a one is its words only
 
-/** Whether a web address is the app's own. A text's link leads out to the web, so one of these is its words only. */
-export function isBaker(address, here = location) {
-  let to; try { to = new URL(address); } catch { return true; }
-  const host = to.hostname.toLowerCase().replace(/\.$/, ""), port = (u) => u.port || (u.protocol === "https:" ? "443" : "80");
-  if (port(to) !== port(here)) return host === here.hostname.toLowerCase() && !to.port && !here.port; // the shared address over http, sent on to https
-  return host === here.hostname.toLowerCase() || /(?:^|\.)localhost$/.test(host) || /^(?:127(?:\.\d+){3}|0\.0\.0\.0)$/.test(host) || /^\[(?:::1?|::ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0))\]$/.test(host);
-}
+const el = (tag, cls, ...kids) => { const n = document.createElement(tag); if (cls) n.className = cls; n.append(...kids.filter((k) => k != null)); return n; };
 
 /** A line's own marks: `code`, **strong**, *emphasis*, [text](address). links false: a link is its words only, never an element
  *  that opens anything (the research card, D10). */

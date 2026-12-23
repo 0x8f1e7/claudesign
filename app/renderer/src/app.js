@@ -41,6 +41,7 @@ import { imeCatch } from "./ime-catch.js"; // an input method's word before the 
 import { useLibrary, setSystemCopies, takeSystemCopies, insertCard, placeOf as insertPlaceOf, cardRows, drewFrom, systemCopiesOf, systemMainOf, INSERT_WORDS, updateRows, updatedSaid, systemDrawnOf, setDrawn, UPDATE_WORDS, NOTICE_WORDS, REVIEW_WORDS, pendingRows, toTell, sameMarkup, REMOVED_WORDS, removedNames, drawnInForce, drawnEverywhere, MIXED_WORDS, SYSTEM_MISSING } from "./library.js"; // a system's components as linked instances: the take at save (canvas-ds-library-contract.md §5)
 import { authorIdsBefore, authorMap, writtenBody, previewText, mainIn } from "./component-host.mjs"; // a design system's component on the canvas (canvas-ds-edit-spec.md)
 import { makeChatSaver, newId } from "./chat-save.js"; // the chat kept message by message (the chat save contract, 2026-12-22)
+import { linksOut, wayOut } from "./way-out.js"; // the page to the web
 import { roundCheck, takeCodeOut } from "./round-check.mjs"; // #39, the open side: a screen that fails it is held (shell-39-spec.md §1)
 
 const $ = (id) => document.getElementById(id);
@@ -9747,7 +9748,7 @@ async function shareDialog(ref = state.flow, at = null) {
       // It cannot be used here: why, and the way on when there is one. While a way on shows, Share asks again (watch).
       const way = w.setup?.[dest.reason], why = w.unavailable?.[dest.reason] || dest.message || "It cannot be synced from here.";
       row = way ? h("div", { class: "share-link", id: `${key}-row` }, h("p", { class: "hint" }, why),
-        way.label ? busyButton(dest, "connect", { id: `${key}-connect`, class: "primary", onclick: () => (way.href ? window.open(way.href, "_blank", "noopener") : connectTo(dest)) }, way.label) : null)
+        way.label ? busyButton(dest, "connect", { id: `${key}-connect`, class: "primary", onclick: () => (way.href ? window.open(wayOut(way.href), "_blank", "noopener,noreferrer") : connectTo(dest)) }, way.label) : null)
         : h("p", { class: "hint", id: `${key}-how` }, why);
     } else row = mine.row || mine.setup || h("div", { class: "share-link", id: `${key}-row` },
       dest.offers?.label ? h("input", { type: "text", id: `${key}-label`, maxlength: "60", "aria-label": "A name for this version", placeholder: "A name for this version (optional)", value: typed.get(id) || "", disabled: !!b, title: b ? WAIT[b.what] : null,
@@ -13613,6 +13614,8 @@ if (document.documentElement.dataset.shell === "mac" && window.webkit?.messageHa
 // and so are ⌘⌫ and ⌥⌫. The frames have stops of their own: a playing screen's (frames.js), a system's preview (system-editor.js).
 const typesText = (t) => !!t?.closest?.("textarea, [contenteditable]:not([contenteditable='false'])") || (t?.localName === "input" && !t.readOnly && !/^(button|checkbox|radio|range|color|file|submit|reset|image|hidden)$/.test(t.type));
 addEventListener("keydown", (e) => { if (e.key === "Backspace" && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.altKey && !typesText(e.target)) e.preventDefault(); });
+
+linksOut();
 
 // The splash leaves when the page is ready, and not before it has been seen: a flash of it would be worse than none.
 const endSplash = () => { const s = $("splash"); if (!s) return; setTimeout(() => { s.classList.add("gone"); setTimeout(() => s.remove(), 320); }, Math.max(0, 650 - performance.now())); };

@@ -84,6 +84,7 @@ import { plainProfile } from "./profiles/plain.mjs";
 import { DESIGN_TYPE, toCanvas, namespaceOf, bodyHash, textHash, fromArtboard, artboardTitle, fileOf, layerAtPath } from "./design-canvas.mjs";
 import { leftOutPictures } from "./pictures-left-out.mjs";
 import { locked as frameLocked } from "./renderer/src/frame-lock.mjs"; // the frame lock, the page's own
+import { isBaker } from "./renderer/src/own-address.mjs"; // the page's own rule, for /go
 import { screenNames, readable, titleIn } from "./renderer/src/names.mjs"; // one rule, the page's own file
 import { pictureName, checkPicture, pictureRefs, replacePictureRefs, pictureSrc, pictureShown, PICTURE_NAME, PICTURE_TYPES, PICTURE_MAX, PICTURE_PATH } from "./pictures.mjs"; // a file's own pictures (C9 step 1): one rule for the store, the export and the zip's import
 import { drawInstances, mainOf, versionOf, systemCopies } from "./instance-fill.mjs"; // what Baker draws for instances, for the HTML export (the page's own rule); a system component's main, its version and the file's checked copies (canvas-ds-library-contract.md)
@@ -769,10 +770,10 @@ function send(res, code, body, type = "text/plain; charset=utf-8", headers = {})
 }
 /** The bytes of a design system's or a design file's own file, `as` its extension or its type: never as a page (storedType). */
 const sendStored = (res, body, as, headers = {}) => send(res, 200, body, storedType(as), headers);
-/** Baker's own page: the app, a shared file's and a shared system's, under PAGE_POLICY. */
+/** Baker's own page: the app, a shared file's and a shared system's, under PAGE_POLICY and PAGE_CONNECTS. */
 async function sendPage(res, headers = {}) {
   const html = await fs.readFile(path.join(RENDERER, "index.html"));
-  res.writeHead(200, { "cache-control": "no-store", ...headers, "content-type": TYPES[".html"], "x-content-type-options": "nosniff", "content-security-policy": PAGE_POLICY });
+  res.writeHead(200, { "cache-control": "no-store", ...headers, "content-type": TYPES[".html"], "x-content-type-options": "nosniff", "content-security-policy": PAGE_POLICY, "connection-allowlist": PAGE_CONNECTS });
   res.end(html);
 }
 const json = (res, data) => send(res, 200, JSON.stringify(data), TYPES[".json"]);
@@ -2622,6 +2623,24 @@ async function destinationConnect(req, res, origin) {
 // (a policy inside the srcdoc does not), so no screen can carry what it reads to another address. (frame lock, 2026-12-15)
 // No page frames the app's own (frame-ancestors).
 const PAGE_POLICY = "frame-src 'none'; frame-ancestors 'none'";
+// What the page may connect to: the address it came from. Its links to the web go by /go.
+const PAGE_CONNECTS = "(response-origin)";
+// /go#<address, encodeURIComponent>: the way from the app's page out to the web, http and https only. It goes on by itself when
+// the app's page opened it; otherwise it shows the address as text.
+const GO_SCRIPT = `${isBaker}
+const say = (first, then, address = "") => { document.title = first; document.querySelector("p").textContent = first + " " + then; document.querySelector("code").textContent = address; };
+let address = ""; try { address = decodeURIComponent(location.hash.slice(1)); } catch {}
+let to = null; try { to = new URL(address); } catch {}
+if (!to || !/^https?:$/.test(to.protocol)) say("This link has no web address that Claudesign can open.", "You can close this tab.");
+else if (isBaker(to.href)) say("This link leads back into Claudesign, so it wasn’t opened.", "Close this tab and go on in Claudesign.");
+else if (document.documentElement.dataset.on !== "1") say("This link leads to another site.", "To go there, check the address below, then copy it into a new tab.", to.href);
+else location.replace(to.href);`;
+const GO_POLICY = `default-src 'none'; script-src 'sha256-${crypto.createHash("sha256").update(GO_SCRIPT).digest("base64")}'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts`;
+function goPage(req, res) {
+  const h = req.headers, own = h["sec-fetch-site"] === "same-origin" && h["sec-fetch-mode"] === "navigate" && h["sec-fetch-dest"] === "document" && !h["sec-purpose"];
+  res.writeHead(200, { "cache-control": "no-store", "content-type": TYPES[".html"], "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "content-security-policy": GO_POLICY });
+  res.end(`<!doctype html><html lang="en"${own ? ' data-on="1"' : ""}><head><meta charset="utf-8"><title>Claudesign</title><style>body{margin:0;display:grid;place-items:center;min-height:100vh;background:#f5f5f5;color:#1e1e1e;font:14px/22px -apple-system,system-ui,sans-serif}main{max-width:420px;padding:24px}p{margin:0 0 8px}code{font:inherit;color:#5c5c5c;overflow-wrap:anywhere;user-select:all}</style></head><body><main><p></p><code></code></main><script>${GO_SCRIPT}</script></body></html>`);
+}
 // The page /api/export?show=1 answers first: it comes back at the same address, its # kept, with the form of page the browser takes.
 const ASK_TYPES = `<!doctype html><meta charset="utf-8"><title>Claudesign</title><script>var to = new URL(location.href); to.searchParams.set("types", window.trustedTypes ? "1" : "0"); location.replace(to);</script>`;
 const SHARE_TOKEN = /^[A-Za-z0-9_-]{32}$/;
@@ -7875,6 +7894,7 @@ async function handle(req, res, port, ctx) {
   if (pathname.startsWith("/d/")) return sharedSystemPage(req, res, pathname);
   if (req.method !== "GET") return send(res, 405, "Method not allowed");
   if (pathname === CALLBACK_PATH) { const out = await finishSignIn(url.searchParams); await recheckProvider(MODELS, null).catch(() => {}); return signedInPage(res, out); } // back from OpenAI's sign-in: the state decides whether it is ours; the sign-in is written into the model state at once
+  if (pathname === "/go") return goPage(req, res);
   if (pathname === "/api/session") return json(res, { token: TOKEN, place: PLACE }); // place: read once at the page's start (the chat's writes name it)
   // Where this Baker keeps its files, for the person to see (the app is where it is chosen); and whose Claude account syncs.
   if (pathname === "/api/place") return json(res, Object.assign(who.local ? { files: FILES, chosen: !!process.env.BAKER_FILES, platform: process.platform, ...await readChecklist().then((checklist) => (checklist === undefined ? {} : { checklist })) } : { files: "", chosen: true, checklist: null }, await firstRunOf(who).then((firstRun) => (firstRun === null ? {} : { firstRun })))); // platform: Settings offers Show in Finder only on "darwin"; checklist: the first-run list's state for this folder (4b.2), own computer only; firstRun: Claudesign's first run (firstRunOf), left out where it is null
@@ -8066,7 +8086,7 @@ async function handle(req, res, port, ctx) {
     if (url.searchParams.get("show") === "1") {
       const types = url.searchParams.get("types");
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
-        "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-modals allow-downloads" });
+        "connection-allowlist": PAGE_CONNECTS, "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-modals allow-downloads" });
       return res.end(types === "1" || types === "0" ? frameLocked(out.html, types === "1", "") : ASK_TYPES);
     }
     return send(res, 200, out.html, TYPES[".html"], { "content-disposition": `attachment; filename="${flow.split("/")[1]}.html"`, ...missingHeader(out.missing, out.missingCount) }); // a download: never rendered on Baker's own origin

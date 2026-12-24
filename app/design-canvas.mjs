@@ -5,6 +5,7 @@
 
 import crypto from "node:crypto";
 import { readable } from "./renderer/src/names.mjs"; // a stem made readable, as the page does
+import { drawInstances } from "./instance-fill.mjs"; // the page's own rule for a held instance (instances.js hasOwnContent)
 import { heldByText, runsCode, changeRuns, attributeValue, RAW_TEXT, takesWords } from "./renderer/src/strip-code.mjs"; // the text rule (D11)
 import { svgHolds } from "./svg-read.mjs";
 
@@ -174,6 +175,19 @@ function linesIn(html, el) {
 /** The name of the file's component an instance is tied to; null for a design system's instance (data-bk-src, Canvas's contract
  *  for system components §2), which is filled only from the file's copy, never from a frame of the same name: it goes flat. */
 const fileComponentOf = (el) => (attrOf(el, "data-bk-src") === null ? attrOf(el, "data-bk-instance") : null);
+/** The file's own instances among `wraps` (each one not inside another) that hold layers their component can't have given them,
+ *  a "held" instance (instances.js hasOwnContent, run by instance-fill.mjs as an open or the export runs it): never drawn from its
+ *  component (D4). Each is read alone, which asks the rule the same as in its screen: a held instance is told by what it holds and
+ *  its component, never by what is around it. An empty one is never held, and a design system's goes as its markup already.
+ *  file: the screen's file. frames: the file's frames as design.bake has them. htmlOf(file): a frame's markup, or null. */
+function heldAmong(content, wraps, { file, frames, htmlOf, ds }) {
+  const out = new Set(), rule = { layers: ds?.layers, standIn: ds?.standIn };
+  for (const w of wraps) {
+    if (fileComponentOf(w) === null || !content.slice(w.inner, w.close).trim()) continue;
+    if (drawInstances(`<body>${content.slice(w.start, w.end)}</body>`, { file, frames, htmlOf, rule }).held.length) out.add(w);
+  }
+  return out;
+}
 const instancesOf = (root) => { const out = []; const walk = (el) => { for (const c of el.children) { if (attrOf(c, "data-bk-instance") !== null) out.push(c); else walk(c); } }; walk(root); return out; };
 /** An instance's overrides; none when a browser reads no record there (attributeValue: its reading of the file's text). */
 const overridesIn = (el) => { try { JSON.parse(attributeValue(writtenOf(el, "data-bk-overrides") || "{}")); const o = JSON.parse(attrOf(el, "data-bk-overrides") || "{}"); return o && typeof o === "object" && !Array.isArray(o) ? o : {}; } catch { return {}; } };
@@ -232,12 +246,13 @@ function classDiff(now, then) {
 }
 /** An instance in the layer form (C19): the component's top element is the instance (it carries its key); a wrap never does. */
 const layerForm = (el) => attrOf(el, "data-bk-of") !== null;
-/** An attribute prop's value on an instance: a whole attrs value, or the element's style or class with the override's on top. */
-function attrValueOf(o, k) {
+/** An attribute prop's value on an instance: a whole attrs value, or the element's style or class with the override's on top.
+ *  base: the component element's own value of that attribute (null: it has none), read from the element unless given. */
+function attrValueOf(o, k, base = k.el ? attrOf(k.el, k.attr) : null) {
   if (!isObj(o)) return undefined;
   const raw = isObj(o.attrs) && k.attr in o.attrs ? o.attrs[k.attr] : undefined, whole = raw === undefined ? undefined : raw ?? "";
-  if (k.attr === "style" && isObj(o.style)) return styleWith(whole ?? (k.el ? attrOf(k.el, "style") : null) ?? "", o.style);
-  if (k.attr === "class" && isObj(o.classes)) return classWith(whole ?? (k.el ? attrOf(k.el, "class") : null) ?? "", o.classes);
+  if (k.attr === "style" && isObj(o.style)) return styleWith(whole ?? base ?? "", o.style);
+  if (k.attr === "class" && isObj(o.classes)) return classWith(whole ?? base ?? "", o.classes);
   return raw; // null: the attribute taken off on this use, sent as the raw null (NONE), which the canvas leaves off the element
 }
 /** Edits to a text, applied from the last: [{ from, to, text }]. Two that overlap, or start at the same place, would write a
@@ -361,6 +376,11 @@ export function toCanvas(file, kept = null, now = new Date()) {
   /** What an instance imports: its variant's entry when its main has that variant, else its main's. */
   const entryOf = (wrap) => { const c = comps.get(fileComponentOf(wrap)), v = attrOf(wrap, "data-bk-variant"); return c && ((v !== null && c.variants?.get(v)) || c); };
   for (const b of order) { const p = partsOf(byFile.get(fileOf(b)).html); if (p) contents.set(b, { p, tree: elementsOf(p.content) }); }
+  // A held instance goes as its own markup, as a system's does: an import would draw the component over the layers it holds, and a
+  // pull would bring the component back over them (D4, F6). It gives its component no holes either: nothing imports it.
+  const frames = file.pages.flatMap((page) => page.sections.flatMap((section) => section.frames)).filter((f) => f.kind === "frame");
+  const held = new Set();
+  if (comps.size) for (const [b, { p, tree }] of contents) for (const w of heldAmong(p.content, instancesOf(tree), { file: fileOf(b), frames, htmlOf: (f) => byFile.get(f)?.html ?? null, ds })) held.add(w);
   // An instance's overrides by the keys its component has now (an old key of a text read as the text's key).
   const rule = layerRuleOf(ds);
   for (const c of all) c.named = rekeyOf(contents.get(boardOf(c.file))?.tree, rule);
@@ -370,7 +390,7 @@ export function toCanvas(file, kept = null, now = new Date()) {
   const sendable = (attr) => typeof attr === "string" && /^[a-z][a-z0-9-]{0,40}$/.test(attr) && !/^on|^data-bk-|^data-layer$|^name$/.test(attr);
   for (const [b, { tree }] of contents) for (const wrap of linkable(b, tree)) {
     const c = entryOf(wrap);
-    if (!c || c.file === fileOf(b)) continue;
+    if (!c || c.file === fileOf(b) || held.has(wrap)) continue;
     for (const [key, o] of Object.entries(overridesOf(wrap, c))) {
       if (wordsOf(o) !== undefined) c.keys.set(`t|${key}`, { key, kind: "text" });
       for (const name of Object.keys((o && o.attrs) || {})) if (sendable(name)) {
@@ -417,7 +437,7 @@ export function toCanvas(file, kept = null, now = new Date()) {
     const edits = [], bare = [], own = all.find((c) => boardOf(c.file) === b);
     for (const wrap of linkable(b, at.tree)) {
       const c = entryOf(wrap);
-      if (!c || c === own) continue;
+      if (!c || c === own || held.has(wrap)) continue;
       const o = overridesOf(wrap, c), props = Object.entries(c.props).map(([prop, k]) => {
         const v = k.raw ? (takesWords("style", o[k.key]) ? o[k.key].text : undefined) : k.kind === "text" ? wordsOf(o[k.key]) : attrValueOf(o[k.key], k);
         if (k.kind === "attr" && typeof v === "string" && changeRuns(k.attr, v)) runs = true;
@@ -591,7 +611,80 @@ export function fromArtboard(dc, screen, ds, assets = {}, { components = {}, boa
     .replace(/assets\/[a-f0-9]{16}\.[a-z]{2,4}/g, (name) => assets[name] || (missing.add(name), name))
     .split(`{${ZWSP}{`).join("{{");
   const now = screens instanceof Map ? screens : new Map(Object.entries(screens || {}));
-  content = unlinked(content, components, (stem) => { const p = partsOf(now.get(`${stem}.html`) || ""); return p && elementsOf(p.content); }, layerRuleOf(ds));
+  // A canvas laid out before a held instance went as its markup has the component's import in its place, and so has one pushed
+  // while it was plain and held since. Fail closed (D4, F6): each held instance of Baker's screen now is brought back byte for byte
+  // where the canvas left its use as it was sent, shown on the canvas as its own markup, or the board isn't brought back, said; it
+  // is never written over. By its layer id where that id is one instance's alone in Baker's screen; by count for the rest.
+  const held = { keep: new Map(), tied: new Set(), count: new Map(), restored: new Map(), shown: new Map(), loose: new Map(), changed: [] };
+  const add = (map, name, n = 1) => map.set(name, (map.get(name) || 0) + n);
+  // Every use of each file component in a tree, at any depth: an instance's element, or an import whose parent isn't one of its own.
+  const usesIn = (root) => { const out = new Map(); const walk = (el) => { for (const c of el.children) {
+    const n = c.name === "dc-import" ? components?.[attrOf(c, "name") || ""]?.name : fileComponentOf(c);
+    if (n != null && (c.name !== "dc-import" || fileComponentOf(c.parent) !== n)) add(out, n);
+    walk(c);
+  } }; walk(root); return out; };
+  const sp = partsOf(screen);
+  if (sp && Object.keys(components || {}).length) {
+    const entries = Object.entries(components), mainFile = (name) => entries.find(([, c]) => c.name === name && c.variant === undefined)?.[0];
+    const frames = entries.map(([stem, c]) => (c.variant === undefined
+      ? { file: `${stem}.html`, kind: "frame", component: c.name, ...(entries.some(([, x]) => x.name === c.name && x.variant !== undefined) ? { variants: {} } : {}) }
+      : { file: `${stem}.html`, kind: "frame", variant: { of: `${mainFile(c.name)}.html`, value: c.variant } }));
+    const baker = elementsOf(sp.content), wraps = instancesOf(baker), ids = new Map();
+    held.plain = usesIn(baker); // less the held ones, below
+    for (const w of wraps) { const id = attrOf(w, "data-layer"); if (id !== null) add(ids, id); }
+    const mine = heldAmong(sp.content, wraps, { file: fileOf(board), frames, htmlOf: (f) => now.get(f) ?? null, ds });
+    for (const w of wraps) {
+      const id = attrOf(w, "data-layer"), alone = id !== null && ids.get(id) === 1;
+      if (!mine.has(w)) { if (alone) held.tied.add(id); continue; } // a plain instance's own id: an import with it is that one's
+      add(held.count, fileComponentOf(w)); add(held.plain, fileComponentOf(w), -1);
+      if (alone) held.keep.set(id, { name: fileComponentOf(w), markup: sp.content.slice(w.start, w.end) });
+    }
+  }
+  if (held.count.size) {
+    // What the canvas has where each instance was: an import as Baker sent one (an import inside, no component's markup), its markup
+    // (shown), or an emptied one. An import or an emptied instance that isn't a plain instance's (no id, an unknown or shared id)
+    // may be what is left of a held one: counted, by the component its tie names.
+    const tree = elementsOf(content); held.uses = usesIn(tree);
+    const keyed = (el) => attrOf(el, "data-bk-of") !== null || el.children.some(keyed);
+    held.seen = []; held.at = new Set(); // a held instance's wrap as sent, or emptied: where it starts in the canvas's markup
+    for (const el of instancesOf(tree)) {
+      const name = fileComponentOf(el);
+      if (name === null) continue;
+      const id = attrOf(el, "data-layer"), inside = content.slice(el.inner, el.close), sent = /<dc-import\b/i.test(inside) && !keyed(el), shown = !sent && !!inside.trim();
+      const was = id !== null ? held.keep.get(id) : undefined;
+      if (was) { if (shown) add(held.shown, was.name); else { held.seen.push(id); held.at.add(el.start); } }
+      else if (id !== null && held.tied.has(id)) continue;
+      else if (shown) add(held.shown, name);
+      else add(held.loose, name);
+    }
+  }
+  content = unlinked(content, components, (stem) => { const p = partsOf(now.get(`${stem}.html`) || ""); return p && elementsOf(p.content); }, layerRuleOf(ds), held);
+  if (held.count.size) {
+    // A held instance's own wrap that wasn't brought back: the canvas changed that use, put something beside its import, emptied it,
+    // or switched it to another board.
+    const left = new Map(held.restored), brought = new Map();
+    for (const id of held.seen) { if (left.get(id) > 0) left.set(id, left.get(id) - 1); else held.changed.push(held.keep.get(id).name); }
+    for (const [id, n] of held.restored) add(brought, held.keep.get(id).name, n);
+    // A held instance found nowhere (its id gone, or none to go by) while an import or emptied instance of its component that is no
+    // plain instance's is on the canvas: that may be what is left of it.
+    const changed = new Map();
+    for (const name of held.changed) add(changed, name);
+    for (const [name, n] of held.count) {
+      const missing = n - (brought.get(name) || 0) - (held.shown.get(name) || 0) - (changed.get(name) || 0);
+      // Its delete is the designer's only when the canvas has no more uses of its component than Baker's plain ones and the held ones
+      // found: a held use moved into another's wrap, or given a plain one's id, is one more (review of 74365c2).
+      const more = (held.uses.get(name) || 0) - (held.plain.get(name) || 0) - (brought.get(name) || 0) - (held.shown.get(name) || 0);
+      for (let i = 0; i < Math.min(missing, Math.max(held.loose.get(name) || 0, more)); i++) held.changed.push(name);
+    }
+  }
+  const changedHeld = held.changed;
+  if (changedHeld.length) {
+    // ux's words (2026-12-22): n counts the instances changed on the canvas; the components are named once each, two at most.
+    const n = changedHeld.length, names = [...new Set(changedHeld)], [a, b] = names;
+    const said = names.length > 1 ? `${n} instances of ${names.length === 2 ? `${a} and ${b}` : `${a}, ${b} and ${names.length - 2} more`} on it have layers that their components don’t have`
+      : n > 1 ? `${n} instances of ${a} on it have layers that ${a} doesn’t have` : `an instance of ${a} on it has layers that ${a} doesn’t have`;
+    return { why: `${said}, and bringing the edits back would lose them. Make the change in Claudesign, then sync.` };
+  }
   for (const blob of content.match(/\/_blob\/[^\s"'()<>&;,]*/g) || []) missing.add(blob); // a picture uploaded on the canvas: one per address
   const p = partsOf(screen);
   if (!p) return { why: "Claudesign's own copy of this screen could not be read." };
@@ -606,7 +699,7 @@ export function fromArtboard(dc, screen, ds, assets = {}, { components = {}, boa
 /** An artboard's imports of the file's components as Baker's instances again: empty (Baker fills them from the
  *  component), what each use changes in data-bk-overrides, keyed as the component (masterOf(stem): its tree now, if Baker
  *  has it) keys its elements now. An import added on the canvas becomes an instance too. */
-function unlinked(content, components, masterOf = () => null, rule = layerRuleOf(null)) {
+function unlinked(content, components, masterOf = () => null, rule = layerRuleOf(null), held = { keep: new Map(), tied: new Set(), restored: new Map(), loose: new Map() }) {
   const byStem = new Map(Object.entries(components || {})), named = new Map(), edits = [];
   const walk = (el) => {
     for (const c of el.children) {
@@ -684,6 +777,20 @@ function unlinked(content, components, masterOf = () => null, rule = layerRuleOf
       // the wrap names a value the component has no board for (kept as it is, D4: the page says it at its save).
       const was = wrap.name !== "#root" && fileComponentOf(wrap) === comp.name ? attrOf(wrap, "data-bk-variant") : null, known = (v) => [...byStem.values()].some((x) => x.name === comp.name && x.variant === v);
       const variant = typeof comp.variant === "string" ? comp.variant : was !== null && !known(was) ? was : null;
+      // Baker's held instance (fromArtboard's held.keep) is this import's wrap: its own markup again when the canvas left this use as
+      // it was sent (the same board, nothing beside the import, the props the push gives it), else nothing is written here and
+      // fromArtboard refuses the board, the held component named. It never takes another board's import or overrides.
+      const hid = wrap.name !== "#root" && held.at?.has(wrap.start) ? attrOf(wrap, "data-layer") : null, own = hid !== null ? held.keep.get(hid) : undefined;
+      if (own) {
+        const alone = !content.slice(wrap.inner, c.start).trim() && !content.slice(c.end, wrap.close).trim();
+        if (own.name === comp.name && mine && alone && variant === was && asSent(c, from, key, kept)) {
+          edits.push({ from: wrap.start, to: wrap.end, text: own.markup });
+          held.restored.set(hid, (held.restored.get(hid) || 0) + 1);
+        }
+        continue;
+      }
+      // An import that isn't a plain instance's own (an untied wrap, or none) may be what is left of a held instance (fromArtboard).
+      if (held.loose && attrOf(wrap, "data-bk-instance") === null) held.loose.set(comp.name, (held.loose.get(comp.name) || 0) + 1);
       if (wrap.name !== "#root" && fileComponentOf(wrap) === comp.name && wrap.children.length === 1) {
         const tag = withAttr(content, wrap, "data-bk-overrides", json);
         edits.push({ from: wrap.start, to: wrap.end, text: (variant === was ? tag : withAttr(tag, { start: 0, inner: tag.length }, "data-bk-variant", variant === null ? null : esc(variant))) + content.slice(wrap.close, wrap.end) });
@@ -692,6 +799,20 @@ function unlinked(content, components, masterOf = () => null, rule = layerRuleOf
   };
   walk(elementsOf(content));
   return edited(content, edits);
+}
+
+/** Whether an import has the props the push gives an instance with these overrides (kept: its data-bk-overrides as Baker has them;
+ *  key: a key as its component names it now), whatever form they are stored in: the push's own rule (wordsOf, attrValueOf) over
+ *  the board's props as the last sync sent them, so overrides in the older whole-string form compare like with like. */
+function asSent(imp, from, key, kept) {
+  const o = {};
+  for (const [id, x] of Object.entries(kept)) o[key(id)] = x;
+  return Object.entries(from.props || {}).every(([prop, k]) => {
+    const raw = attrOf(imp, prop), x = o[key(k.key)];
+    const v = k.raw ? (takesWords("style", x) ? x.text : undefined) : k.kind === "text" ? wordsOf(x) : attrValueOf(x, k, k.absent ? null : k.value ?? null);
+    if (k.gone && raw === null) return true; // a place only the record has: sent only where this use had it on the canvas (toCanvas)
+    return typeof v === "string" ? raw === v : v === null && k.kind === "attr" ? raw !== null && NONE_HOLE.test(raw.trim()) : raw === null;
+  });
 }
 
 /** A screen's content as Baker compares it: what a round trip through the canvas keeps, without spacing differences. */

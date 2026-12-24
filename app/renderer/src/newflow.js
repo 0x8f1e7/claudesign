@@ -57,10 +57,17 @@ export function initNewFlow(dialog, deps) {
 
   // A request's gate (4b.1 §8): gate() gives Model's reason when the chosen model is off, else "". Each request asks it just
   // before it posts: with the model off nothing is sent and nothing waits on a timeout. The brief goes back to the new-file
-  // page with the request still typed and the reason said; a state's build says it on its row.
-  async function writeBrief(request, answers, spent, project, profile, device, files = [], gate = null) {
+  // page with the request still typed, its files and the reason said; a state's build says it on its row.
+  // `prev`: Revise with answers, { run, typed }: the brief it revises and the answers typed in it, by position. A revision that
+  // can't be written draws that brief again, with them and the reason, as a refused Approve does: nothing typed is lost, and
+  // the brief already paid for is not asked for again (Shell, 2026-12-23).
+  async function writeBrief(request, answers, spent, project, profile, device, files = [], gate = null, prev = null) {
+    const back = (message) => {
+      if (prev) { run = prev.run; return showBriefError(prev.run, message, prev.typed); }
+      run = null; dialog.close(); deps.backToNew(request, message, files);
+    };
     const off = gate?.();
-    if (off) { run = null; dialog.close(); return deps.backToNew(request, off); }
+    if (off) return back(off);
     // Filled, then opened: the focus goes to the status line (from code only, no ring: F2, L3), never to the dialog itself and never
     // to Cancel, so Enter does not throw away a paid run (ux, 2026-12-16; F13's intent). Tab reaches Cancel; Esc cancels (F3).
     const status = h("p", { class: "hint", tabindex: "-1" }, "The model is writing the brief. This takes a minute or two…");
@@ -71,9 +78,7 @@ export function initNewFlow(dialog, deps) {
     if (!dialog.open) dialog.showModal();
     status.focus();
     let res;
-    // A plan that cannot be written goes back to the new-file page, with the request still typed and why said.
-    const back = (message) => { run = null; dialog.close(); deps.backToNew(request, message); };
-    try { res = await post("/api/brief", { request, answers, project, profile, device, ...(files.length ? { attachments: files } : {}) }); } catch (e) { return run === mine && back(failedWhy(e, "Something went wrong in Claudesign, so the brief wasn’t written.") || `The model could not be asked: ${e.message}`); }
+    try { res = await post("/api/brief", { request, answers, project, profile, device, ...(files.length ? { attachments: files } : {}) }); } catch (e) { return run === mine && !mine.stop && back(failedWhy(e, "Something went wrong in Claudesign, so the brief wasn’t written.") || `The model could not be asked: ${e.message}`); }
     if (run !== mine || mine.stop) return;
     if (!res.ok) return back(`The model could not be asked: ${await refusal(res)}`);
     const plan = await res.json();
@@ -86,6 +91,7 @@ export function initNewFlow(dialog, deps) {
    *  a new one. A brief that arrives from the model is not drawn over a press. */
   function showBrief(r, answers, again = false) {
     const plan = r.plan, inputs = [], press = again ? settled : (fn) => fn;
+    r.answers = answers; // the earlier rounds' answers, for a redraw after a refused Approve
     // Enter in an answer runs Revise with answers, through its own button, so its guards hold as for a press (owner, 2026-12-16,
     // "yes, revise"). Approve is a plain button: the form's implicit submit never reaches it; it runs from a press, or Enter on itself.
     let revise = null;
@@ -104,11 +110,11 @@ export function initNewFlow(dialog, deps) {
       questions.length ? h("p", { class: "hint" }, "Questions you leave open stay open: the model will not make up their answers, so those parts may come back as placeholders.") : null,
       h("details", {}, h("summary", {}, "Full brief"), h("pre", {}, plan.brief)),
       buttons(h("button", { type: "button", onclick: press(close) }, "Cancel"),
-        h("button", { type: "button", onclick: press(() => { run = null; dialog.close(); deps.backToNew(r.request, ""); }) }, "Change request"),
+        h("button", { type: "button", onclick: press(() => { run = null; dialog.close(); deps.backToNew(r.request, "", r.files); }) }, "Change request"), // its files go back with it
         // Busy from the press (F5), so the second press of a double click does nothing: Approve made the file twice and said
         // “already a file” over the build it had started (Canvas's send-once read, 2026-12-17). Revise also keeps a mark while it
         // runs: its redraw detaches the button at once, and Enter in an answer clicks it where the page's press guard can't see.
-        questions.length ? (revise = h("button", { type: "button", onclick: press((e) => { if (r.asking) return; r.asking = true; whileBusy(e.currentTarget, () => writeBrief(r.request, collect(), r.spent, r.project, r.profile, r.device, r.files, r.gate)).finally(() => { r.asking = false; }); }) }, "Revise with answers")) : null,
+        questions.length ? (revise = h("button", { type: "button", onclick: press((e) => { if (r.asking) return; r.asking = true; const typed = inputs.map(([, i]) => i.value); whileBusy(e.currentTarget, () => writeBrief(r.request, collect(), r.spent, r.project, r.profile, r.device, r.files, r.gate, { run: r, typed })).finally(() => { r.asking = false; }); }) }, "Revise with answers")) : null,
         h("button", { type: "button", class: "primary", onclick: press((e) => realPress(e) && whileBusy(e.currentTarget, () => approve(r))) }, `Approve and build ${plan.screens.length} ${plan.screens.length === 1 ? "state" : "states"}`)));
     // The keyboard on the first answer once the brief is in (owner, 2026-12-17, "take all"), the ring as the browser decides (F2).
     // The view stays at the brief's top unless the first question is below the fold; then it scrolls only far enough to show it (ux). With no question, the focus is left as it was.
@@ -262,8 +268,12 @@ export function initNewFlow(dialog, deps) {
     return rows;
   }
 
-  function showBriefError(r, message) {
-    showBrief(r, "", true); // drawn over Approve's press: a double click's second press lands on the new Approve (a second create)
+  /** typed: the answers by position (Revise's, taken at its press); by default those in the dialog now. */
+  function showBriefError(r, message, typed = [...dialog.querySelectorAll(".question input")].map((i) => i.value)) {
+    // The answers typed so far are kept, by position (two questions may have the same words): the brief is drawn again over
+    // them (Shell, 2026-12-23), with the earlier rounds' answers.
+    showBrief(r, r.answers || "", true); // drawn over Approve's press: a double click's second press lands on the new Approve (a second create)
+    dialog.querySelectorAll(".question input").forEach((i, n) => { if (typed[n]) i.value = typed[n]; });
     dialog.querySelector(".buttons").before(h("p", { class: "error" }, message));
   }
 
@@ -286,7 +296,7 @@ export function initNewFlow(dialog, deps) {
   /** From the home screen's prompt: straight to the plan, in the folder named (or the first that takes files). */
   async function start({ request, project, profile, device, files = [], gate = null }) {
     const off = gate?.();
-    if (off) return deps.backToNew(request, off);
+    if (off) return deps.backToNew(request, off, files); // its files come back with it
     const system = await deps.loadProfile(profile); // the dialog opens in writeBrief, once it holds the brief's first view
     writeBrief(request, "", 0, project, profile, system.devices.some((d) => d.id === device) ? device : system.devices[0].id, files, gate);
   }
@@ -304,10 +314,15 @@ export function initNewFlow(dialog, deps) {
     let n = 1, called = base;
     const next = () => { n++; let cut = base; while (cut.length > 1 && (`${cut} ${n}`.length > 80 || slug(`${cut} ${n}`).length > 60)) cut = cut.slice(0, -1).trimEnd(); return (called = `${cut} ${n}`); };
     if (unique) while (taken.has(folderOf(called))) next();
-    let res = await post("/api/flow/blank", { project: at.id, device, profile: system, name: called });
+    let res;
     // At most 100 tries: a server that keeps refusing ends the busy state with its refusal said, never a loop (ux review, 2026-12-15).
-    for (let tries = 1; unique && res.status === 409 && tries < 100; tries++) res = await post("/api/flow/blank", { project: at.id, device, profile: system, name: next() });
-    if (!res.ok) return deps.notify(res.status === 409 ? "There is already a file with that name here. Type another name in the box first." : withReason(`“${called}” wasn’t created.`, await refusal(res)));
+    // A post that throws (no server) is said as a refusal is, and nothing is made (Shell, 2026-12-23). Its reason is the page's
+    // own for a server that doesn't answer (NO_ANSWER in app.js).
+    try {
+      res = await post("/api/flow/blank", { project: at.id, device, profile: system, name: called });
+      for (let tries = 1; unique && res.status === 409 && tries < 100; tries++) res = await post("/api/flow/blank", { project: at.id, device, profile: system, name: next() });
+    } catch (e) { deps.notify(withReason(`“${called}” wasn’t created.`, failedWhy(e, "Claudesign isn’t answering. Wait a moment, then try again."))); return false; }
+    if (!res.ok) { deps.notify(res.status === 409 ? "There is already a file with that name here. Type another name in the box first." : withReason(`“${called}” wasn’t created.`, await refusal(res))); return false; }
     await deps.onCreated((await res.json()).created);
     return true;
   }
@@ -321,5 +336,9 @@ export function initNewFlow(dialog, deps) {
     const rows = await buildSafe(ref, r, profile, entries.length === 1 ? label || entries[0].file.replace(/\.html$/, "") : `${entries.length} new screens`, entries);
     return { rows, spent: r.spent };
   }
-  return { start, startEmpty, build, openProject() { askProject(); dialog.showModal(); } };
+  // The brief is held only in this dialog until it is approved, with any answers typed: what a reload would lose (Shell,
+  // 2026-12-23). A folder's name is not counted.
+  // While the model writes it (the first plan, or a revision), the run holds the request and its files: counted too.
+  const typed = () => dialog.open && (!!run || [...dialog.querySelectorAll(".question input")].some((i) => i.value.trim()));
+  return { start, startEmpty, build, typed, openProject() { askProject(); dialog.showModal(); } };
 }

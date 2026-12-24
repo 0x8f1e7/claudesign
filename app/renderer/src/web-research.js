@@ -502,6 +502,7 @@ export function webResearch(deps) {
   return {
     openField, closeField, chips: () => items.map((it) => it.node), field: () => (fieldOpen ? block : null), fieldNodes: () => [block, ...items.map((it) => it.node)],
     rowOff: () => searchOff({ unavailable, total: deps.total() }), count: () => items.length, waiting: () => !!wait,
+    typed: () => fieldOpen && !!input.value.trim(), // a question typed and not yet searched
     take, sent, restore, pills, message, kept: keptOf, paintCards, cards: () => cards.size,
   };
 }

@@ -10,6 +10,7 @@ import { reasonLine } from "./save-gate.mjs";
 import { damaged, unchecked } from "./round-check.mjs";
 import { pullEndedWords } from "./pull-ending.mjs";
 import { icon } from "./icons.js";
+import { REQUEST_MAX, overWords, paintCount } from "./request-limit.js";
 import { viewRect, zoomOf } from "./view-rect.js";
 import { start as startModelState, checkNow, readNow, modelState, onModelState, chosen, OFF } from "./model-state.js";
 import { ACTION_TARGET, wordsFor, sayFor } from "./model-words.mjs";
@@ -36,6 +37,9 @@ function ago(iso) {
 // list; a screen by its label (`name`), else its stem made readable, never empty quotes (W3). Counts are entries, so one picture on two screens
 // is 2; a name is listed once. The text cuts names at 28 with “…” and names two at most; the tooltip has every entry whole (V2).
 /** A refused picture's reason, as one and as several (ux §0). */
+/** A card's picture fitted whole in its box (C25): one scale for both axes, never above 100%, centred; never cut or stretched. */
+const fitIn = (bw, bh, w, h) => { const s = Math.min(bw / w, bh / h, 1); return { s, x: (bw - w * s) / 2, y: (bh - h * s) / 2 }; };
+const placeIn = (box, t) => { const f = fitIn(box.clientWidth, box.clientHeight, t.width, t.height); Object.assign(t.iframe.style, { left: `${f.x}px`, top: `${f.y}px`, transform: `scale(${f.s})` }); };
 const PICTURE_WHY = {
   code: ["it has code in it", "they have code in them"],
   size: ["it is larger than 10 MB", "they are larger than 10 MB"],
@@ -160,7 +164,7 @@ export function initDashboard(root, deps) {
       if (asked.get(box) === want) asked.delete(box);
       if (!current()) return;
       unpicture(box); box.replaceChildren(); box.classList.add("none");
-      if (held) box.title = unchecked(held.why) ? ["The preview wasn’t drawn: Claudesign couldn’t check this screen."] : [`The preview wasn’t drawn${damaged(held.why) ? "" : ": this screen holds code"}.`, reasonLine(held.why || []), "Open the file to take it out."].filter(Boolean).join(" "); else box.removeAttribute("title");
+      if (held) box.title = held.words ? held.words : unchecked(held.why) ? ["The preview wasn’t drawn: Claudesign couldn’t check this screen."] : [`The preview wasn’t drawn${damaged(held.why) ? "" : ": this screen holds code"}.`, reasonLine(held.why || []), "Open the file to take it out."].filter(Boolean).join(" "); else box.removeAttribute("title");
       pictured(box);
     };
     deps.thumbnail(box.dataset.ref).then((t) => {
@@ -172,8 +176,9 @@ export function initDashboard(root, deps) {
       if (old?.old) { old.old.dispose(); delete old.old; }
       t.want = want;
       drawn.set(box, t);
-      // Placed at the box's corner, so a new picture can lie under the old one while it loads.
-      t.iframe.style.cssText = `position:absolute;top:0;left:0;width:${t.width}px;height:${t.height}px;transform:scale(${box.clientWidth / t.width});transform-origin:0 0;border:0;pointer-events:none`;
+      // Fitted whole and centred in the box (C25), so a new picture can lie under the old one while it loads.
+      t.iframe.style.cssText = `position:absolute;top:0;left:0;width:${t.width}px;height:${t.height}px;transform-origin:0 0;border:0;pointer-events:none`;
+      placeIn(box, t);
       t.iframe.tabIndex = -1;
       t.iframe.setAttribute("aria-hidden", "true");
       let done = false;
@@ -194,7 +199,7 @@ export function initDashboard(root, deps) {
   // A thumbnail is scaled again whenever its card's width changes (the window, the grid's columns), at once, with no
   // transition (S4a §3.5, W9; L1). Figma's grid rescales its thumbnails live too.
   const sized = new ResizeObserver((entries) => {
-    for (const e of entries) { const t = drawn.get(e.target), w = e.target.clientWidth; for (const x of [t, t?.old]) if (x) x.iframe.style.transform = `scale(${w / x.width})`; }
+    for (const e of entries) { const t = drawn.get(e.target); for (const x of [t, t?.old]) if (x) placeIn(e.target, x); }
   });
 
   const flowsOf = (p) => p.cards.map((c) => ({ ...c, ref: `${p.id}/${c.name}`, project: p }));
@@ -2167,10 +2172,11 @@ export function initDashboard(root, deps) {
   // The new-file page: say what to design, attach what to work from, and choose where the file is kept, the design system
   // it is built from, its screen size, the model and effort, and how to start (Quick, or Plan first). Every "new file"
   // control opens it. What is typed stays while the page is redrawn.
-  const start = { text: "", files: [], system: "", size: "", error: "", folder: null };
+  const start = { text: "", files: [], system: "", size: "", error: "", folder: null, making: false };
   function startBox() {
     const list = deps.projects().filter((p) => !p.readOnly);
-    const box = h("textarea", { id: "start-text", rows: "2", maxlength: "4000", "aria-label": "What to design", title: "Enter starts it, Shift+Enter starts a new line", placeholder: "Describe a screen or a flow" });
+    // No maxlength: a paste is kept whole, and the count says when it is over what Baker can send (ux, 2026-12-23).
+    const box = h("textarea", { id: "start-text", rows: "2", "aria-label": "What to design", title: "Enter starts it, Shift+Enter starts a new line", placeholder: "Describe a screen or a flow" });
     box.value = start.text;
     // Files' own folders are offered as "Files / name" (their value is "<Files' id>:<folder id>"), then any folder kept the older way.
     const top = list.find((p) => p.root), inFiles = (parent, trail) => top ? subsOf(top, parent).flatMap((x) => [h("option", { value: `${top.id}:${x.id}` }, [...trail, x.name].join(" / ")), ...inFiles(x.id, [...trail, x.name])]) : [];
@@ -2200,10 +2206,27 @@ export function initDashboard(root, deps) {
     // Where the file goes, by id: the folder chosen, or the top level (made the first time a file is kept there).
     const place = async () => where.value.split(":")[0] || (await deps.rootFolder());
     const leave = () => { start.folder = where.value.split(":")[0] || null; start.text = ""; start.error = ""; start.size = ""; box.value = ""; view.creating = null; };
+    // Once the file is made, what was sent is let go: the text only if the box still holds it, and only the files sent. What was
+    // typed or added while the file was made stays for the next new file (Shell, 2026-12-23).
+    const letGo = (sent, files) => {
+      const text = start.text.trim() === sent ? "" : start.text, more = start.files.filter((f) => !files.includes(f));
+      leave(); start.text = box.value = text; start.files.splice(0, start.files.length, ...more);
+    };
+    // One new file at a time. The mark is on `start`, not on the buttons as drawn, so a page drawn again meanwhile (the first file
+    // kept at the top level makes its folder; Back, then New file) starts no second file and no second paid call (Shell, 2026-12-23).
+    // It names the button pressed and its word, for a page drawn meanwhile, and `done` settles when the mark clears.
+    const making = async (by, label, fn) => {
+      if (start.making) return;
+      let done; start.making = { by, label, done: new Promise((r) => { done = r; }) };
+      try { return await fn(); } finally { start.making = false; done(); paintGate(); }
+    };
     // Two ways to start: Quick makes the file at once and talks it through there; Plan first writes a brief to approve. The choice is kept on this computer.
     const way = () => { try { return localStorage.getItem("baker.start") === "plan" ? "plan" : "quick"; } catch { return "quick"; } };
     const go = h("button", { type: "submit", id: "start-send" }, icon("send"), h("span", { class: "sr" }));
     const hint = h("p", { class: "hint", id: "start-hint" });
+    // The request's count, from 200 under what Baker can send, in the row's free space after its spacer, so nothing moves when it
+    // shows (L1); a screen reader hears once when it goes over (request-limit.js).
+    const count = h("span", { class: "count", id: "start-count", "aria-hidden": "true", hidden: true }), overHeard = h("span", { class: "sr", id: "start-over", "aria-live": "polite" });
     // The hand start (4b.1, shell-s4b1-spec.md; owner, 2026-12-15, "Yes to both"): two equal starts under the box. The request
     // start sends what the round Send sends; with no model ready the empty start is the filled one, and the request start, Send
     // and Enter are off, with Model's reason. Readiness is the chosen model's (deps.model: the page's state.model), read live;
@@ -2212,17 +2235,20 @@ export function initDashboard(root, deps) {
     const on = () => chosen(deps.model?.().id);
     const off = () => OFF.includes(on().status);
     const why = () => sayFor(on().reason, { name: deps.model?.().name });
-    const blocked = () => !box.value.trim() || off(); // one rule for Send, the request start and Enter (C5, F7)
+    // How far the request is over what Baker can send (request-limit.js); 0 when it isn't. The count paints it (paintGate).
+    const overBy = () => Math.max(0, box.value.trim().length - REQUEST_MAX);
+    let overLine = false; // Enter over the limit has said so in the hint, until the request is short enough again
+    const blocked = () => !box.value.trim() || off() || overBy() > 0; // one rule for Send, the request start and Enter (C5, F7)
     const readyAtOpen = !off(); // the ideas are drawn only with a model ready at open: each fills the box with a request to send
     const goStart = h("button", { type: "button", id: "start-go", onclick: () => send(goStart) });
     const emptyStart = h("button", { type: "button", id: "start-empty", title: "One empty screen at the chosen size, named by what you typed, or Untitled",
-      onclick: (e) => whileBusy(e.currentTarget, async () => { const name = box.value.trim(), project = await place(); if (!project) return; const o = { name, project, profile: system.value, device: size.value, unique: true }; if (await deps.startEmpty(o)) leave(); }, "Creating…") }, "Start with an empty screen");
-    const busyNow = () => go.getAttribute("aria-busy") === "true" || goStart.getAttribute("aria-busy") === "true";
+      onclick: (e) => (busyNow() ? undefined : whileBusy(e.currentTarget, () => making("empty", "Creating…", async () => { const name = box.value.trim(), project = await place(); if (!project) return; const o = { name, project, profile: system.value, device: size.value, unique: true }; if (await deps.startEmpty(o)) letGo(name, []); }), "Creating…")) }, "Start with an empty screen");
+    const busyNow = () => start.making || go.getAttribute("aria-busy") === "true" || goStart.getAttribute("aria-busy") === "true";
     // The hint: the way's text with a model ready; Model's reason and its action with none. Drawn again only when it changes,
     // so a focused action keeps the keyboard.
     let hintKey = "";
     const paintHint = () => {
-      const w = way(), o = off() ? wordsFor(on().reason, { name: deps.model?.().name }) : null, text = o ? why() : w === "plan" ? PLAN_HINT : QUICK_HINT;
+      const w = way(), o = off() ? wordsFor(on().reason, { name: deps.model?.().name }) : null, text = overLine && overBy() ? overWords(overBy()) : o ? why() : w === "plan" ? PLAN_HINT : QUICK_HINT;
       const key = `${text}|${o?.label || ""}`;
       if (key === hintKey) return;
       hintKey = key;
@@ -2230,11 +2256,13 @@ export function initDashboard(root, deps) {
     };
     /** Readiness as it is now: which start is filled, what is off and why. Only colours change, never a size or a place (L1). */
     const paintGate = () => {
-      const isOff = off(), stop = blocked();
+      const isOff = off(), stop = blocked(), over = paintCount(count, overHeard, box.value.trim().length);
+      if (!over) overLine = false;
       emptyStart.classList.toggle("primary", isOff); goStart.classList.toggle("primary", !isOff);
       if (!busyNow()) { go.disabled = stop; goStart.disabled = stop; }
-      // Disabled always says why (F7): Model's reason when off; with a model ready and nothing typed, what to do first.
-      if (isOff) { go.title = goStart.title = why(); } else { go.title = way() === "plan" ? "Plan the screens (Enter)" : "Build it now (Enter)"; if (stop) goStart.title = "Type what to design first"; else goStart.removeAttribute("title"); }
+      // Disabled always says why (F7): over the limit, by how much; Model's reason when off; with a model ready and nothing typed,
+      // what to do first.
+      if (over) { go.title = goStart.title = overWords(over); } else if (isOff) { go.title = goStart.title = why(); } else { go.title = way() === "plan" ? "Plan the screens (Enter)" : "Build it now (Enter)"; if (stop) goStart.title = "Type what to design first"; else goStart.removeAttribute("title"); }
       paintHint();
     };
     const ways = h("div", { class: "ways", id: "start-way", role: "radiogroup", "aria-label": "How to start" },
@@ -2244,6 +2272,9 @@ export function initDashboard(root, deps) {
       go.querySelector(".sr").textContent = goStart.textContent = w === "plan" ? "Plan the screens" : "Build it now";
       paintGate(); };
     sayWay();
+    // Drawn while a new file is being made: the button pressed is drawn busy until the mark clears, then the buttons are painted
+    // for what the box holds then (F5, F7; Shell, 2026-12-23). After the page is in place, so its width is held as drawn.
+    if (start.making) { const m = start.making, b = { go, start: goStart, empty: emptyStart }[m.by]; queueMicrotask(() => whileBusy(b, () => m.done, m.label).then(paintGate, paintGate)); }
     const files = h("div", { class: "files", id: "start-files" });
     const paint = () => { paintGate();
       files.replaceChildren(...start.files.map((a, i) => h("span", { class: "file" }, a.kind === "image" ? h("img", { src: `data:${a.type};base64,${a.data}`, alt: "" }) : icon("doc"), h("span", { class: "name" }, a.name),
@@ -2253,13 +2284,21 @@ export function initDashboard(root, deps) {
     // Send, the request start and Enter: nothing with the model off, the hint says why. The button pressed is the one busy (F5).
     const send = async (button = go) => {
       const request = box.value.trim();
+      // Enter over the limit: nothing is sent, and the hint says why, once (ux, 2026-12-23).
+      if (overBy() && !overLine) { overLine = true; paintHint(); }
       if (blocked() || !system.value || busyNow()) return;
-      const project = await whileBusy(button, place, button === go ? "Asking…" : ""); // the folder it goes in is found or made first: the button is busy meanwhile. Send is an icon: "Asking…" is its name then (F9), as the chat's Send
-      if (!project) return;
-      const o = { request, project, profile: system.value, device: size.value, files: start.files.splice(0) }, plan = way() === "plan";
-      leave(); render(); // home again under the plan's dialog; a quick start opens the file
-      // The plan's requests ask readiness again before each post (§8): a model turned off meanwhile sends nothing.
-      if (plan) deps.startFlow({ ...o, gate: () => (off() ? why() : "") }); else deps.startQuick(o);
+      return making(button === go ? "go" : "start", button === go ? "Asking…" : "", async () => {
+        const project = await whileBusy(button, place, button === go ? "Asking…" : ""); // the folder it goes in is found or made first: the button is busy meanwhile. Send is an icon: "Asking…" is its name then (F9), as the chat's Send
+        if (!project) return;
+        const plan = way() === "plan", o = { request, project, profile: system.value, device: size.value, files: plan ? start.files.splice(0) : [...start.files] };
+        // The plan's requests ask readiness again before each post (§8): a model turned off meanwhile sends nothing. A refused
+        // plan comes back here with its request and files (backToNew).
+        if (plan) { letGo(request, o.files); render(); deps.startFlow({ ...o, gate: () => (off() ? why() : "") }); return; } // home again under the plan's dialog; what was typed meanwhile stays
+        // A quick start lets go of the request and its files only once the file is made, as “Start with an empty screen” does: a
+        // refusal leaves them here, said (Shell, 2026-12-23). The file opens over this page.
+        const made = await whileBusy(button, () => deps.startQuick(o), button === go ? "Asking…" : "");
+        if (made) letGo(request, o.files);
+      });
     };
     box.addEventListener("input", () => { start.text = box.value; paintGate(); box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 200) + "px"; });
     box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
@@ -2280,7 +2319,7 @@ export function initDashboard(root, deps) {
       h("div", { class: "bar" }, files, box, h("div", { class: "under" },
         h("button", { type: "button", class: "tool", id: "start-attach", title: "Attach a screenshot or notes to work from", "aria-label": "Attach a screenshot or notes", onclick: () => pick.click() }, icon("attach")), pick,
         where, system, size, h("span", { class: "spacer" })),
-        h("div", { class: "under", id: "start-run" }, h("span", { class: "start-model", id: "start-model" }, picker), h("span", { class: "spacer" }), ways, go)),
+        h("div", { class: "under", id: "start-run" }, h("span", { class: "start-model", id: "start-model" }, picker), h("span", { class: "spacer" }), count, overHeard, ways, go)),
       h("div", { class: "start-row", id: "start-row" }, emptyStart, goStart),
       !readyAtOpen ? null : h("div", { class: "starters" }, idea("A new flow, every state", "Resetting a password: enter the email, confirm, and the result. Include the empty, loading and error states."),
         idea("Recreate a screenshot", "Recreate the attached screenshot with our components and tokens. Keep its content; fix what breaks our rules."), idea("One screen", "A screen that shows a profile: photo, name, recent activity, and a way to edit it.")),
@@ -2312,7 +2351,10 @@ export function initDashboard(root, deps) {
   /** Back on the dashboard: the page it was on (a folder, Recents, Design systems, Trash), read again. */
   /** New file: its own page, ready to type in, with the folder it was asked from (none: the top level). */
   function startAt(project, more = {}) {
-    if (more.text !== undefined) start.text = more.text;
+    // A request that comes back (a refused plan, Change request) goes first, and what was typed or added here since stays after
+    // it: neither is lost (Shell, 2026-12-23).
+    if (more.text !== undefined) { const since = start.text.trim(); start.text = since && since !== more.text.trim() ? `${more.text}\n\n${since}` : more.text; }
+    if (Array.isArray(more.files) && more.files.length) start.files.splice(0, start.files.length, ...more.files, ...start.files.filter((f) => !more.files.includes(f))); // its files first, then any added since
     start.error = more.error || "";
     // From a "new file" control: where it was pressed (a folder, or nowhere: the top level). Back from a plan: where it was started.
     view.creating = { folder: project === undefined ? start.folder : project || null };
@@ -2347,5 +2389,6 @@ export function initDashboard(root, deps) {
     if (project.readOnly) return notify("You can only view this file.");
     rename({ kind: "file", ref, place: c.folder ?? null, title: c.title || c.name, project });
   }
-  return { openAction, show, resume, startAt, render, renameFile, folder: () => view.folder, sub: () => (view.recents || view.trash || view.systems || view.query.trim() ? null : view.sub), systemDetails };
+  return { typed: () => !!start.text.trim() || start.files.length > 0, // the new-file page's request or its files: what a reload would lose (Shell, 2026-12-23)
+    openAction, show, resume, startAt, render, renameFile, folder: () => view.folder, sub: () => (view.recents || view.trash || view.systems || view.query.trim() ? null : view.sub), systemDetails };
 }

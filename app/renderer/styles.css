@@ -2557,6 +2557,12 @@ body[data-host] #theme, body[data-host] #device, body[data-host] #device-icon { 
 #edit-pane .item.layer.host-main > .icon { color: var(--component); }
 #edit-pane .item.layer.host-page > .icon, #edit-pane .item.layer.host-page > .name { color: var(--text-3); }
 
+/* A request's count beside Send (request-limit.js; ux, 2026-12-23): in the row's free space, so nothing moves (L1); tabular
+   digits; --text-3 from 200 under the limit, --proto over it. Before Send in every layout of the composer's row. */
+#prompt-count, #start-count { flex: none; color: var(--text-3); font-size: 11px; line-height: 22px; font-variant-numeric: tabular-nums; white-space: nowrap; user-select: none; }
+#prompt-count.over, #start-count.over { color: var(--proto); }
+#prompt-count[hidden], #start-count[hidden] { display: none; }
+#prompt-count { order: 4; }
 /* The question behind “Save anyway…” (app.js saveAnyway): as the one before a sync. */
 #save-anyway { width: min(520px, calc(100vw - 48px)); user-select: none; -webkit-user-select: none; }
 

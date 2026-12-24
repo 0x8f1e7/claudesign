@@ -15,7 +15,7 @@ export const SHELL_SCRIPT = /<script src="\/profiles\/[a-z0-9][a-z0-9-]{0,39}\/p
 /** Elements that run code or hold another document. */
 export const CODE_ELEMENTS = ["script", "iframe", "frame", "frameset", "object", "embed", "applet", "base", "portal"];
 /** Attributes whose value is an address the browser may follow or load. */
-const ADDRESS_ATTRS = new Set(["href", "src", "action", "formaction", "xlink:href", "data", "poster", "background", "ping", "cite", "srcset", "lowsrc", "dynsrc", "codebase", "manifest", "to", "values", "from", "by"]);
+export const ADDRESS_ATTRS = new Set(["href", "src", "action", "formaction", "xlink:href", "data", "poster", "background", "ping", "cite", "srcset", "lowsrc", "dynsrc", "codebase", "manifest", "to", "values", "from", "by"]);
 export const SCRIPT_ADDRESS = /(?:java|vb|live)script:|data:text\/html|data:application\/xhtml/i;
 // Asked only where an address is read (addressRuns, spacedInText), and in a style's url().
 const SPACED_ADDRESS = /(?:^|[;,])[\0- ]*data:\s+(?:text\/html|application\/xhtml)/i;

@@ -29,6 +29,12 @@ const LINES = {
   // Shell has no card line for it; this one is the frontend's, in the words of the `changes` line, for ux review (W3: never empty).
   unsure: "Some of its text could read as code when it’s opened, so Claudesign can’t be sure what it holds.", // ux ruling 2026-12-15
 };
+/** A refusal whose only reason is words the join couldn't tell apart from code (gateScreen): an address that starts with one, words with
+ *  a line break inside one. Nothing in it runs, so it has its own reason (ux, canvas-repair-words.md, 2026-12-23), and that alone where
+ *  another sentence leads. */
+export const WORDS_WHY = "the address of a link or a picture, or some of its text, reads as code to Claudesign.";
+export const WORDS_ONE = `T${WORDS_WHY.slice(1)}`;
+export const WORDS_REFUSED = (screen) => `“${screen}” wasn’t saved: ${WORDS_WHY} ${KEEP_ONE} Change it, then save again.`;
 const SOLE_ONLY = new Set(["changes", "unsure"]); // said only when it is the only reason (it comes alone from the round check)
 /** One line for a refusal: `changes` (and `unsure`) only when it is the sole reason besides `words` (Shell's rule), else the
  *  first other key. "" only when the why names nothing this table knows. */

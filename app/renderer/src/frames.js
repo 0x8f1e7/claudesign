@@ -10,6 +10,7 @@ import { isText } from "./layers.js";
 import { assetPaths } from "./picture-path.mjs";
 import { ADDRESS, cleanDrawn } from "./drawn.js";
 import { LAYOUT_KINDS, sideMarginsOf } from "./layout.js";
+import { linkOf } from "./link-of.mjs"; // the one rule for a link, its text given to the probe below
 import { locked } from "./frame-lock.mjs"; // the frame lock (D10)
 import { drawnRuns, isShellScript, checkFailed, unchecked } from "./round-check.mjs"; // what a screen may not hold when it is drawn: the open's and the save's own rule (D8, D9)
 
@@ -307,14 +308,7 @@ function tokenResolver() {
   };
 }
 
-/** What a linked layer names, or null: a screen's file without ".html", or "back" (its data-go, else its href). The one rule for
- *  a tap that goes, for the hint of what can be tapped (C1) and for the arrows between frames (proto-spec.md step 3): the shell
- *  uses it on a screen's source, and the probe is given its text, so the two can never differ. Self-contained for that. */
-export const linkOf = (el) => {
-  if (!el || !el.getAttribute) return null;
-  const go = el.getAttribute("data-go") || (el.getAttribute("href") || "").replace(/^\.?\//, "").replace(/\.html$/, "");
-  return go && /^[a-z0-9][a-z0-9-]{0,80}$/.test(go) ? go : null;
-};
+export { linkOf }; // what a linked layer names: link-of.mjs, the one rule, shared with the server (a page's copy, 2026-12-24)
 
 /** Runs inside a frame, before any script of the screen's (frameblock-formleft-design.md, R1; Canvas's clearance 1 and 5). The
  *  frame's sandbox has no allow-forms, so a screen's own form.submit() or requestSubmit() is refused with no event at all, in
@@ -1418,11 +1412,21 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
         o = el.getBoundingClientRect();
         el.setAttribute("style", was ?? ""); if (was === null) el.removeAttribute("style");
       }
+      // Whether its classes draw a side of a border, its own border declarations taken off for a moment and put back as the
+      // attribute's text in this same call, as the trials above (C8): Design's − writes border: none then, else takes only the
+      // layer's own declarations away.
+      const classStroke = (() => {
+        const was = el.getAttribute("style");
+        el.style.removeProperty("border");
+        const c = getComputedStyle(el), on = ["top", "right", "bottom", "left"].some((s) => parseFloat(c.getPropertyValue(`border-${s}-width`)) > 0 && !/^(none|hidden)$/.test(c.getPropertyValue(`border-${s}-style`).trim()));
+        el.setAttribute("style", was ?? ""); if (was === null) el.removeAttribute("style");
+        return on;
+      })();
       // A layer that sizes its content box: what its padding and border add, so a size typed for the drawn box can be written for it.
       const edge = (a, b) => (cs.boxSizing === "content-box" ? ["padding", "border"].reduce((n, k) => n + (parseFloat(cs.getPropertyValue(k === "border" ? `border-${a}-width` : `padding-${a}`)) || 0) + (parseFloat(cs.getPropertyValue(k === "border" ? `border-${b}-width` : `padding-${b}`)) || 0), 0) : 0);
       send({ type: "inspect", seq: m.seq, data: { x: o.x - pr.x - (par ? par.clientLeft : 0), y: o.y - pr.y - (par ? par.clientTop : 0), w: o.width, h: o.height, bx: edge("left", "right"), by: edge("top", "bottom"),
         pw: par ? par.clientWidth : 0, ph: par ? par.clientHeight : 0, parentPosition: pcs ? pcs.position : "static", cH: abs ? anchor("left", "right") : "start", cV: abs ? anchor("top", "bottom") : "start",
-        parent: pcs ? (flex ? (row ? "row" : "column") : grid ? "grid" : "block") : "none", position: cs.position, sizeW: sized(true), sizeH: sized(false), colors } });
+        parent: pcs ? (flex ? (row ? "row" : "column") : grid ? "grid" : "block") : "none", position: cs.position, sizeW: sized(true), sizeH: sized(false), colors, classStroke } });
     } else if (m.type === "measure") {
       // What a design system's own render checks would measure ("what the eye can't"), driven by
       // the profile's settings in m.cfg, with the id of the element each measurement is about.
@@ -1874,11 +1878,13 @@ const idFor = (screen, el) => {
   return id;
 };
 
-/** The element's markup with every element's id written in, so a restore keeps identities. */
+/** The element's markup with every element's id written in, so a restore keeps identities. shows (app.js): which version of its
+ *  component an instance shows, written in too and handed back at the restore (shown), on the element itself when it is a part of one;
+ *  null for any other element. */
 export function snapshot(screen, el) {
   const copy = el.cloneNode(true);
   const a = [el, ...el.querySelectorAll("*")], b = [copy, ...copy.querySelectorAll("*")];
-  a.forEach((n, i) => b[i].setAttribute("data-bk-id", idFor(screen, n)));
+  a.forEach((n, i) => { b[i].setAttribute("data-bk-id", idFor(screen, n)); const shows = snapshot.shows?.(screen, n, !i) ?? null; if (shows !== null) b[i].setAttribute("data-bk-shows", shows); });
   return copy.outerHTML;
 }
 
@@ -1891,19 +1897,19 @@ export function restoreElement(screen, id, html) {
   const t = screen.doc.createElement("template");
   const own = /^<(?:body|head)(?=[\s>])/i.test(html);
   t.innerHTML = own ? html.replace(/^<\w+/, "<div").replace(/<\/\w+>$/, "</div>") : html;
-  const el = t.content.firstElementChild;
+  const el = t.content.firstElementChild, shows = [];
   for (const n of [el, ...el.querySelectorAll("[data-bk-id]")]) {
     screen.ids.set(n, n.getAttribute("data-bk-id"));
     n.removeAttribute("data-bk-id");
+    if (n.hasAttribute("data-bk-shows")) { shows.push([n, n.getAttribute("data-bk-shows")]); n.removeAttribute("data-bk-shows"); }
   }
   if (own) {
     for (const a of [...old.attributes]) old.removeAttribute(a.name);
     for (const a of [...el.attributes]) old.setAttribute(a.name, a.value);
     old.replaceChildren(...el.childNodes);
-    return old;
-  }
-  old.replaceWith(el);
-  return el;
+  } else old.replaceWith(el);
+  for (const [n, no] of shows) snapshot.shown?.(n, no, screen); // in its place: a part's is the instance's around it
+  return own ? old : el;
 }
 
 // A tap in focus pressed before the frame's document was ready (it takes no pointer until its probe says "ready", so the press
@@ -2338,7 +2344,7 @@ function cleanInspect(d) {
   const num = (v) => (finite(v) ? v : 0), word = (v, list) => (list.includes(v) ? v : list.at(-1));
   const place = (v) => (/^(static|relative|absolute|fixed|sticky)$/.test(v) ? v : "static"), side = (v) => (["start", "end", "both"].includes(v) ? v : "start");
   return { x: num(d.x), y: num(d.y), w: num(d.w), h: num(d.h), bx: Math.max(0, num(d.bx)), by: Math.max(0, num(d.by)), pw: num(d.pw), ph: num(d.ph), parent: word(d.parent, PARENT), position: place(d.position), parentPosition: place(d.parentPosition), cH: side(d.cH), cV: side(d.cV),
-    sizeW: word(d.sizeW, SIZING), sizeH: word(d.sizeH, SIZING),
+    sizeW: word(d.sizeW, SIZING), sizeH: word(d.sizeH, SIZING), classStroke: d.classStroke === true,
     colors: (Array.isArray(d.colors) ? d.colors.slice(0, 400) : []).filter((c) => Array.isArray(c) && idOrAddress(c[0]) && COLOR_PROPS.includes(c[1]) && typeof c[2] === "string" && /^rgba?\([\d.,\s%/]+\)$|^color\([\w\s.%/-]+\)$|^#[0-9a-f]{3,8}$/i.test(c[2]) && c[2].length < 80) };
 }
 /** The font faces a frame's document has: [[family, weight, style], …] (weight "400" or a range "100 900"), at most 64;

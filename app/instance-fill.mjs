@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { heldByText, wordsInText, withoutUntaken, RAW_TEXT, SHELL_SCRIPT } from "./strip-code.mjs";
 import { partTags } from "./renderer/src/round-check.mjs";
+import { linkOf } from "./renderer/src/link-of.mjs"; // the page's one rule for what a link names
 
 // ── The page's modules, loaded as they are. They are .js files of the page (no "type" here, and a .js import would warn): each is
 // read and imported as a data: module, its relative imports of the page's other .js files loaded the same way.
@@ -27,7 +28,7 @@ function moduleUrl(file) {
   return url;
 }
 const I = await import(moduleUrl("instances.js")), L = await import(moduleUrl("layers.js"));
-const { INSTANCE, VARIANT, OVERRIDES, partByKey, fillInstance, overridesOf, isPlaceholder, hasOwnContent, lookAsWritten, hasInner } = I;
+const { INSTANCE, OF, VARIANT, OVERRIDES, partByKey, fillInstance, overridesOf, isPlaceholder, hasOwnContent, lookAsWritten, keyOwn, hasInner } = I;
 /** A linked instance of the file's design system's component carries data-bk-src="system" (canvas-ds-library-contract.md §2,
  *  owner 2026-12-20, 3C): it is filled only from the file's copy, never from a frame; one without it only from a frame. */
 export const { SRC } = I;
@@ -148,7 +149,9 @@ function readInto(doc, parent, html) {
     const el = new Element_(doc, m[2], ns);
     el.from = m.index;
     const re = new RegExp(ATTR.source, "y");
-    for (let a; (a = re.exec(m[3] || ""));) { const raw = a[2] ?? a[3] ?? a[4] ?? ""; if (!el.find(a[1])) el.attrs.push({ name: a[1], value: decode(raw, true), raw: a[2] != null ? raw : null }); }
+    // vFrom, vTo: where its value's source text is in `html` (none for a name alone), for renameInstances.
+    const attrsAt = m.index + 1 + m[2].length;
+    for (let a; (a = re.exec(m[3] || ""));) { const raw = a[2] ?? a[3] ?? a[4] ?? "", given = a[2] != null || a[3] != null || a[4] != null, vTo = attrsAt + a.index + a[0].length - (a[4] != null || !given ? 0 : 1); if (!el.find(a[1])) el.attrs.push({ name: a[1], value: decode(raw, true), raw: a[2] != null ? raw : null, ...(given ? { vFrom: vTo - raw.length, vTo } : {}) }); }
     el.parentNode = up; up.childNodes.push(el);
     if ((VOID.has(el.localName) && ns === HTML_NS) || m[4]) { el.to = at; el.raw = m[4] ? null : html.slice(el.from, el.to); continue; }
     if (RAW.has(el.localName) && ns === HTML_NS) {
@@ -268,6 +271,9 @@ function shownFrom({ sourceOf, masterBody }) {
   };
   return shown;
 }
+/** Whether an instance of a screen has the designer's own layers inside, read as drawInstances reads it: one that only lacks a key gets it
+ *  back first (keyOwn), so what goes to the Claude canvas and what is drawn agree. In this reading only: nothing is written. */
+const ownIn = (el, body) => { if (body && !isPlaceholder(el)) keyOwn(el, body); return hasOwnContent(el, body); };
 /** Whether a page's or a component's markup has an element of RAW_TEXT at all, the system's own script tag aside. */
 const RAW_TAG = new RegExp(`<(?:${[...RAW_TEXT].join("|")})`, "i");
 const hasRaw = (html) => { if (html == null) return false; const at = bodyRange(html); return RAW_TAG.test((at ? html.slice(at.from) : html).replace(SHELL_SCRIPT, "")); };
@@ -294,8 +300,8 @@ export function untakenIn(html, { file, frames = [], htmlOf, rule = {}, copies =
  * html: the screen's whole file. file: its name. frames: the file's frames ({ file, component, variants, variant }, as design.bake
  * has them). htmlOf(file): a frame's whole file as saved, or null. rule: the design system's layer rule ({ layers, standIn }).
  * → { html, filled, followed, held, lost }: the markup (the same string when nothing changed) and how many instances changed;
- * held: [{ name }] each instance left as written because it has its own layers inside (hasOwnContent: never filled or followed
- * over them, D4); lost: [{ name, n }] the overrides an instance asked of a part its component doesn't have, put on no other part.
+ * held: [{ name }] each instance left as written because it has its own layers inside, or one its component can't have given it
+ * (hasOwnContent: never filled or followed over them, D4); lost: [{ name, n }] the overrides an instance asked of a part its component doesn't have, put on no other part.
  * Said by no one here: its caller reads them (F6).
  */
 export function drawInstances(html, { file, frames = [], htmlOf, rule = {}, copies = {}, inside = [file] }) {
@@ -313,13 +319,15 @@ export function drawInstances(html, { file, frames = [], htmlOf, rule = {}, copi
   const changed = new Map(); // the element now in a drawn instance's place → its source range
   const mark = (wrap, el) => { const range = changed.get(wrap) || (wrap.from != null ? [wrap.from, wrap.to] : null); changed.delete(wrap); if (range) changed.set(el, range); };
   let filled = 0, followed = 0;
-  const held = [], lost = [], noted = new Set(), lose = (wrap, n, el = wrap) => { if (n && !noted.has(el)) { noted.add(el); lost.push({ name: wrap.getAttribute(INSTANCE), n }); } }; // once per instance: a fill then its follow
+  const kept = new Set(), held = [], hold = (wrap) => { if (!kept.has(wrap) && !wrap.parentElement?.closest(`[${INSTANCE}]`)) { kept.add(wrap); held.push({ name: wrap.getAttribute(INSTANCE) }); } }; // inside another one it is kept too, as on the page, and counts with that one
+  const lost = [], noted = new Set(), lose = (wrap, n, el = wrap) => { if (n && !noted.has(el)) { noted.add(el); lost.push({ name: wrap.getAttribute(INSTANCE), n }); } }; // once per instance: a fill then its follow
   // app.js fillPlaceholders: an empty instance is filled from its frame as saved, in the layer form; one with its own layers inside
   // is left as written (hasOwnContent, D4).
   for (const wrap of all) {
     const master = sourceOf(wrap), mbody = masterBody(master);
     if (!mbody) continue;
-    if (hasOwnContent(wrap, mbody)) { if (!wrap.parentElement?.closest(`[${INSTANCE}]`)) held.push({ name: wrap.getAttribute(INSTANCE) }); continue; } // inside another one it is kept too, as on the page, and counts with that one
+    if (!isPlaceholder(wrap)) keyOwn(wrap, mbody); // a part whose key was left out, as the page's open gives it (keyParts); in this reading only
+    if (hasOwnContent(wrap, mbody)) { hold(wrap); continue; }
     if (!isPlaceholder(wrap)) continue;
     const put = fillInstance(wrap, mbody, overridesOf(wrap, null), { form: "layer" });
     mark(wrap, put.el); filled++; lose(wrap, put.lost.length, put.el);
@@ -330,7 +338,8 @@ export function drawInstances(html, { file, frames = [], htmlOf, rule = {}, copi
     let top = wrap; while (top.parentNode) top = top.parentNode;
     if (top !== body) continue; // it stood inside an instance drawn anew above, which has its own in its place: its range is that one's
     const master = sourceOf(wrap), mbody = masterBody(master);
-    if (!mbody || isPlaceholder(wrap) || hasOwnContent(wrap, mbody) || wrap.parentElement?.closest(`[${INSTANCE}]`) || lookAsWritten(wrap)) continue; // saved before its own changes were stored: kept (instances.js)
+    if (mbody && !isPlaceholder(wrap) && hasOwnContent(wrap, mbody)) { hold(wrap); continue; } // also one whose empty instance inside, filled above, is its own content now
+    if (!mbody || isPlaceholder(wrap) || wrap.parentElement?.closest(`[${INSTANCE}]`) || lookAsWritten(wrap)) continue; // saved before its own changes were stored: kept (instances.js)
     const was = wrap.outerHTML, edges = edgeless(wrap), kids = [...wrap.childNodes];
     const filledNow = fillInstance(wrap, mbody, overridesOf(wrap, null), { open: disk.masterBody(disk.sourceOf(wrap)) }), put = filledNow.el; // in the form it is in: nothing is converted (C8, Q-c)
     lose(wrap, filledNow.lost.length); // kept in its overrides, applied to no part, whether or not anything else follows
@@ -338,8 +347,11 @@ export function drawInstances(html, { file, frames = [], htmlOf, rule = {}, copi
     mark(wrap, put); followed++;
   }
   if (!changed.size) return { html, filled, followed, held, lost };
-  // Each drawn instance in place of its source range; one inside another drawn one goes with it, and one whose place was drawn over has none.
-  const ranges = [...changed].filter(([el]) => { let n = el.parentNode; for (; n && n !== body; n = n.parentNode) if (changed.has(n)) return false; return n === body; })
+  // Each drawn instance in place of its source range; one inside another drawn one goes with it: by the ranges, as one filled
+  // first and then written over with the one around it is no longer in it (two cuts of the same text broke the markup, 2026-12-22);
+  // and one whose place was drawn over has none.
+  const standing = (el) => { let n = el.parentNode; while (n && n !== body) n = n.parentNode; return n === body; };
+  const ranges = [...changed].filter(([el, r], i, all) => standing(el) && !all.some(([, q]) => q !== r && q[0] <= r[0] && r[1] <= q[1]))
     .sort(([, a], [, b]) => b[0] - a[0]);
   let out = inner;
   for (const [el, [from, to]] of ranges) out = out.slice(0, from) + el.write(escDrawn) + out.slice(to);
@@ -355,7 +367,7 @@ export function wordsInside(html, { file, frames = [], htmlOf, rule = {}, copies
   const walk = (el) => { for (const c of el.children) {
     if (!c.hasAttribute(INSTANCE)) { walk(c); continue; }
     const body = c.hasAttribute(SRC) ? null : shown(sources.sourceOf(c));
-    if (body && !hasOwnContent(c, body)) for (const [key, o] of Object.entries(overridesOf(c, body))) if (key.includes("/") && hasInner(body, key) && (typeof o?.text === "string" || Array.isArray(o?.lines))) out.push({ word: o.text ?? o.lines.join(" "), component: c.getAttribute(INSTANCE) });
+    if (body && !ownIn(c, body)) for (const [key, o] of Object.entries(overridesOf(c, body))) if (key.includes("/") && hasInner(body, key) && (typeof o?.text === "string" || Array.isArray(o?.lines))) out.push({ word: o.text ?? o.lines.join(" "), component: c.getAttribute(INSTANCE) });
   } };
   walk(bodyOf(html));
   return out;
@@ -369,7 +381,7 @@ export function withInsideRecorded(html, { file, frames = [], htmlOf, rule = {},
   const at = bodyRange(html), body = bodyOf(html), sources = sourcesOf({ file, frames, htmlOf, copies }), shown = shownFrom(sources), found = [];
   const walk = (el) => { for (const c of el.children) {
     if (!c.hasAttribute(INSTANCE)) { walk(c); continue; }
-    const main = c.hasAttribute(SRC) ? null : shown(sources.sourceOf(c)), kept = main && !hasOwnContent(c, main) ? overridesOf(c, null) : null;
+    const main = c.hasAttribute(SRC) ? null : shown(sources.sourceOf(c)), kept = main && !ownIn(c, main) ? overridesOf(c, null) : null;
     const more = kept ? Object.entries(overridesOf(c, main)).filter(([k]) => k.includes("/") && !(k in kept)) : [];
     if (more.length) { c.setAttribute(OVERRIDES, JSON.stringify({ ...kept, ...Object.fromEntries(more) })); found.push(c); }
   } };
@@ -384,7 +396,7 @@ export function ownLayersIn(html, { file, frames = [], htmlOf, rule = {}, copies
   const { sourceOf, masterBody } = sourcesOf({ file, frames, htmlOf, copies }), out = [];
   const walk = (el) => { for (const c of el.children) if (c.hasAttribute(INSTANCE)) out.push(c); else walk(c); };
   walk(bodyOf(html));
-  return out.flatMap((c, i) => { const body = masterBody(sourceOf(c)); return body && hasOwnContent(c, body) ? [i] : []; });
+  return out.flatMap((c, i) => { const body = masterBody(sourceOf(c)); return body && ownIn(c, body) ? [i] : []; });
 }
 /** What stands around a screen's outermost instances, as its markup has it: a drawing changes nothing of it. When it did, for whatever
  *  cause, the drawn screen is not the designer's (whole: false), and an export refuses it by name (F6). */
@@ -392,4 +404,87 @@ function around(markup) {
   const cuts = [], walk = (el) => { for (const c of el.children) c.hasAttribute(INSTANCE) ? cuts.push(c) : walk(c); };
   walk(bodyFromMarkup(markup));
   return cuts.reduceRight((t, c) => `${t.slice(0, c.from)}\0${t.slice(c.to)}`, markup);
+}
+
+// ── A page duplicated (ux's ruling on components, and the coordinator's on links, 2026-12-24): in the copy, an instance of a main
+// copied with it names the copy, and a link to a screen or frame copied with it goes to the copy. Only those values change, read
+// by the reader above (readInto) and the page's one rule for a link (link-of.mjs), never a second reader of either.
+const GO = "data-go";
+/** A link's value with its target taken to `links` (a Map: a target as linkOf names it → the copy's), its form kept (./ or /
+ *  before, .html after); null when it names no copied target. `go`: a data-go, read whole; else an href. */
+function linkTo(value, links, go) {
+  if (go) return links.has(value) ? links.get(value) : null;
+  const m = /^(\.?\/)?(.*?)(\.html)?$/.exec(value);
+  return m && links.has(m[2]) ? `${m[1] || ""}${links.get(m[2])}${m[3] || ""}` : null;
+}
+/** An element's (or an override's attrs') link, as linkOf reads it: which attribute carries it and its value; null for none or "back". */
+function linkAttr(get, links) {
+  const target = linkOf({ getAttribute: get });
+  if (!target || !links.has(target)) return null;
+  return get(GO) ? { name: GO, value: get(GO), to: linkTo(get(GO), links, true) } : { name: "href", value: get("href"), to: linkTo(get("href"), links, false) };
+}
+/** An instance's overrides with each part's link taken to the copies, as linkOf reads it in that part's attrs; null if none changes. */
+function overridesTo(o, links) {
+  if (!isObj(o)) return null;
+  let changed = false;
+  const out = Object.fromEntries(Object.entries(o).map(([k, v]) => {
+    const attrs = isObj(v) && isObj(v.attrs) ? v.attrs : null, at = attrs && linkAttr((n) => (typeof attrs[n] === "string" ? attrs[n] : null), links);
+    if (!at?.to) return [k, v];
+    changed = true;
+    return [k, { ...v, attrs: { ...attrs, [at.name]: at.to } }];
+  }));
+  return changed ? out : null;
+}
+const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const parsed = (text) => { try { return JSON.parse(text); } catch { return undefined; } };
+/** The values a copy may change in a saved screen's body, element by element, as readInto reads them: each { kind, value, el, from,
+ *  to } (from, to: where the value's source text is in `html`). kind: "instance" (data-bk-instance), "go" (data-go), "href", or
+ *  "overrides". Null for a file with no body. What follows </body> isn't read. */
+function copyValues(html) {
+  const at = bodyRange(html);
+  if (!at) return null;
+  const doc = docOf(), body = new Element_(doc, "body"), inner = at.to - at.from, out = [];
+  readInto(doc, body, html.slice(at.from, at.to));
+  const take = (el, name, kind) => { const a = el.find(name); if (a && a.vFrom != null && a.vTo <= inner) out.push({ kind, value: a.value, raw: html.slice(at.from + a.vFrom, at.from + a.vTo), el, from: at.from + a.vFrom, to: at.from + a.vTo }); };
+  const walk = (el) => { for (const c of el.children) { take(c, INSTANCE, "instance"); take(c, GO, "go"); take(c, "href", "href"); take(c, OVERRIDES, "overrides"); walk(c); } };
+  walk(body);
+  return out.sort((x, y) => x.from - y.from); // in the text's order, so each cut is made from the end without moving another
+}
+/** Whether an instance is a part of one around it that keeps its name (its main isn't copied, or a design system's): that component
+ *  gives it, with the name it has there. Under another, the page reads it as no part of it, and its next fill drops what the
+ *  designer changed in it and no save has stored yet (instances.js, sameKind; D4). One with no key is the designer's own layer. */
+const givenBy = (el, names) => { const by = el.hasAttribute(OF) ? el.parentElement?.closest(`[${INSTANCE}]`) : null; return !!by && (by.hasAttribute(SRC) || !names.has(by.getAttribute(INSTANCE)) || givenBy(by, names)); };
+/** What one value becomes in the copy: the new source text, or null to keep it. An overrides value is rewritten only when it is
+ *  written as Baker writes it (JSON.stringify, then escaped as an attribute: “&quot;”, “&amp;”), so nothing else of it moves. */
+function copyOf(x, { names, links }) {
+  if (x.kind === "instance") return !x.el.hasAttribute(SRC) && names.has(x.value) && !givenBy(x.el, names) ? names.get(x.value) : null;
+  if (x.kind === "go" || x.kind === "href") { const l = linkAttr((n) => x.el.getAttribute(n), links); return l && (l.name === GO) === (x.kind === "go") ? l.to : null; }
+  const o = parsed(x.value), to = overridesTo(o, links);
+  return to && x.raw === escAttr(JSON.stringify(o)) ? escAttr(JSON.stringify(to)) : null;
+}
+/** A saved screen as its page's copy holds it: each instance of a main in `names` (main's name → its copy's) names the copy, and
+ *  each link to a target in `links` (a target as linkOf names it → its copy's: a file without .html, or a screen's name) goes to the
+ *  copy, in a data-go, an href linkOf reads, or an instance's overrides. An instance of a design system's component (data-bk-src)
+ *  keeps its name. Every other byte as written. → { html, changed }; { unread: true } for a file that would need one with no body
+ *  to read it in, or overrides holding such a link not written as Baker writes them. */
+export function copyMarkup(html, { names = new Map(), links = new Map() } = {}) {
+  const found = copyValues(html);
+  if (!found) return /data-bk-instance|data-go|href/i.test(html) ? { unread: true } : { html, changed: 0 };
+  const cuts = [];
+  for (const x of found) {
+    const to = copyOf(x, { names, links });
+    if (to != null) cuts.push({ ...x, to_: to });
+    else if (x.kind === "overrides" && overridesTo(parsed(x.value), links)) return { unread: true };
+  }
+  return { html: cuts.reduceRight((t, x) => t.slice(0, x.from) + x.to_ + t.slice(x.to), html), changed: cuts.length };
+}
+/** Whether `after` is `before` with only what copyMarkup may change changed, each as it would change it (or kept), read again from
+ *  both texts: the same elements' values in the same places, and every other byte the same. */
+export function onlyCopyChanges(before, after, { names = new Map(), links = new Map() } = {}) {
+  const a = copyValues(before), b = copyValues(after);
+  if (!a || !b) return before === after;
+  if (a.length !== b.length) return false;
+  const blank = (t, xs) => xs.reduceRight((s, x) => s.slice(0, x.from) + s.slice(x.to), t);
+  if (blank(before, a) !== blank(after, b)) return false;
+  return a.every((x, i) => { const y = b[i]; if (y.kind !== x.kind) return false; if (y.raw === x.raw) return true; const to = copyOf(x, { names, links }); return to != null && y.raw === to; });
 }

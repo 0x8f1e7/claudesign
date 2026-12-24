@@ -21,6 +21,7 @@ import { newId } from "./chat-save.js"; // the chat kept message by message (the
 import { whileBusy, together, SHOW_AFTER, realPress } from "./busy.js";
 import { wordsFor, sayFor } from "./model-words.mjs";
 import { roundCheck } from "./round-check.mjs";
+import { chainWithin } from "./request-limit.js"; // the chain within its cap, the same rule as a file's chat
 import { keyedFonts } from "./rebase-css.mjs"; // the inline stylesheet's fonts at their keyed addresses (systemSheets)
 import { mainChanged, previewLine, filesStay, previewRefused, refusedSaid } from "./component-host.mjs"; // the canvas on a component (canvas-ds-edit-spec.md §6)
 
@@ -415,11 +416,8 @@ export function initSystemEditor(deps) {
    *  alone is over the cap keeps its end, where the answer is. Under the cap, the text is exactly as before. */
   function capChain(request, newest) {
     const SEP = "\n\nYou asked: ";
-    if (request.length + newest.length <= PROMPT_CAP) return request + newest;
-    if (newest.length >= PROMPT_CAP) return newest.slice(-PROMPT_CAP);
-    const [head, ...older] = request.split(SEP), pairs = older.map((p) => SEP + p);
-    while (pairs.length && head.length + pairs.join("").length + newest.length > PROMPT_CAP) pairs.shift(); // the oldest first
-    return head.slice(0, PROMPT_CAP - newest.length - pairs.join("").length) + pairs.join("") + newest;
+    const [head, ...older] = request.split(SEP);
+    return chainWithin(head, older.map((p) => SEP + p), newest, PROMPT_CAP).text;
   }
   /** What was said before a request, for the model (Q3, P3; owner, 2026-12-16, "all except test"): the thread as the chat
    *  shows it, oldest first, in the shape the server reads (dev-server.mjs, talkOf): what was asked; what came back, its words
@@ -1304,7 +1302,10 @@ export function initSystemEditor(deps) {
   }
 
   let readAsked = null; // the last read asked from outside (app.js waits for it before it opens a component on the canvas)
-  return { node, side, open: (id, by) => (readAsked = open(id, by)), ready: () => readAsked || Promise.resolve(), theme: () => (s ? shown() : null), show, save, confirmClose: async () => (s?.dirty ? !!(await askSave({ closing: true })) : true), busy: () => !!ask.busy, dirty: () => !!s?.dirty, modelMoved: paintReady,
+  return { node, side, open: (id, by) => (readAsked = open(id, by)), ready: () => readAsked || Promise.resolve(), theme: () => (s ? shown() : null), show, save, confirmClose: async () => (s?.dirty ? !!(await askSave({ closing: true })) : true), busy: () => !!ask.busy, dirty: () => !!s?.dirty,
+    // The chat's box, its files and pages: what a reload would lose (Shell, 2026-12-23).
+    typed: () => !!ask.text.trim() || ask.files.length > 0 || !!web?.held?.(),
+    modelMoved: paintReady,
     // The server started again under the page: a chat save that failed meanwhile is sent again (Shell, 2026-12-17; F16).
     keepChatAgain: (go = true) => { if (ask.thread.length) keepChat(go); },
     name: () => s?.data.name || "", focusPrompt: () => side.querySelector("#sys-prompt")?.focus(),

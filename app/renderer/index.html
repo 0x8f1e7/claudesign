@@ -73,7 +73,7 @@
            there is something to talk to, so the text box does not move when the selection changes (owner, 2026-12-07). -->
       <div id="prompt-top"><span class="chip"><span id="prompt-scope"></span><button type="button" id="prompt-unscope" title="Clear the selection" aria-label="Clear the selection">×</button></span></div>
       <div id="prompt-files" class="files" aria-label="Files and web pages"></div>
-      <textarea id="prompt-text" rows="2" maxlength="2000" aria-label="Instruction for the model" title="Write a prompt (⌘K) · Enter sends, Shift+Enter starts a new line" placeholder="Ask for changes"></textarea>
+      <textarea id="prompt-text" rows="2" aria-label="Instruction for the model" title="Write a prompt (⌘K) · Enter sends, Shift+Enter starts a new line" placeholder="Ask for changes"></textarea>
       <div class="under">
         <button id="prompt-attach" type="button" class="tool" title="Attach files, add a web page or search the web" aria-label="Add files or something from the web" aria-haspopup="menu" aria-expanded="false"></button>
         <input id="prompt-file" type="file" hidden multiple>
@@ -81,6 +81,8 @@
         <span class="spacer"></span>
         <!-- Review, at the chip row's right (C2 step 2, §1). -->
         <span id="review-start" hidden><button id="review" type="button" class="quiet" aria-label="Review this screen">Review</button></span>
+        <!-- How long the request is, from 200 under what it can send (request-limit.js); a paste is kept whole (ux, 2026-12-23). -->
+        <span id="prompt-count" class="count" aria-hidden="true" hidden></span><span id="prompt-over" class="sr" aria-live="polite"></span>
         <button id="prompt-send" type="submit" title="Send (Enter)" disabled>Send</button>
       </div>
     </div>

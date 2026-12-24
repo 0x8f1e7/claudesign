@@ -52,6 +52,14 @@ export function kindsSaid(entries, screen, opens = false) {
   const ok = (kind) => (entries || []).filter((m) => m?.kind === kind && kindEntryOk(m) && componentShown(m));
   const change = ok("change"), held = ok("held"), text = [], lines = [];
   const inIt = () => (opens && !text.length ? "on the Site" : "in it"), ofIt = () => (opens && !text.length ? "of the Site" : "of it");
+  // The file's design system missing (kind "system", first in the header; ux, shell-train-words.md, 2026-12-23): “the export”,
+  // or “the Site” when the sentence opens the Site's line.
+  const lost = (entries || []).find((m) => m?.kind === "system");
+  if (lost) {
+    const s = typeof lost.system === "string" && lost.system.trim() ? lost.system.trim() : "";
+    text.push(`${s ? cut28(s, true) : "This file’s design system"} isn’t in Claudesign, so ${opens && !text.length ? "the Site" : "the export"} shows its screens without their look.`);
+    lines.push(`${s || "This file’s design system"} isn’t in Claudesign`);
+  }
   if (change.length) { // folded by component across screens; k is the sum of n
     const sums = new Map();
     for (const m of change) sums.set(componentShown(m), (sums.get(componentShown(m)) || 0) + m.n);
@@ -70,7 +78,7 @@ export function kindsSaid(entries, screen, opens = false) {
       : at.length === 1 ? `${c} on “${cut28(screen(at[0]), true)}” shows its own layers ${inIt()}, not ${c}’s.` : `${c} shows its own layers in ${at.length} places ${inIt()}, not ${c}’s.`);
     lines.push(...held.map((m) => `${componentShown(m)} on “${screen(m.screen)}”: its own layers, not ${componentShown(m)}’s`));
   }
-  const other = (entries || []).filter((m) => m && m.kind != null && m.kind !== "change" && m.kind !== "held"); // a kind this Baker doesn't know
+  const other = (entries || []).filter((m) => m && m.kind != null && m.kind !== "change" && m.kind !== "held" && m.kind !== "system"); // a kind this Baker doesn't know
   if (other.length) {
     text.push(other.length === 1 ? `1 other part ${ofIt()} may not show as it does in Claudesign.` : `${other.length} other parts ${ofIt()} may not show as they do in Claudesign.`);
     lines.push(...other.map((m) => (typeof m.screen === "string" && m.screen.trim() ? `Something on “${screen(m.screen)}” this Claudesign can’t describe` : "Something this Claudesign can’t describe")));

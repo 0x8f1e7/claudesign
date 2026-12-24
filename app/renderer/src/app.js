@@ -19,7 +19,7 @@ import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
 import { icon, ICONS } from "./icons.js";
 import { locked } from "./frame-lock.mjs"; // the frame a picture is drawn in has the frame lock too (D10)
 import { viewRect, zoomOf } from "./view-rect.js";
-import { INSTANCE, SRC, OF, OVERRIDES, VARIANT as VARIANT_ATTR, COMPONENT_NAME, keptAcross, keysAs, overridesOf, fillInstance, detach, lookAsWritten, instancesIn as allInstancesIn, keyedMarkup, onlyText, partByKey, ownerOf, isPlaceholder, hasOwnContent, hasInner, formOf, isPlace, rootKeyOf, rootOf as oneTopOf } from "./instances.js";
+import { INSTANCE, SRC, OF, OVERRIDES, VARIANT as VARIANT_ATTR, COMPONENT_NAME, keptAcross, keysAs, overridesOf, fillInstance, detach, lookAsWritten, keyOwn, instancesIn as allInstancesIn, keyedMarkup, onlyText, partByKey, ownerOf, isPlaceholder, hasOwnContent, heldOverrides, formOf, isPlace, rootKeyOf, rootOf as oneTopOf, sameInside } from "./instances.js";
 import { classesOf, partsOf, fitOf } from "./fit.js";
 import { checkLine } from "./check-words.mjs";
 import { markdown } from "./reading.js";
@@ -33,16 +33,20 @@ import { whileBusy, together as busyTogether, SHOW_AFTER, SECOND_PRESS, spinner,
 import { onModelState, OFF, NOT_SET_UP, chosen, modelState, forgetToken, checkNow } from "./model-state.js";
 import { wordsFor, sayFor, REFUSED_SAID } from "./model-words.mjs";
 import { valueRuns, quietCode } from "./strip-code.mjs"; // the D12 rule for the hand-edit log, shared with the server (Model's, from its commit)
-import { gateScreen, gateText, holdsCode, textRuns, reasonLine, WHY_ONE, WHY_MANY, KEEP_ONE, KEEP_MANY, WAY_OUT, HELD_TITLE, HELD_LEAD, HELD_BUTTON, HELD_TIP, HELD_CANT, HELD_FOCUS, HELD_SHARED, HELD_FIRST, HELD_DELETE, heldReasons, tookOut, notPutBack, notRenamed } from "./save-gate.mjs"; // #39, the save gate
+import { gateScreen, WORDS_WHY, WORDS_ONE, WORDS_REFUSED, gateText, holdsCode, textRuns, reasonLine, WHY_ONE, WHY_MANY, KEEP_ONE, KEEP_MANY, WAY_OUT, HELD_TITLE, HELD_LEAD, HELD_BUTTON, HELD_TIP, HELD_CANT, HELD_FOCUS, HELD_SHARED, HELD_FIRST, HELD_DELETE, heldReasons, tookOut, notPutBack, notRenamed } from "./save-gate.mjs"; // #39, the save gate
 import { PARENT_PROPS, WORDS as MOVE_WORDS, layoutOf, arrowDir, towardsStart, slotAt, ownSlot, sameRun, freePlan, freeMove, whyNot, sideH, sideV, holdsBox } from "./move.js";
 import { chooserProps, structural, variantValues, variantBase, droppedBy, REPLACED, REPLACED_MANY, NO_MATCH } from "./variants.js"; // §3B, a system's variants on an instance
 import { setOf, placeIn, shownOption, nextValue, frameName, valueWhy, PROPERTY, DEFAULT as DEFAULT_VARIANT, SET_WORDS } from "./variant-set.js"; // §4, a component's variants made by hand
 import { imeCatch } from "./ime-catch.js"; // an input method's word before the frame has the keyboard (ux ruling (a), 2026-12-20)
 import { useLibrary, setSystemCopies, takeSystemCopies, insertCard, placeOf as insertPlaceOf, cardRows, drewFrom, systemCopiesOf, systemMainOf, INSERT_WORDS, updateRows, updatedSaid, systemDrawnOf, setDrawn, UPDATE_WORDS, NOTICE_WORDS, REVIEW_WORDS, pendingRows, toTell, sameMarkup, REMOVED_WORDS, removedNames, drawnInForce, drawnEverywhere, MIXED_WORDS, SYSTEM_MISSING } from "./library.js"; // a system's components as linked instances: the take at save (canvas-ds-library-contract.md §5)
 import { authorIdsBefore, authorMap, writtenBody, previewText, mainIn } from "./component-host.mjs"; // a design system's component on the canvas (canvas-ds-edit-spec.md)
+import { REQUEST_MAX, overWords, paintCount, chainWithin } from "./request-limit.js"; // how long a request can be, said in the box (owner, 2026-12-23)
 import { makeChatSaver, newId, WINDOW } from "./chat-save.js"; // the chat kept message by message (the chat save contract, 2026-12-22)
 import { linksOut, wayOut } from "./way-out.js"; // the page to the web
+import { mendOf } from "./mend.mjs"; // what a save damaged until 2026-12-23, put back at the next one
+import { mendWords } from "./mend-words.mjs";
 import { roundCheck, takeCodeOut, damaged, damagedIn, unchecked, onCheckFailed } from "./round-check.mjs"; // #39, the open side: a screen that fails it is held (shell-39-spec.md §1)
+import { strokeOf, drawnSides } from "./stroke-sides.mjs"; // Stroke read from every side
 
 const $ = (id) => document.getElementById(id);
 /** Element builder. Children are nodes or strings; strings always become text nodes. */
@@ -560,7 +564,7 @@ async function start() {
     // switch that made it away. newflow.js reads it once Shell takes the line; until then its own AWAY stands.
     awayWhy: (ref) => awayWords(ref, 0).why,
     device: () => (state.view === "editor" ? state.device?.id : null),
-    backToNew: (text, error) => { showDashboard(); dashboard.startAt(undefined, { text, error }); },
+    backToNew: (text, error, files) => { showDashboard(); dashboard.startAt(undefined, { text, error, files }); }, // the request's files come back with it
     profiles: () => state.profiles,
     projects: () => state.projects.filter((p) => !p.readOnly),
     // A new file goes where the designer is: the open flow's project, or the dashboard's folder.
@@ -601,7 +605,7 @@ async function start() {
       if (state.view === "editor" && state.flow === ref) { renderChat(); showGhosts(); }
       else if (p.done) queueChatSave(ref);
     },
-    onBuilt: async (flow, files = []) => { await refreshProjects(); if (inEditorOf(flow) && !unsaved().length) await openFlow(flow, true, true); else builtUnder(flow, files); },
+    onBuilt: async (flow, files = []) => { await refreshProjects(); if (inEditorOf(flow) && !textBusy() && !unsaved().some(ownUnsaved)) await openFlow(flow, true, true, { built: files }); else { builtUnder(flow, files); if (textBusy()) await readBuilt(flow); } }, // a text being edited is never ended by it (C6): read once it is done (a drag, openFlow waits for itself)
   });
   dashboard = initDashboard($("dashboard"), {
     h, thumbnail, open: (ref) => openFlow(ref, false, false, { by: "the dashboard" }),
@@ -712,7 +716,9 @@ function flowMoved(from, to) {
   for (const kept of [sessions, chats, diskNewer]) if (kept.has(from)) { kept.set(to, kept.get(from)); kept.delete(from); }
   if (staleOnDisk.delete(from)) staleOnDisk.add(to); // written while it was away: its next open still reads the disk
   if (ask.asked.delete(from)) ask.asked.add(to); // its open question goes with it
+  if (ask.open?.has(from)) { ask.open.set(to, ask.open.get(from)); ask.open.delete(from); } // and the message it is about
   chatSaver.move(from, to, { flow: to }); // what waits to be saved goes to the new address
+  for (const asked of savesAsked) if (asked.flow === from) asked.flow = to; // and so does a save that waits
   store.set("baker.recents", recents().map((r) => (r === from ? to : r)));
   if (state.flow === from) state.flow = to;
 }
@@ -721,7 +727,7 @@ function flowsGone(test) {
   if (state.flow && test(state.flow)) flowSwitch(state.flow, null, "the Trash");
   tabs = tabs.filter((r) => !test(r));
   for (const kept of [sessions, chats]) for (const ref of [...kept.keys()]) if (test(ref)) kept.delete(ref);
-  for (const ref of [...ask.asked]) if (test(ref)) ask.asked.delete(ref); // its open question goes too: a new file at its place starts a talk
+  for (const ref of [...ask.asked, ...(ask.open?.keys() || [])]) if (test(ref)) { ask.asked.delete(ref); ask.open?.delete(ref); } // its open question goes too: a new file at its place starts a talk
   chatSaver.drop(test);
   if (state.flow && test(state.flow)) { state.flow = null; state.screens = []; state.sel = null; }
 }
@@ -730,7 +736,9 @@ function flowsGone(test) {
  *  next open reads the disk again, keeping its undo history (C7). That read keeps each screen with unsaved edits as the designer
  *  has it and reads the others anew (C7, “A”: diskNewer), and the mark goes with it. Its stash is never deleted for it. */
 const staleOnDisk = new Set();
-function staleIfAway(flow) { if (flow && !inEditorOf(flow)) staleOnDisk.add(flow); }
+const writtenFiles = new Map(); // flow → the screens known to be written so (a build's); none: not known which, so any of them
+function markStale(flow, files = null) { writtenFiles.marks = (writtenFiles.marks || 0) + 1; const had = staleOnDisk.has(flow) ? writtenFiles.get(flow) : files && new Set(); if (files && had) writtenFiles.set(flow, new Set([...had, ...files])); else writtenFiles.delete(flow); staleOnDisk.add(flow); }
+function staleIfAway(flow, files = null) { if (flow && !inEditorOf(flow)) markStale(flow, files); }
 /** Screens kept as the designer has them, unsaved, when a model rewrote their file on disk (C7, “A”, owner 2026-12-16): flow →
  *  Map(file → the disk text it was found rewritten to, "" when a build said so before any read). Page memory only, never in the
  *  markup (D3). It makes the notice once per rewrite: a read that finds the same text again says nothing. The save that writes
@@ -772,11 +780,20 @@ function showHistoryOf(file) {
  *  edited is never ended by a model's work). In this file's editor, each built screen with unsaved edits is found here and said
  *  at once, and the file is read once nothing is unsaved (save) for the clean ones. Elsewhere, at the file's next open. */
 function builtUnder(flow, files) {
-  if (!inEditorOf(flow)) return staleIfAway(flow);
+  if (!inEditorOf(flow)) return staleIfAway(flow, files);
   const found = [];
-  for (const s of state.screens) if (files.includes(s.file) && stillUnsaved(s)) { diskNewer.get(flow)?.delete(s.file); markNewer(flow, s.file, ""); found.push(s.file); }
-  staleOnDisk.add(flow);
+  for (const file of files) diskNewer.get(flow)?.delete(file); // another version than one told of before
+  for (const s of state.screens) if (files.includes(s.file) && ownUnsaved(s)) { markNewer(flow, s.file, ""); found.push(s.file); }
+  markStale(flow, files);
   tellKeptMine(found);
+}
+/** Screens changed over a build that isn't read yet (writtenFiles) and wasn't told of (diskNewer): the designer's version is kept, and said,
+ *  once (C7, “A”; F6). Asked as a text ends and as a save fixes its work, which would write over the build without a word. */
+const builtOver = (flow, screens) => screens.filter((s) => staleOnDisk.has(flow) && writtenFiles.get(flow)?.has(s.file) && !diskNewer.get(flow)?.has(s.file) && ownUnsaved(s)).map((s) => s.file);
+function tellBuiltOver(flow, screens) {
+  const found = builtOver(flow, screens);
+  for (const file of found) markNewer(flow, file, "");
+  sayKept(() => tellKeptMine(found)); // said once: not lost behind a held toast
 }
 /** A pull wrote these screens of a file that isn't in front, and its tab has them with the designer's unsaved edits: they stay the designer's
  *  (C7, “A”), one its leaving saved meanwhile too, and that tab's next open reads the others. said: Share says it in its own line, so that
@@ -799,8 +816,8 @@ function stash() {
   commitEdit(); // a text being edited is written first
   if (state.host) return hostStash(); // a design system's component: kept for its return; it has nothing of its own to save or tell
   tellEdits(); // leaving the file: what was done by hand is told now
-  if (autosaving() && state.view === "editor" && unsaved().length) save({ auto: true }); // leaving a file saves it
-  if (state.flow) sessions.set(state.flow, { profile: state.ds.id, device: state.device.id, screens: state.screens, manifest: state.saved, pending: state.pending, plan: state.plan, history: state.history, done: state.done, pages: state.pages, held: state.held });
+  if (autosaving() && state.view === "editor" && unsaved().some((s) => !givesWay(s))) save({ auto: true }); // leaving a file saves it; with only what a build's version stands over, nothing, or that save would read this file again and pull the designer back (C6)
+  if (state.flow) sessions.set(state.flow, { profile: state.ds.id, ds: state.ds, device: state.device.id, screens: state.screens, manifest: state.saved, pending: state.pending, plan: state.plan, history: state.history, done: state.done, pages: state.pages, held: state.held });
 }
 
 async function refreshProjects() {
@@ -943,7 +960,7 @@ async function closeTab(ref, { quiet = false } = {}) {
       if (state.flow !== ref) return; // given up, and said (openFlowNow): the file in front is another, and its tab stays
     } else told("stayed");
     const refused = refusedIn(state.screens); // a screen the save gate refused: its own words (#39 §2)
-    if (refused.some((s) => s.refused.notKept)) notify(refused.length === 1 ? `“${screenLabel(refused[0])}” isn’t saved, so this file stays open. ${whyHere(refused[0])}` : `${namesOf(refused)} aren’t saved, so this file stays open. Point at “${refused.length} screens aren’t saved” at the top to see why.`, null, anywayOf(ref, refused)); // never “Restore”: nothing is wrong with the edits (ux, 2026-12-24)
+    if (refused.some((s) => s.refused.notKept)) notify(refused.length === 1 ? `“${screenLabel(refused[0])}” isn’t saved, so this file stays open. ${refusedWhy(refused[0])}` : `${namesOf(refused)} aren’t saved, so this file stays open. Point at “${refused.length} screens aren’t saved” at the top to see why.`, null, anywayOf(ref, refused)); // never “Restore”: nothing is wrong with the edits (ux, 2026-12-24)
     else if (refused.length) {
       // Restoring is the sure way: ⌘Z takes back the newest change first, on whichever screen (ux, 2026-12-23). One with no saved version to restore: undo, as before.
       const kept = await Promise.all(refused.map((s) => getJson(`/api/revisions?flow=${encodeURIComponent(ref)}&file=${encodeURIComponent(s.file)}`).then((r) => r.revisions.length > 0).catch(() => false))), none = refused[kept.indexOf(false)];
@@ -1494,10 +1511,12 @@ function showDashboard(folder) {
   renderTabs();
 }
 
-/** A flow's first screen in a small live frame, for its card. */
+/** A file's picture, for its card: page 1's first frame (the server's firstFrameOf) in a small live frame, at its own size and
+ *  in its own theme. One that can't be drawn (held, planned and not built, unreadable, or empty) is { held: true } with its reason: the
+ *  card's still placeholder, never a blank. */
 async function thumbnail(ref) {
   const t = await getJson(`/api/thumb?flow=${encodeURIComponent(ref)}`);
-  if (!t.html) return null;
+  if (!t.html) return t.unbuilt ? { held: true, words: THUMB_WORDS.unbuilt } : t.unreadable ? { held: true, words: THUMB_WORDS.unreadable } : null;
   // A first screen that fails the round check is never drawn live (#39 §9.1): { held: true, why }, why being the check's own
   // keys, with no frame and nothing parsed into the page. Shell's card reads it (dashboard.js) and says why with reasonLine(why)
   // (the contract agreed with Shell, shell-39-spec.md §9.1; built as P-thumb, 2026-12-16).
@@ -1507,10 +1526,14 @@ async function thumbnail(ref) {
   // A frame is built for the profile in use at that moment; put the editor's back afterwards.
   const device = profile.devices.find((d) => d.id === t.device) || profile.devices[0];
   useProfile(profile, device);
-  const frame = createFrame(parseScreen(t.file, t.html), profile.themes ? profile.themes.values[0] : "default");
+  const screen = parseScreen(t.file, t.html), body = screen.doc?.body;
+  if (body && !body.querySelector("*") && !body.textContent.trim()) { if (state.ds.devices) useProfile(state.ds, state.device); return { held: true, words: THUMB_WORDS.empty }; }
+  const themes = profile.themes?.values || [];
+  const frame = createFrame(screen, themes.includes(t.theme) ? t.theme : themes[0] ?? "default");
   if (state.ds.devices) useProfile(state.ds, state.device);
-  return { iframe: frame.iframe, width: device.width, height: device.height, dispose: () => destroyFrame(frame) };
+  return { iframe: frame.iframe, width: t.width || device.width, height: t.height || device.height, dispose: () => destroyFrame(frame) };
 }
+const THUMB_WORDS = { unbuilt: "The preview wasn’t drawn: the first frame on page 1 isn’t built yet.", empty: "The preview wasn’t drawn: the first frame on page 1 is empty.", unreadable: "The preview wasn’t drawn: the first frame on page 1 couldn’t be read." };
 
 // ── Design-system profile ───────────────────────────────────────────────────
 // A project uses one profile (app/profiles/): what a layer is, the screen size, how themes are
@@ -1588,7 +1611,7 @@ function follow(screen, anchorId, was, group) {
     if (!twin || twin.outerHTML !== was) continue; // the state has made this layer its own: it keeps it
     if (state.multi?.some((m) => m.el === twin)) continue; // selected too (twins across states, ⌥⌘A): its own edit writes it, once, and no states note
     const id = idOf(other, twin) || (snapshot(other, twin), idOf(other, twin)), before = snapshot(other, twin);
-    if (now) { const copy = other.doc.importNode(now, true); other.ids.set(copy, id); twin.replaceWith(copy); staysPicked(other, twin, [], copy); state.history.push({ screen: other, id, before, after: snapshot(other, copy), label: "Followed its default", group, followed: true }); }
+    if (now) { const copy = other.doc.importNode(now, true); other.ids.set(copy, id); twin.replaceWith(copy); carryShown(screen, now, copy); staysPicked(other, twin, [], copy); state.history.push({ screen: other, id, before, after: snapshot(other, copy), label: "Followed its default", group, followed: true }); }
     else continue; // removed in the default: a removal is not followed (the parent's change carries it)
     state.done++; n++;
     refresh(other, null, false, true);
@@ -1694,12 +1717,12 @@ function tellSystemGone(ref, gone) {
 // per open of the file, the first sentence then the second when both are found; each kind once per open (F6's once-per-kind
 // rule); the whole list in its tooltip. A shared link says nothing. Nothing is written or marked unsaved by it (C8).
 const OPEN_WORDS = {
-  held: (places) => {
-    const names = [...new Set(places.map((p) => p.name))];
-    if (places.length === 1) return `“${places[0].screen}” has ${names[0]} with its own layers inside, so it wasn’t filled from ${names[0]}. Select it to see what to do.`;
-    const list = names.length <= 2 ? names.join(" and ") : `${names[0]}, ${names[1]} and ${names.length - 2} more`;
-    return names.length === 1 ? `${list} has its own layers inside in ${places.length} places, so those weren’t filled. Select one to see what to do.` // one component in several places (ux, 2026-12-21)
-      : `${list} have their own layers inside in ${places.length} places, so they weren’t filled. Select one to see what to do.`;
+  held: (places) => { // ux, 2026-12-22: true of one never filled, of one that holds a layer of its own now, and of an icon changed by hand
+    const names = [...new Set(places.map((p) => p.name))], n = places.length;
+    if (n === 1) return `An instance of ${names[0]} on “${places[0].screen}” has layers that ${names[0]} doesn’t have, so it was left as it is and doesn’t follow ${names[0]}. Select it to see what to do.`;
+    if (names.length === 1) return `${n} instances of ${names[0]} have layers that ${names[0]} doesn’t have, so they were left as they are and don’t follow ${names[0]}. Select one to see what to do.`;
+    const list = names.length === 2 ? names.join(" and ") : `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+    return `${n} instances of ${list} have layers that their components don’t have, so they were left as they are and don’t follow them. Select one to see what to do.`;
   },
   heldTip: (places) => places.map((p) => `“${p.name}” on “${p.screen}”`).join(", "),
   lost: (places) => {
@@ -1710,10 +1733,16 @@ const OPEN_WORDS = {
     return `${k} changes to ${list} aren’t shown: those components have nothing in their place now. They’re still in the file.`;
   },
   lostTip: (places) => places.map((p) => `${p.name} on “${p.screen}”: ${p.n} ${p.n === 1 ? "change" : "changes"} not shown`).join(", "),
-  resetOff: (name) => `This ${name} doesn’t follow ${name}, so there’s nothing to reset to.`, // the off Reset all changes' reason; the way out is the section's note
-  section: (name) => `This ${name} has its own layers inside, so it doesn’t follow ${name}. Detach it to keep it as it is, or use Replace with component… to make it an instance of ${name}.`,
+  resetOff: (name) => `This ${name} doesn’t follow ${name}, so it can’t be reset.`, // the off Reset's reason; the way out is the section's note
+  section: (name) => `This ${name} has layers that ${name} doesn’t have, so it stays as it is and doesn’t follow ${name}. To get one that does, replace it with a new ${name}.`,
+  variantOff: (name) => `This ${name} doesn’t follow ${name}, so its variant can’t be changed.`, // the off Variant row's
+  // Under the answer that changed the layers inside one (§4.2), until the model's version can be kept beside it.
+  changed: (left, back = []) => { const n = left.length, name = left[0].name, more = left.some((p) => back.some((q) => q.name === p.name)), other = more ? "other " : ""; return n === 1 ? `The model’s answer changed ${more ? "another" : "an"} instance of ${name}, so it stopped following ${name}.` : left.every((p) => p.name === name) ? `The model’s answer changed ${n} ${other}instances of ${name}, so they stopped following ${name}.` : `The model’s answer changed ${n} ${other}instances, so they stopped following their components.`; },
+  whole: "⌘Z takes back the whole answer.", // after it, while one ⌘Z does
+  // As an icon is changed on one that followed until then (§4.1): said once, at the change that stops it.
+  icon: (left) => (left.length === 1 ? `With its own icon, this ${left[0].name} no longer follows ${left[0].name}.` : `With their own icons, ${left.length} instances no longer follow their components.`),
 };
-const openTold = new Map(); // ref → the kinds told in this open of the file (closeTab forgets it)
+const openTold = new Map(); // ref → what was told in this open of the file: the kinds, and each instance left as written (closeTab forgets it)
 // A kept override that couldn't be applied (its part is gone) is said once per open of the file, by instance and key: by the open's
 // toast or by a save's (writeOutComponents), never again at each save; a key newly lost by a save's own edit is said then (F6).
 // ref → "screen|instance layer|key" told; closeTab forgets it with openTold.
@@ -1721,19 +1750,163 @@ const lostTold = new Map();
 const freshLost = (ref, screen, wrap, keys) => { const told = lostTold.get(ref) || new Set(), at = `${screen.file}|${wrap.getAttribute(LAYER) || ""}|`; lostTold.set(ref, told); return keys.filter((k) => !told.has(at + k) && !!told.add(at + k)); };
 /** After an open (or a re-read) of `ref`: the instances left as written, found in its screens now, and the overrides the fill or
  *  the follow couldn't keep (notes: [{ screen, name, n }]); each kind said once per open, in one toast. */
-function tellOpenNotes(ref, notes) {
-  if (VIEW) return;
-  const told = openTold.get(ref) || new Set(), held = [], lost = [];
-  if (!told.has("held")) for (const s of state.screens) for (const w of instancesIn(s.doc)) { const m = sourceOf(w); if (m && m !== s && hasOwnContent(w, savedBody(m))) held.push({ screen: screenLabel(s), name: w.getAttribute(INSTANCE) }); }
+function tellOpenNotes(ref, notes, pull = null) { // pull: the files a pull applied; what is left as written in them is its own line's to say (Share), and returned
+  if (VIEW) return [];
+  const left = leftAsWritten(), fresh = freshLeft(ref, left), held = pull ? [] : fresh, told = openTold.get(ref) || new Set(), lost = [];
   const once = new Set(); // an instance filled and then followed in the same open is counted once
   if (!told.has("lost")) for (let x of notes) { if (x.el && once.has(x.el)) continue; if (x.el) once.add(x.el); if (x.keys && x.el) { const n = freshLost(ref, x.screen, x.el, x.keys).length; if (!n) continue; x = { ...x, n }; } const at = lost.find((p) => p.name === x.name && p.screen === screenLabel(x.screen)); if (at) at.n += x.n; else lost.push({ screen: screenLabel(x.screen), name: x.name, n: x.n }); }
-  if (!held.length && !lost.length) return;
-  if (held.length) told.add("held");
+  const mine = pull ? left.filter((p) => pull.includes(p.file)) : [];
+  if (!held.length && !lost.length) return mine;
   if (lost.length) told.add("lost");
   openTold.set(ref, told);
   const text = [held.length && OPEN_WORDS.held(held), lost.length && OPEN_WORDS.lost(lost)].filter(Boolean).join(" ");
   notify(text, null, null, [held.length && OPEN_WORDS.heldTip(held), lost.length && OPEN_WORDS.lostTip(lost)].filter(Boolean).join(", "));
+  return mine;
 }
+/** The open file's instances left as written: each { screen, name, file, layer }. One inside another is that one's, said there. screens: these alone. */
+function leftAsWritten(screens = state.screens) {
+  const out = [];
+  for (const s of screens) for (const w of instancesIn(s.doc)) { const m = sourceOf(w); if (m && m !== s && !w.parentElement?.closest(`[${INSTANCE}]`) && hasOwnContent(w, fromBodyIn(s, m))) out.push({ screen: screenLabel(s), name: w.getAttribute(INSTANCE), file: s.file, layer: w.getAttribute(LAYER) || "" }); }
+  return out;
+}
+const leftKey = (p) => `held|${p.file}|${p.layer}`;
+/** Those not told yet in this open of `ref`, told from now on. One that follows again meanwhile (an undo, a replace) is forgotten: were
+ *  it left again, it is said again. */
+function freshLeft(ref, left = leftAsWritten()) {
+  const told = openTold.get(ref) || new Set(), now = new Set(left.map(leftKey)), fresh = left.filter((p) => !told.has(leftKey(p)));
+  for (const k of told) if (k.startsWith("held|") && !now.has(k)) told.delete(k);
+  tellsLeft(ref, left);
+  return fresh;
+}
+/** These are said: not again in this open. */
+function tellsLeft(ref, left) { if (left.length) openTold.set(ref, new Set([...(openTold.get(ref) || []), ...left.map(leftKey)])); }
+/** What a change by hand, run here, leaves not following that followed before it. */
+function leftBy(run) { const had = new Set(leftAsWritten().map(leftKey)); run(); return leftAsWritten().filter((p) => !had.has(leftKey(p))); }
+let leftByModel = []; // those a model's step left so, since the request began: never one the designer's own step did (replace)
+// ── A model's change inside an instance that sits inside another (C17; ux, §4.4) ──
+// It may change there what is changed by hand: the outermost one stores it. What that one can't store (a layer taken out, its own ones too, a
+// change written on the inner one's own data-bk-overrides) is put back as the answer comes in, and the answer says so. When the model's version can be kept beside it (the button), its rule takes this one's place.
+const NESTED_WORDS = {
+  some: (left) => { const n = left.length, name = left[0].name; return n === 1 ? `The model changed something inside ${name} that an instance can’t keep, so that part wasn’t applied.${changeOn(left, `it on ${name}`)}`
+    : left.every((p) => p.name === name) ? `The model changed something inside ${n} instances of ${name} that an instance can’t keep, so those parts weren’t applied.${changeOn(left, `them on ${name}`)}`
+      : `The model changed something inside ${n} instances that an instance can’t keep, so those parts weren’t applied.${changeOn(left, "them on their components")}`; },
+  all: (left) => { const n = left.length, name = left[0].name; return n === 1 ? `The model’s change wasn’t applied: it was inside ${name}, and an instance can’t keep it.${changeOn(left, `it on ${name}`)}`
+    : left.every((p) => p.name === name) ? `The model’s changes weren’t applied: they were inside ${n} instances of ${name}, and an instance can’t keep them.${changeOn(left, `them on ${name}`)}`
+      : `The model’s changes weren’t applied: they were inside ${n} instances, and an instance can’t keep them.${changeOn(left, "them on their components")}`; },
+  step: (name) => `an instance of ${name} can’t keep that change`,
+};
+const changeOn = (left, words) => (left.some((p) => p.system) ? "" : ` Change ${words}.`); // not on a design system's component: the page can't tell here whether that system can be edited (ux, §4.4)
+let nestedBack = []; // the outer instances a model's step had something put back in since the request began: { flow, file, layer, name, system: a design system's }, once each
+let nestedNow = []; // those of the last replace by a model
+/** The instances inside el, or around it, that are inside no other. */
+const outermost = (el) => { let top = null; for (let n = el.closest(`[${INSTANCE}]`); n; n = n.parentElement?.closest(`[${INSTANCE}]`)) top = n; return top ? [top] : [...el.querySelectorAll(`[${INSTANCE}]`)].filter((n) => !partOf(n)); };
+/** An element as it reads, however its markup is written: its tag, words and attributes (never a layer's name). */
+const lookOf = (c) => [c.localName, ...[...c.childNodes].filter((x) => x.nodeType === 3 && x.data.trim()).map((x) => `"${x.data.replace(/\s+/g, " ").trim()}"`), ...[...c.attributes].filter((a) => a.name !== LAYER).map((a) => `${a.name}=${a.name === "class" ? a.value.split(/\s+/).filter(Boolean).sort().join(" ") : a.value}`).sort()];
+/** The same, its style by declaration (a fill writes each its own way), an address without the invisible joiner a save puts in one (instances.js sameValue). */
+const partLook = (c) => { const bare = (v) => v.replace(/\u2060(?=[:=])/g, ""); return [lookOf(c).filter((x) => !x.startsWith("style=")).map(bare), [...new Map(declarations(bare(c.getAttribute("style") || "")))].sort()]; };
+/** What each layer in an instance reads as, by its way in (its key, else its place). A line break is its text's. */
+function innerLooks(n) {
+  const out = new Map(), into = (el, way) => [...el.children].forEach((c, i) => { if (c.localName === "br") return; const k = `${way}/${c.getAttribute(OF) ?? `#${i}`}`; out.set(k, JSON.stringify(partLook(c))); into(c, k); });
+  into(n, "");
+  return out;
+}
+/** What an instance inside another holds: all in it, and the changes written on it (data-bk-overrides). Not its own element, a layer of the outer one. */
+const innerLook = (n) => JSON.stringify([n.getAttribute(OVERRIDES), ...lookOf(n).filter((x) => x.startsWith('"')), ...[...n.querySelectorAll("*")].map(partLook)]);
+/** An instance inside another holds what this one like it does. Only what reads differently is written: the other elements stay the same ones,
+ *  the one the answer put in among them (it is selected, and named by its step). */
+function holdAs(n, like) {
+  const look = (x) => JSON.stringify([x, ...x.querySelectorAll("*")].map(partLook)), key = (c) => `${c.localName} ${c.getAttribute(OF)}`;
+  const into = (el, as) => {
+    const mine = new Map([...el.children].filter((c) => c.hasAttribute(OF)).map((c) => [key(c), c]));
+    el.replaceChildren(...[...as.childNodes].map((c) => {
+      const had = c.nodeType === 1 && c.hasAttribute(OF) ? mine.get(key(c)) : null;
+      if (!had) return c.cloneNode(true);
+      if (look(had) === look(c)) return had;
+      const name = had.getAttribute(LAYER);
+      for (const a of [...had.attributes]) had.removeAttribute(a.name);
+      for (const a of c.attributes) if (a.name !== LAYER) had.setAttribute(a.name, a.value);
+      if (name !== null) had.setAttribute(LAYER, name);
+      into(had, c);
+      return had;
+    }));
+  };
+  into(n, like);
+  if (like.hasAttribute(OVERRIDES)) n.setAttribute(OVERRIDES, like.getAttribute(OVERRIDES)); else n.removeAttribute(OVERRIDES);
+}
+/** The instances directly inside an instance, each by its key there. */
+const nestedIn = (wrap) => new Map([...wrap.querySelectorAll(`[${INSTANCE}]`)].filter((n) => partOf(n) === wrap && n.getAttribute(OF)).map((n) => [n.getAttribute(OF), n]));
+/** How an instance's own layers stand and read, an instance inside it as one. */
+const laidOut = (w) => JSON.stringify([w.localName, ...lookOf(w).filter((x) => x.startsWith('"')), ...[...w.querySelectorAll("*")].filter((c) => partOf(c) === w && c.localName !== "br").map((c) => [c.parentElement === w ? "" : c.parentElement.getAttribute(OF), c.hasAttribute(INSTANCE) ? [c.localName, c.getAttribute(OF)] : partLook(c)])]);
+/** What each outermost instance shows before a model's answer goes in, by its layer, and each instance inside it, by that and its key. */
+const nestedBefore = (el) => new Map(outermost(el).flatMap((w) => [[`${w.getAttribute(LAYER)}|`, { look: laidOut(w), was: w.cloneNode(true) }], ...[...nestedIn(w)].map(([k, n]) => [`${w.getAttribute(LAYER)}|${k}`, { look: innerLook(n), was: n.cloneNode(true) }])]));
+/** Whether an instance shows the part a stored change is for (its key; in an instance inside, “its key/the part's”). */
+const showsPart = (wrap, key) => key === wrap.getAttribute(OF) || !!key.split("/").reduce((n, k) => n && [...n.querySelectorAll(`[${OF}]`)].find((c) => c.getAttribute(OF) === k && partOf(c) === n), wrap);
+/** An empty instance in an answer (RULE.fileComponents has a model write one so), where the instance around it has its own of that component and it
+ *  isn't there: it is that one, as it was. Any other is one more, filled once the answer is in (replace). was: the instance around it, before. */
+function ownOnes(screen, wrap, was) {
+  const tie = (n) => [INSTANCE, SRC, VARIANT_ATTR].map((a) => n.getAttribute(a)).join("|"), here = nestedIn(wrap), own = [...nestedIn(was)].filter(([k]) => !here.has(k)).map(([, n]) => n);
+  for (const n of [...wrap.querySelectorAll(`[${INSTANCE}]`)]) {
+    const i = partOf(n) === wrap && isPlaceholder(n) && !n.textContent.trim() && [...n.attributes].every((a) => [LAYER, INSTANCE, SRC, VARIANT_ATTR].includes(a.name)) ? own.findIndex((x) => tie(x) === tie(n)) : -1;
+    if (i >= 0) n.replaceWith(sameId(screen, n, own.splice(i, 1)[0].cloneNode(true)));
+  }
+}
+/** The answer is in. A layer of an outermost instance that it took out, moved or gave another tag is put back as the component has it, with the
+ *  designer's own words on it, as the next open would without a word (F6; the coordinator, 2026-12-24, until the button). And every instance inside
+ *  another is read as the next open does, its component with what a save stores of the outer one now (overridesOf), and what that would undo is
+ *  put back; the rest of the answer in it stays. One the answer didn't touch is left, and one left as written (hasOwnContent) keeps all of it: the open undoes nothing there. A design system's with nothing stored (lookAsWritten) is left alone at
+ *  an open, but only until a save stores a change on it: what couldn't be stored then goes, so it is put back now, as it was. Returns the outer ones. */
+function putNestedBack(screen, el, was) {
+  const out = [];
+  for (const wrap of outermost(el)) {
+    const old = was.get(`${wrap.getAttribute(LAYER)}|`); let changed = laidOut(wrap) !== old?.look; const master = changed || nestedIn(wrap).size ? sourceOf(wrap) : null;
+    if (!master || master === screen || isPlaceholder(wrap)) continue;
+    const body = fromBodyIn(screen, master, wrap), fills = (n) => { const m = sourceOf(n); return !!m && m !== screen; };
+    ownOnes(screen, wrap, old ? old.was : fillInstance(wrap.cloneNode(true), body, {}).el); changed = laidOut(wrap) !== old?.look;
+    const all = [wrap, ...wrap.querySelectorAll("*")];
+    if (hasOwnContent(wrap, body) || (all.some((n) => n.hasAttribute(OF)) && all.some((n) => partOf(n) === wrap && isPlaceholder(n) && fills(n)))) continue; // one more, put beside its layers, is a layer of its own once filled; one whose component isn't in the file never is
+    const gone = old ? Object.entries(overridesOf(old.was, body)).filter(([k]) => !showsPart(wrap, k)) : [], own = { ...Object.fromEntries(gone), ...overridesOf(wrap, body) };
+    const asIs = lookAsWritten(wrap) && !Object.keys(own).length, full = fillInstance(wrap.cloneNode(true), body, own).el, kept = nestedIn(full);
+    let back = changed && laidOut(full) !== laidOut(wrap), at = wrap;
+    if (back && full.localName !== wrap.localName) { at = sameId(screen, wrap, full); wrap.replaceWith(at); if (shownAt.has(wrap)) shownAt.set(at, shownAt.get(wrap)); }
+    if (back) holdAs(at, old && (asIs || innerLook(old.was) === innerLook(full)) ? old.was : full); // as it was, to the letter, where that is what stays
+    for (const [k, n] of nestedIn(at)) {
+      const old = was.get(`${wrap.getAttribute(LAYER)}|${k}`), to = kept.get(k), now = innerLook(n);
+      if (!to || now === old?.look || now === innerLook(to)) continue;
+      holdAs(n, old && (asIs || old.look === innerLook(to)) ? old.was : to);
+      back = true;
+    }
+    if (back) out.push({ flow: state.flow, file: screen.file, layer: wrap.getAttribute(LAYER) || "", name: wrap.getAttribute(INSTANCE), system: wrap.hasAttribute(SRC) });
+  }
+  return out;
+}
+const onceEach = (list) => list.filter((p, i) => list.findIndex((q) => q.flow === p.flow && leftKey(q) === leftKey(p)) === i);
+/** An answer, or a step of one, that says for itself what was put back: the line under the answer leaves it out. */
+function saidNested(left) { const said = new Set(left.map(leftKey)); nestedBack = nestedBack.filter((p) => p.flow !== state.flow || !said.has(leftKey(p))); }
+/** What an answer that changed nothing says: that all it changed was put back, else that the model made no change. */
+function nothingChanged(summary, left) { if (!left.length) return `The model made no change. ${summary}`; saidNested(left); return NESTED_WORDS.all(left); }
+
+/** As a request ends: the instances its answer changed so that they don't follow their component any more. Said once, under that answer
+ *  (ux, §4.2; F6, F12), only of those the next open will leave as they are (hasOwnContent): a change it undoes isn't said so. Kept with the
+ *  chat, never sent to a model. since: where the history stood as the request began. */
+function sayLeft(since = 0) {
+  const by = new Set(leftByModel.filter((p) => p.flow === state.flow).map(leftKey));
+  const fresh = by.size ? leftAsWritten().filter((p) => by.has(leftKey(p))) : [], stopped = new Set(fresh.map(leftKey)); // each in one line only
+  const back = onceEach(nestedBack.filter((p) => p.flow === state.flow && !stopped.has(leftKey(p)))), inside = back.length ? NESTED_WORDS.some(back) : "";
+  leftByModel = []; nestedBack = [];
+  if ((!by.size && !inside) || !state.flow || VIEW || state.host) return;
+  const m = fresh.length || inside ? chat().findLast((x) => x.role === "model" && !x.pending) : null;
+  tellsLeft(state.flow, fresh);
+  if (!m && (fresh.length || inside)) return void notify([inside, fresh.length ? OPEN_WORDS.held(fresh) : ""].filter(Boolean).join(" "), null, null, fresh.length ? OPEN_WORDS.heldTip(fresh) : "");
+  if (!m) return;
+  const steps = state.history.slice(since, state.done).filter((x) => !x.followed);
+  Object.assign(m, { left: [inside, fresh.length ? OPEN_WORDS.changed(fresh, back) : ""].filter(Boolean).join(" "), leftStep: fresh.length && steps.length && steps.every((x) => x.group === steps[0].group) ? state.history[state.done - 1] : null }); // one step: ⌘Z takes back all of it
+  queueChatSave();
+  if (state.view === "editor") renderChat();
+}
+/** Its line. top: the newest step. */
+const leftLine = (m, top) => (!m.left || m.pending || looking() ? [] : [h("p", { class: "note" }, `${m.left}${m.leftStep && m.leftStep === top ? ` ${OPEN_WORDS.whole}` : ""}`)]);
+/** What the live region says as an answer arrives: its words, then that line. */
+const leftSpoken = (words, list) => { const m = list.at(-1); return words && m?.left && !m.pending ? `${words} ${m.left}` : words; };
 // An open that couldn't read its file says so where the designer pressed, and the file in front stays (F6; words: ux, 2026-12-24). The dashboard's
 // own presses are told there (openFile), and a build's or a pull's reads in their own places.
 const OPENS_TOLD = new Set(["its tab", "its toast", "closing it with unsaved edits"]);
@@ -1762,7 +1935,8 @@ async function openSystem(id) { busy(true); try { return await openSystemNow(id)
 // still: the file is read again for a model's work or a pull (C6): the view and zoom stay where the designer left them.
 /** opts.pull: read for a pull's Apply, which says what was kept in its own dialog (no toast). opts.mine: the files that had unsaved
  *  edits before the pull's save, kept as the designer has them though that save wrote them (C7, “A”, ux ruling §5). Resolves
- *  { kept }: every file this read kept over a rewrite (diskNewer), said before or not; the early return, none. */
+ *  { kept }: every file this read kept over a rewrite (diskNewer), said before or not; the early return, none. opts.built: read for a
+ *  build that wrote these: put off if a text is being edited by the time the server answers. */
 async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   pageEvent("open", { to: name, by: opts.by, hand: HAND_OPENS.has(opts.by) }); // a press, or Baker's own read (by names its caller)
   const found = [], keptOver = []; // found: kept over a rewrite not said yet (the toast); keptOver: all kept over a rewrite (the pull's line)
@@ -1783,9 +1957,9 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   };
   // Back to the flow that is already loaded: nothing to rebuild. Unless its chat stopped because another file took its address (backAfresh):
   // the chat is that file's now, and so are the screens, read below when nothing is unsaved; with unsaved edits they stay as the designer
-  // has them, and the file is read once nothing is unsaved (save, replacedUnder).
+  // has them, and the file is read once nothing is unsaved (readBuilt, replacedUnder).
   const other = !fresh && name === state.flow && state.screens.length && !staleOnDisk.has(name) && typeof backAfresh === "function" && (await backAfresh(name)); // the checks run this on its own
-  if (other) (unsaved().length ? replacedUnder : staleOnDisk).add(name);
+  if (other) unsaved().length ? replacedUnder.add(name) : markStale(name);
   if (!fresh && name === state.flow && state.screens.length && !staleOnDisk.has(name)) { // written while on the dashboard or a design system: read again below
     useProfile(state.ds, state.device);
     enter(); applyAccess(); renderTabs(); renderChat(); canvas.draw();
@@ -1795,11 +1969,26 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   if ("left" in opts && !inEditorOf(name)) return { kept: [] }; // another came in front before it was read again (readAgain): that one stays as it is, this one is read at its next open
   if ((state.flow && state.flow !== name) || state.host) stash();
   const kept = fresh ? null : sessions.get(name), stale = !!kept && staleOnDisk.has(name) && !VIEW; // stale: its disk was written while it was away (staleIfAway)
-  let late = false, given = null; const gives = () => (given ||= new Promise((r) => setTimeout(r, HELD_GIVES, true))); // one HELD_GIVES in all, for its chat and the change at hand; late: its chat gave no answer in it
+  let late = false, given = null, noted = null; const gives = () => (given ||= new Promise((r) => setTimeout(r, HELD_GIVES, true))); // one HELD_GIVES in all, for its chat and the change at hand; late: its chat gave no answer in it
   let loaded, onDisk = new Map(), same = false; // onDisk: each screen's text as this read found it (holdFilled); same: the open file read again (a build, a copy, a pull, a page's change), not another one opened
   if (kept && !stale) loaded = kept;
   else {
-    const { flow, profile, device, screens, pending, plan, title, role, saved: savedWith, pages, systemCopies, goneSystem, mark } = await getJson(VIEW ? `/s/${VIEW}/flow` : `/api/flow?name=${encodeURIComponent(name)}`);
+    // The answer can be from before something this page already knows: a save of its own that landed while the file was read, another read, a
+    // build noted meanwhile (markStale). Then it is asked again, never shown over what was saved. After three, the screens still older than
+    // their save stay as the designer has them, the rest is taken, and the file is read once more when it is quiet (readBuilt).
+    const now = () => (name === state.flow ? state.screens : kept?.screens || []), texts = new Map(), newer = new Set();
+    let got;
+    for (let turn = 1; ; turn++) {
+      const at = new Map(now().map((s) => [s.file, s.saved]));
+      noted = writtenFiles.marks || 0;
+      for (const [file, text] of at) (texts.get(file) || texts.set(file, new Set()).get(file)).add(text);
+      got = await getJson(VIEW ? `/s/${VIEW}/flow` : `/api/flow?name=${encodeURIComponent(name)}`);
+      newer.clear();
+      for (const s of VIEW ? [] : now()) if (at.has(s.file) && at.get(s.file) !== s.saved && got.screens?.some((x) => x.file === s.file && x.html !== s.saved)) newer.add(s.file);
+      if ((!newer.size && noted === (writtenFiles.marks || 0)) || turn === 3) break;
+    }
+    const { flow, profile, device, screens, pending, plan, title, role, saved: savedWith, pages, systemCopies, goneSystem, mark } = got;
+    if (opts.built && textBusy() && inEditorOf(flow)) { builtUnder(flow, opts.built); return void readBuilt(flow); } // a text opened while a build was being read isn't ended by it (C6): read once it is done
     if ("left" in opts && (!inEditorOf(name) || sessions.get(name) !== opts.left)) return { kept: [] }; // left, or being left, while it was read (readAgain)
     setSystemCopies(flow, systemCopies); // the file's copies of its system's components, read at each open (contract §4)
     if (!VIEW) { if (goneSystem && typeof goneSystem === "object") goneSystems.set(flow, goneSystem); else goneSystems.delete(flow); } // part 2 §5.2
@@ -1821,13 +2010,16 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
     // One that fails is held: kept out of the screens, page memory only (D3), nothing of it parsed into the page.
     const held = new Map();
     // Written while away (staleIfAway): this read is the one it waited for, the same keep rule as in the editor.
-    if (!VIEW) staleOnDisk.delete(name);
+    const other = [...newer].filter((f) => !texts.get(f)?.has(screens.find((x) => x.file === f)?.html)); // not a text saved here: a build's, before or after that save
+    if (other.length) markStale(name, other);
     loaded = { profile, device, gone: goneSystem || null, manifest: savedWith || {}, pending: pending || [], plan: Array.isArray(plan) ? plan : [], history: [], done: 0, pages: pages || [], held, screens: screens.map((s) => {
       const was = had.get(s.file);
-      if (was && (s.html === was.loadedFrom || s.html === was.saved) && (!mark || was.mark === mark || stillUnsaved(was))) return Object.assign(was, { bitmaps: s.bitmaps || {} }); // another folder there now (its mark): unsaved edits stay with the mark they were read with, the rest is read anew
-      if (was && !VIEW && (stillUnsaved(was) || opts.mine?.has(s.file))) {
+      // As it is: read as it was saved, or saved since this read began (newer). Not from another folder there now (its mark): unsaved edits stay with
+      // the mark they were read with, the rest is read anew.
+      if (was && (newer.has(s.file) || ((s.html === was.loadedFrom || s.html === was.saved) && (!mark || was.mark === mark || stillUnsaved(was))))) return Object.assign(was, { bitmaps: s.bitmaps || {} });
+      if (was && !VIEW && (ownUnsaved(was) || opts.mine?.has(s.file))) {
         // Saved by the pull's save just before (opts.mine): what is saved is now the canvas's, so the designer's version is unsaved again.
-        if (!stillUnsaved(was)) Object.assign(was, { saved: s.html, touched: true });
+        if (!stillUnsaved(was)) Object.assign(was, { writtenFrom: was.writtenFrom ?? was.saved, saved: s.html, touched: true }); // a component's instances still show the designer's
         const refused = was.refused?.notKept; // its save was refused over a version History can't take, and that was said: that version is still not read, and its save says where it went
         if (!refused && markNewer(name, s.file, s.html)) found.push(s.file);
         keptOver.push(s.file); (found.ids ||= []).push([was, was.diskId, s.diskId]); // the version it had read, and the one read here, for an open given up below
@@ -1853,17 +2045,25 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
     }
   }
   if (!VIEW && !same && name !== state.flow && chatSaver.stopped(name)) await chatAfresh(name); // another file opened, never the one on screen
-  // Already being read when the work at hand began: it waits too (a press kept there that fails says so itself), and is given up as a kept press is.
-  if (late || (switchHold && name !== state.flow && (await Promise.race([switchHold.done.then(() => false, () => false), gives()])))) {
-    if (stale) staleOnDisk.add(name); // read, and not shown: its next open reads it again,
+  const untold = () => { // read, and not shown (given up, or its design system can't be read): its mark stands, so its next open reads it again,
     for (const f of found) diskNewer.get(name)?.delete(f); // and says what this read found,
     for (const [s, had, read] of found.ids || []) if (s.diskId === read) s.diskId = had; // nor does that version count as read: a save before then says it, or is refused when History can't take it (writeScreens)
+  };
+  // Already being read when the work at hand began: it waits too (a press kept there that fails says so itself), and is given up as a kept press is.
+  if (late || (switchHold && name !== state.flow && (await Promise.race([switchHold.done.then(() => false, () => false), gives()])))) {
+    untold();
     if (!switchHold?.next) notify(GIVEN_UP); // a later press still waits, and says it itself
     return { kept: [] };
   }
-  const system = await loadProfile(loaded.profile); // before the tab's own copy goes below: one that can't be read leaves what is unsaved there
+  const system = await loadProfile(loaded.profile).catch((e) => { untold(); throw e; }); // before the tab's own copy goes below: one that can't be read leaves what is unsaved there
   if ((!kept || stale) && ((state.flow && state.flow !== name) || state.host)) stash(); // what was done while this one was read, in the file left or in one opened meanwhile, is kept with it
   if (!kept || stale) sessions.delete(name); // here, not at its read: until it is shown, what is unsaved in it is still its tab's (saveOpenFiles)
+  // Its mark goes here too, not at its read: until it is shown, what only followed in its tab's own copy never goes over a build (givesWay). One
+  // written since the read stays marked, and is read once more when it is quiet.
+  if (!VIEW && noted !== null) { // noted: how many were noted when the read began
+    if (noted === (writtenFiles.marks || 0)) staleOnDisk.delete(name);
+    else { clearTimeout(builtTimer); builtTimer = setTimeout(() => readBuilt(name), 1200); }
+  }
   applyProfile(system, loaded.device);
   // Read again, the file keeps the comments and the undo history (C7). Read again for a model's work or a pull (still), it also
   // keeps the selection (by layer) and the Design tab's place (C6, L5); the designer's own re-reads (a page, a section, Add
@@ -1876,6 +2076,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   placeCarry = same && (still || stale) ? carryPlace() : hostBack?.place || null;
   flowSwitch(state.flow, name, `an open (${opts.by || "a read"})`);
   state.flow = name; // "project/flow"
+  if (!same) saveFailed = false; // the failure was the last file's: this one's line and its next save are its own (one that failed itself is tried again, and says so)
   applyAccess();
   if (!same) { comments.list = []; comments.lit = null; comments.draft = null; } // the same file read again keeps its list, the open thread and a comment being written
   if (!same) screenDragTold = false; // a drag on a whole screen is told once per open of its file (startMove)
@@ -1909,6 +2110,9 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
     const keys = frameShows(s.file)?.key, named = keys && serialize(s) !== s.saved && state.screens.some((o) => o !== s && instancesIn(o.doc, keys).length);
     if (named) { s.touched = true; if (opened(s)) { s.openedAs = serialize(s); s.named = [s.saved, s.openedAs].map((t) => new DOMParser().parseFromString(t, "text/html").body); } } else if (clean) s.saved = serialize(s);
   }
+  // A component's part whose key the file left out gets it back (keyParts): a name too, so not an edit. Again while one got any: an instance
+  // in a component's own frame is what the others are read by. Not in a screen with unsaved edits.
+  for (let more = true, turns = 0; more && turns < 9; turns++) { more = false; for (const s of state.screens) if (instancesIn(s.doc).length && serialize(s) === s.saved && keyParts(s)) { more = true; s.layers = null; s.saved = serialize(s); } }
   // An instance a model left empty is filled once every component has its names (a change, to save).
   const refilled = new Set(); // a kept screen whose instances followed a changed component: its undo snapshots no longer fit it
   // A screen kept with the designer's unsaved edits is theirs (C7, “A”): its instances are not written out again here. Its
@@ -1934,15 +2138,19 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
     if (text && !asWas.has(m)) asWas.set(m, new DOMParser().parseFromString(text, "text/html").body);
     return asWas.get(m) || null;
   };
-  const openNotes = Object.assign([], { from }); // overrides the fill or the follow couldn't keep: said once, after (tellOpenNotes)
+  // older: a component before its last saves here (keepOlder), for a screen this read brought: the ones the page had show it as they were written.
+  for (const m of state.screens) { const was = prior.find((b) => b.file === m.file); if (was && was !== m && !opened(m) && (was.older || frameShows(m.file))) m.older = olderOf([was.saved, ...(was.older || [])]); }
+  const older = (m, s) => (!prior.length || prior.includes(s) ? [] : m.older || []);
+  const openNotes = Object.assign([], { from, older }); // overrides the fill or the follow couldn't keep: said once, after (tellOpenNotes)
   // A component before what shows it: one that stands in another is as the open left it when the other is written from it (savedBody).
   const inner = [], met = new Set(), first = (s) => { if (met.has(s)) return; met.add(s); for (const w of instancesIn(s.doc)) { const m = sourceOf(w); if (state.screens.includes(m)) first(m); } inner.push(s); };
   state.screens.forEach(first);
   for (const s of inner) {
-    const was = stillUnsaved(s);
+    const was = stillUnsaved(s), own = ownUnsaved(s);
     if (!(fillPlaceholders(s, openNotes) + (was ? 0 : followComponents(s, openNotes)))) continue;
     s.layers = null; stampLayers(s); s.layers = null; s.touched = true; refilled.add(s);
     if (!was && opened(s)) s.openedAs = serialize(s);
+    if (!own) s.followed = serialize(s);
   }
   openNotes.sort((a, b) => state.screens.indexOf(a.screen) - state.screens.indexOf(b.screen)); // said in the file's order
   state.saved = loaded.manifest || {};
@@ -1958,7 +2166,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   if (hostBack?.view) { Object.assign(canvas.view, hostBack.view); canvas.apply(); }
   placeCarry = null;
   if (!same) tellSystemGone(name, loaded.gone); // read from disk for this open, not kept in a tab; a re-read of the file in front says nothing
-  tellOpenNotes(name, openNotes); // instances left as written, and overrides not kept: once per kind per open of the file
+  const left = tellOpenNotes(name, openNotes, opts.pull ? opts.applied || [] : null); // instances left as written, and overrides not kept: once per kind per open of the file
   const atItem = at?.frame && canvas.items.find((it) => it.frame.screen.file === `${at.frame}.html`);
   if (atItem) { select(atItem); canvas.focus(atItem); }
   else if (at?.frame) notify("The frame this link points to is not in the file any more.");
@@ -1969,7 +2177,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   else if (!VIEW && !same) systemListOf(name).then((a) => { if (a) noticeCheck(name); }); // read from disk: its list was asked before the file was in front, and a check then does nothing (noticeCheck: state.flow), so it checks now (qa, 2026-12-21); told once (toTell)
   if (typeof placeAway === "function") placeAway(); // pictures stored while this file wasn't shown are placed now (picturesAway); the checks run this on its own
   if (!opts.pull) tellKeptMine(found); // found now, in the editor: said once, here (ux ruling §2); a pull says it in its dialog
-  return { kept: keptOver };
+  return { kept: keptOver, left };
 }
 /** After an open's fill: a screen that can't be drawn once its instances are filled is held as one that fails on disk is (D8), on its
  *  file's own text. One with the designer's own unsaved edits stays theirs (C7): its frame alone is covered (frames.js, draw).
@@ -1990,27 +2198,44 @@ function holdFilled(filled, theirs, onDisk) {
  *  steps go, whole groups with them, and a gap marker naming those screens sits where they were (one per run). Redo goes too
  *  when any step goes; when none does (a page's change) it stays. Page and frame steps hold whole screens and pages, not
  *  snapshots: they are pointed at the ones read now. In place, so a request counting its own steps (sendToFile) keeps the same
- *  history. */
+ *  history. Redo steps that go are marked, for the ⇧⌘Z that finds nothing left (redoLost). */
 function keepHistory(gone) {
-  const hist = state.history, byFile = new Map(state.screens.map((s) => [s.file, s]));
+  const hist = state.history, lost = hist.length > state.done, was = redoLost(hist), byFile = new Map(state.screens.map((s) => [s.file, s]));
   const on = (x) => (x.heldStep ? [x.screen] : x.pageStep ? (x.instances || []).map((i) => i.screen) : [x.screen]).filter((s) => s && gone.has(s)); // the rewritten screens a step's snapshots are of; a take-out's screen rewritten on disk: the step goes
   const drop = new Set(), groups = new Set();
-  for (const x of hist) if (!x.gap && on(x).length) { drop.add(x); if (x.group) groups.add(x.group); }
+  // What a component's write-out put on a rewritten screen goes alone: the component's own step, on another screen, stays (C7). ⌘Z of it says
+  // once which screens those are (rereadBy), and what they show then follows as ever.
+  const follows = (x) => !!x.from && (x.followed || x.laid) && !gone.has(x.from.master), rereadBy = (list, x, files) => { const own = list.findLast((s) => s.screen === x.from.master && !s.followed && !s.gap); if (own) { for (const f of files) (own.reread ||= new Set()).add(f); own.from ||= x.followed ? x.from : undefined; } };
+  for (const x of hist) if (!x.gap && on(x).length) { drop.add(x); if (x.group && !follows(x)) groups.add(x.group); }
   for (const x of hist) if (x.group && groups.has(x.group)) drop.add(x);
+  // A repair that stands and can't be taken back any more: the steps before it can bring the damage back, so its next save repairs it again. What no save
+  // has said yet is kept for that save (mendScreens). One taken back (after state.done) stays as the designer left it.
+  hist.slice(0, state.done).forEach((x) => { const m = x.repair && drop.has(x) && !gone.has(x.screen) && x.screen.mend; if (m) { const all = [...(m.before || []), ...(m.mended || [])]; if (all.length) x.screen.unsaid = all; delete x.screen.mend; } });
   if (drop.size) {
     hist.length = state.done; // a change from outside is a new change: redo goes
     let out = [];
     for (const x of hist) {
       const last = out.at(-1), files = x.gap ? [...x.files] : on(x).map((s) => s.file); // a group's other steps name no screen: only the rewritten are said
       if (!x.gap && !drop.has(x)) out.push(x);
+      else if (!x.gap && follows(x) && !groups.has(x.group)) rereadBy(out, x, files);
       else if (last?.gap) for (const f of files) last.files.add(f); // runs side by side are one gap
       else out.push({ gap: true, files: new Set(files) });
+      // What a write-out put on a screen that stays is still there, though its step goes: laid over the step before, or that one finds its layer gone.
+      if (drop.has(x)) { const at = out.at(-1) || hist, stays = x.followed && x.from && !gone.has(x.screen) ? [{ screen: x.screen, id: x.id, before: x.before, after: x.after, around: x.around, laid: true }] : []; if (stays.length || x.over) at.over = [...(at.over || []), ...stays, ...(x.over || []).filter((o) => o.laid)]; }
     }
     out = out.filter((x) => !x.gap || x.files.size || x.line);
     hist.splice(0, hist.length, ...out);
     state.done = out.length;
+    if (lost) hist.redoLost = { files: new Set([...(was?.files || []), ...[...drop].flatMap((x) => on(x).map((s) => s.file))]), kept: new Set(out) };
     for (const x of drop) { hist.moved?.delete(x); hist.told?.delete(x); } // the chat's note of what was undone never names a step that is gone (tellEdits)
   }
+  for (const x of [hist, ...hist]) if (x.over) x.over = x.over.flatMap((o) => {
+    if (gone.has(o.from?.master)) return o.screen && !gone.has(o.screen) ? [{ ...o, from: undefined }] : []; // what it put on a screen that stays is still there: lifted first, or the step under it finds its layer gone (its versions, the snapshots say)
+    if (!gone.has(o.screen)) return [o];
+    if (!follows(o)) return [];
+    if (x !== hist) rereadBy(hist.slice(0, hist.indexOf(x) + 1), o, [o.screen.file]);
+    return [{ from: o.from, laid: o.laid, next: o.next }];
+  });
   for (const x of hist) {
     if (x.screens) x.screens = x.screens.map((s) => (gone.has(s) && byFile.get(s.file)) || s); // a page's delete, not undone
     if (x.frameStep) { if (gone.has(x.screen)) x.screen = byFile.get(x.screen.file) || x.screen; x.frame = frameOf(x.frame.file) || x.frame; }
@@ -2239,7 +2464,7 @@ async function pageChange(url, body, done) { return written(pageChangeNow(url, b
 async function pageChangeNow(url, body, done) {
   if (unsaved().length) await save({ auto: true });
   const refused = refusedIn(state.screens);
-  if (refused.length) return notify(`“${screenLabel(refused[0])}” isn’t saved, so nothing was changed. ${whyHere(refused[0])}`, ["⌘Z", "Undo"]); // the file is read again after: nothing goes ahead past a refused screen (#39 §2; words, ux review 2026-12-15)
+  if (refused.length) return notify(`“${screenLabel(refused[0])}” isn’t saved, so nothing was changed. ${refusedWhy(refused[0])}`, ["⌘Z", "Undo"]); // the file is read again after: nothing goes ahead past a refused screen (#39 §2; words, ux review 2026-12-15)
   const flow = state.flow, res = await post(url, { flow, ...body });
   if (!res.ok) return notify(`It could not be done: ${await refusal(res)}`);
   const out = await res.json();
@@ -2250,9 +2475,20 @@ async function pageChangeNow(url, body, done) {
  *  (kept anew by stash: left is what was kept of it at the change's answer), the read gives way and the file's next open reads it (staleIfAway). */
 async function readAgain(made) {
   if (!made) return; // refused, and said
-  staleOnDisk.add(made.flow);
+  markStale(made.flow, []); // none of its screens was written: what only followed its component is saved meanwhile as ever (givesWay)
   await openFlow(made.flow, true, false, { left: made.left });
   if (made.done) notify(made.done(made.out));
+}
+/** A page's copy, in words: which components it has its own copies of, and which held screens still use the originals. Names three,
+ *  then “and N more”. Nothing is added when the copy made no component. */
+const threeOf = (names) => { const more = names.length - 3; return more > 0 ? `${names.slice(0, 3).join(", ")} and ${more} more` : names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]; };
+function pageCopyWords(from, out) {
+  const made = (out.components || []).filter(Boolean), held = (out.held || []).filter(Boolean);
+  const words = [`“${out.name}” is a copy of “${from}”.`];
+  if (!made.length) return words[0];
+  words.push(made.length === 1 ? `“${out.name}” has its own copy of 1 component: ${made[0]}. Its instances use it.` : `“${out.name}” has its own copies of ${made.length} components: ${threeOf(made)}. Its instances use them.`);
+  if (held.length) words.push(`${threeOf(held.map((n) => `“${n}”`))} couldn’t be read, so ${held.length === 1 ? "its" : "their"} instances still use the originals.`);
+  return words.join(" ");
 }
 /** Where a right-click was, for its menu; from the menu key (no pointer), the row's own corner. */
 const byPointer = (e) => (e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : null);
@@ -2263,7 +2499,7 @@ function pageMenu(page, at, point = null) { // point: where a right-click was; e
   const menu = h("div", { class: "menu page-menu", role: "menu" },
     go("Copy link to page", () => copyLinkTo({ page: page.id }, `page “${page.name}”`)),
     canChange && go("Rename", () => renamePage(page)),
-    canChange && go("Duplicate", () => pageChange("/api/page/duplicate", { page: page.id }, (o) => `“${o.name}” is a copy of “${page.name}”.`)),
+    canChange && go("Duplicate", () => pageChange("/api/page/duplicate", { page: page.id }, (o) => pageCopyWords(page.name, o))),
     canChange && state.pages.length > 1 && go("Delete", () => deletePage(page), true));
   document.body.append(menu);
   const r = viewRect(at), m = menu.getBoundingClientRect(), x = point ? point.x : r.left, y = point ? point.y : r.bottom + 4;
@@ -2291,8 +2527,9 @@ async function saveBeforeGone() {
   clearTimeout(saveTimer); saveTimer = 0; // stopped, so autosave's retry is set anew after (canvas-savetry)
   while (saving) await saving.catch(() => {});
   writeOutComponents(); // as ⌘S does: a component saved now reaches its instances in the same save
-  const work = unsaved().map((screen) => ({ screen, html: serialize(screen) }));
+  const work = unsaved().filter((s) => !givesWay(s)).map((screen) => ({ screen, html: serialize(screen) }));
   if (!work.length) return "";
+  tellBuiltOver(state.flow, work.map((x) => x.screen));
   let why = "";
   const flow = state.flow;
   saving = writeScreens(flow, work, true).then((refused) => { tellMissing(flow, refused.missing); if (refused.length) why = refusedShort(refused[0].screen); }, async (e) => { why = e.res ? await refusal(e.res) : NO_ANSWER; }); // a refused screen: the short form, and nothing is deleted (#39 §1)
@@ -2339,12 +2576,20 @@ async function deletePage(page) {
 async function pageStep(step, forward) {
   if (pageBusy) return;
   pageBusy = true; const free = holdSwitches();
-  try { if (!(await written(step.heldStep ? heldSet(step, forward) : step.variantAdd ? variantAddSet(step, forward) : step.variantStep ? variantSet(step, forward) : step.componentStep ? componentSet(step, forward) : step.picturesStep ? picturesSet(step, forward) : step.frameEdit ? frameSet(step, forward) : step.startStep ? startSet(step, forward) : step.frameStep ? (forward ? frameGone(step) : frameBack(step)) : forward ? pageGone(step) : pageBack(step)))) state.done += forward ? -1 : 1; else renderEdits(); }
+  const hist = state.history;
+  // Refused, or no answer: the history stands where it did. An edit or a read again made while it was asked may have cut this step out, or come
+  // after it: then an undo counts nothing back, and a step not redone goes from under what was done since. In a file left meanwhile, there.
+  const refused = () => {
+    const at = state.history === hist ? state : [...sessions.values()].find((x) => x.history === hist), i = hist.indexOf(step);
+    if (!at || i < 0) return;
+    if (!forward) { if (i === at.done) at.done++; } else if (i < at.done) { if (i < at.done - 1) hist.splice(i, 1); at.done--; }
+  };
+  try { if (!(await written(step.heldStep ? heldSet(step, forward) : step.variantAdd ? variantAddSet(step, forward) : step.variantStep ? variantSet(step, forward) : step.componentStep ? componentSet(step, forward) : step.picturesStep ? picturesSet(step, forward) : step.frameEdit ? frameSet(step, forward) : step.startStep ? startSet(step, forward) : step.frameStep ? (forward ? frameGone(step) : frameBack(step)) : forward ? pageGone(step) : pageBack(step)))) refused(); else renderEdits(); }
   catch { // a post that threw (the server gone) wrote nothing: history steps back with the disk, and says so (D6, F6; Canvas's review, 2026-12-17)
-    state.done += forward ? -1 : 1;
+    refused();
     notify(`Claudesign couldn’t ${forward ? "redo" : "undo"} that, so nothing changed. Try again once Claudesign is running.`);
   }
-  finally { pageBusy = false; free(); }
+  finally { pageBusy = false; try { if (state.history === hist) followAgain(); } finally { free(); } } // what the press lifted follows again, the step done or refused; not in another file, opened meanwhile; and before the file switch kept meanwhile goes
 }
 // ── Sections and frames (pages step 2) ── A frame is not an app screen: its own name and size; deleting one is a step of the
 // file's history, as deleting a page is.
@@ -2555,7 +2800,7 @@ function variantBodyOf(wrap) {
   const set = bakerVariants(wrap.getAttribute(INSTANCE), wrap);
   if (!set) return null;
   const { option } = shownOption(set, wrap.getAttribute(VARIANT_ATTR)), source = option.frame !== set.main && state.screens.find((s) => s.file === option.frame);
-  return source ? fromBodyIn(screenOfEl(wrap), source) : null;
+  return source ? fromBodyIn(screenOfEl(wrap), source, wrap) : null;
 }
 /** A value chosen in the instance's Variant row (§3.4, §4.5): the instance written from that value's frame, as one undo step with
  *  the selection on it (C7). Its own changes are kept by Figma's rule (keptAcross: where that part started equal in the two
@@ -2564,8 +2809,9 @@ function variantBodyOf(wrap) {
 function chooseVariant(screen, wrap, value) {
   const name = wrap.getAttribute(INSTANCE), set = bakerVariants(name, wrap), prop = set?.props[0], to = prop?.options.find((o) => o.value === value);
   if (!to || variantOf(wrap) === value) return;
-  const target = state.screens.find((s) => s.file === to.frame), from = variantBodyOf(wrap) || fromBodyIn(screen, componentNamed(name));
+  const target = state.screens.find((s) => s.file === to.frame), from = variantBodyOf(wrap) || fromBodyIn(screen, componentNamed(name), wrap);
   if (!target || !from) return;
+  if (hasOwnContent(wrap, from)) return void notify(OPEN_WORDS.variantOff(name)); // writing it from the other frame would take its own layers away (D4, F7)
   const toBody = fromBodyIn(screen, target), own = overridesOf(wrap, from), kept = keptAcross(own, from, toBody);
   // Written on a copy, its tie set first so it keeps its place in the tie (instances.js carry); then put in place as one step.
   const copy = wrap.cloneNode(true);
@@ -2619,7 +2865,7 @@ async function addVariant(item) {
   const free = holdSwitches(); // a file switch pressed meanwhile waits for the read below (holdSwitches)
   try {
     if (unsaved().length) await save({ auto: true }); // the file is read again below: what is unsaved is saved first, as ⌥⌘K does
-    if (refusedIn(state.screens).length) return void notify(`“${screenLabel(refusedIn(state.screens)[0])}” isn’t saved, so nothing was changed. ${whyHere(refusedIn(state.screens)[0])}`);
+    if (refusedIn(state.screens).length) return void notify(`“${screenLabel(refusedIn(state.screens)[0])}” isn’t saved, so nothing was changed. ${refusedWhy(refusedIn(state.screens)[0])}`);
     const said = async (res) => notify(res ? `${name} wasn’t made: ${await refusal(res)}` : CREATE_WORDS.gone);
     let res = await post("/api/frame/create", { flow, page: page.id, section: section.id, name, width: f.width, height: f.height, after: f.file }).catch(() => null);
     if (!res?.ok) return void (await said(res));
@@ -2740,7 +2986,7 @@ function renameProperty(f, raw) {
  *  changes keeps it, as Figma does; only its own chooser takes it back. A system's variants are its props file's (variantBase);
  *  a Baker-made component's, its variant frame (§4: variantBodyOf, when that component has a set). Else the component itself. */
 function resetBaseOf(screen, wrap, master) {
-  const from = fromBodyIn(screen, master);
+  const from = fromBodyIn(screen, master, wrap);
   if (typeof bakerVariants === "function" && typeof variantBodyOf === "function" && bakerVariants(wrap.getAttribute(INSTANCE), wrap)) return variantBodyOf(wrap) || from;
   const found = state.engine?.nodeFor(wrap);
   return found && found.root === wrap ? variantBase(state.engine, from, variantValues(state.engine, wrap, found.node)) : from;
@@ -2751,37 +2997,215 @@ function resetBaseOf(screen, wrap, master) {
 function resetFill(screen, wrap, master, base, next) {
   const kids = [...wrap.childNodes], put = fillInstance(wrap, base, next).el;
   staysPicked(screen, wrap, kids, put);
-  const from = fromBodyIn(screen, master);
+  const from = fromBodyIn(screen, master, wrap);
   if (base === from || (typeof bakerVariants === "function" && bakerVariants(wrap.getAttribute(INSTANCE), wrap))) return;
   const o = overridesOf(wrap, from);
   if (Object.keys(o).length) wrap.setAttribute(OVERRIDES, JSON.stringify(o)); else wrap.removeAttribute(OVERRIDES);
 }
-/** A component's body as saved, by its name, or null: what detach reads a nested instance's own key from. Given the instance, the
+/** A component's body as its instances were written from it, by its name, or null: what detach reads a nested instance's own key from. Given the instance, the
  *  body of what it shows: its variant's frame when it shows one (§4.5), so its form and key are read against what it is. */
-const bodyOfComponent = (name, el = null) => { const m = el ? sourceOf(el) : componentNamed(name); return m ? savedBody(m) : null; };
-/** A component as its instances were last written from (component links spec, 2026-12-17, §5): as saved, unless an undo or a
- *  redo of a "Followed" step put them back to another version of it (writtenFrom, its serialized text, page memory only). What
- *  an instance's overrides are read against, by the save and by the Prototype tab, so the two never disagree. */
+const bodyOfComponent = (name, el = null) => { const m = el ? sourceOf(el) : componentNamed(name); return m ? (el ? fromBodyIn(screenOfEl(el), m, el) : fromBody(m)) : null; };
+/** A component as its instances were last written from (component links spec, 2026-12-17, §5): as saved, unless a write-out, an undo
+ *  or a redo of a "Followed" step put them on another version of it (writtenFrom, its serialized text, page memory only: kept until
+ *  the component's own save has succeeded, writeScreens). What an instance's overrides are read against, by the save and by the
+ *  Prototype tab, so the two never disagree. */
 const fromBodies = new WeakMap();
 function fromBody(master) {
   const text = master.writtenFrom;
-  if (text == null || text === master.saved) return savedBody(master);
+  if (text == null || text === (master.openedAs?.text ?? master.openedAs ?? master.saved)) return savedBody(master);
   const kept = fromBodies.get(master);
   if (kept?.text === text) return kept.body;
   const body = new DOMParser().parseFromString(text, "text/html").body;
   fromBodies.set(master, { text, body });
   return body;
 }
+/** What a component's file held before each of its last saves here. A build copies a component as the disk had it when it started; saved again while the
+ *  model works, the component is newer than the screen that comes back, and what an instance in an instance there says is the older one's, not its
+ *  own: taken as its own it was stored, and never followed again, without a word (found fault, 2026-12-24). In page memory only, the last ones. */
+// How many: as many as History keeps (REVISIONS_KEPT). Autosave writes 1.2 s after an edit, so a build of some minutes can see dozens. And no more than
+// OLDER_TEXT characters of them in all, for a component of a screen's full size (MAX_SAVE).
+const OLDER_MOST = 100, OLDER_TEXT = 8e6;
+function keepOlder(flow, screen, now) { // now: what is on the disk from here on
+  const at = (flow === state.flow ? state.pages : sessions.get(flow)?.pages) || [], frame = at.flatMap((p) => p.sections.flatMap((x) => x.frames)).find((f) => f.file === screen.file);
+  if ((frame?.component || frame?.variant) && screen.saved && screen.saved !== now) screen.older = olderOf([screen.saved, ...(screen.older || [])]);
+}
+const olderOf = (list) => { let n = 0; return [...new Set(list)].filter((x, i) => x && i < OLDER_MOST && (n += x.length) <= OLDER_TEXT); }; // the newest first, each once
 /** What an instance in this screen shows its component as: fromBody, unless the screen was kept through a pull with the
  *  designer's unsaved edits and its instances still show the version before it (shownFrom, until its save follows). Reset, Reset
  *  all changes and the Prototype tab read it, so they list no change the designer didn't make, and a reset writes none (H5). */
 const shownBodies = new Map(); // a version's text → its body
-function fromBodyIn(screen, master) {
-  const text = screen?.shownFrom?.get(master.file);
-  if (text == null) return fromBody(master);
-  if (!shownBodies.has(text)) { shownBodies.clear(); shownBodies.set(text, new DOMParser().parseFromString(text, "text/html").body); }
+function fromBodyIn(screen, master, wrap = null) { // wrap: this instance, which may show an older one than the others here (shownAt)
+  const own = wrap && shownAt.get(wrap), text = typeof own === "string" ? own : screen?.shownFrom?.get(master.file);
+  return text == null || text === mainText(master) ? fromBody(master) : bodyOfText(text);
+}
+function bodyOfText(text) {
+  if (!shownBodies.has(text)) { if (shownBodies.size > 7) shownBodies.clear(); shownBodies.set(text, new DOMParser().parseFromString(text, "text/html").body); }
   return shownBodies.get(text);
 }
+// ── The version of its component one instance shows (2026-12-22) ──
+// An instance left as written (hasOwnContent) doesn't follow while it is held. Once it isn't any more (⌘Z, ⇧⌘Z, a later answer), it
+// showed the older component until the file was opened again, and the save took the older words for its own changes: it stopped
+// following. So the version it shows is kept with it, in page memory only (D3), and the next save has it follow from there
+// (followOlder). A snapshot carries it (frames.js shows, shown), so an undo and a redo put it back with the instance.
+// An instance in no other → its component's text as it shows it; or, where that isn't known (held at the open, pasted) or no one version is
+// (one inside it stays as written, another follows), the instance as it stood, its own changes stored on it (stoodAs). None: as the others.
+const shownAt = new WeakMap();
+const stoodAs = (wrap, own = null) => { const c = wrap.cloneNode(true); if (own) storeOwn(c, own); return c; };
+const mainText = (master) => master.writtenFrom ?? master.openedAs?.text ?? master.openedAs ?? master.saved ?? ""; // openedAs: as the open left it, where it is another than the file's
+const outermostOne = (wrap) => wrap.hasAttribute(INSTANCE) && !wrap.hasAttribute(SRC) && !wrap.parentElement?.closest(`[${INSTANCE}]`);
+const shownBy = (screen, wrap, master) => (shownAt.has(wrap) ? shownAt.get(wrap) : screen.shownFrom?.get(master.file) ?? mainText(master));
+// A step puts markup back, and which version of its component that markup shows: a step on a part of an instance names the version the
+// whole instance shows (root). A read again, or a save where nothing followed, moves an instance to another version and changes nothing on
+// it, so no step says so: a ⌘Z of a word typed before it put the old component's word back, and it was stored as the designer's own (found
+// fault, 2026-12-23). Where what is put back shows another version than the component's now, it follows at once (flipped, followAgain).
+const shownTexts = new Map(), shownList = new Map(); // a snapshot names a version by its number: version → number, number → version
+let shownNo = 0, shownMost = 400, outdated = false; // outdated: an undo or a redo put back what shows another version than the component's now
+snapshot.shows = (screen, n, root = false) => {
+  const at = state.host ? null : outermostOne(n) ? n : root ? outerOf(n) : null;
+  if (!at || !outermostOne(at) || isPlaceholder(at)) return null;
+  const master = sourceOf(at), text = master && master !== screen ? shownBy(screen, at, master) : "";
+  if (!text) return null;
+  const no = shownTexts.get(text) ?? ++shownNo;
+  shownTexts.set(text, no); shownList.delete(no); shownList.set(no, text); // the last used is last
+  if (shownList.size > shownMost) forgetShown();
+  return no;
+};
+snapshot.shown = (n, no, screen) => {
+  const at = outermostOne(n) ? n : outerOf(n), text = shownList.get(+no), master = at && outermostOne(at) ? sourceOf(at) : null;
+  if (text === undefined || !at || (at !== n && !master)) return;
+  shownAt.set(at, text);
+  if (master && master !== screen && text !== mainText(master)) flipped = outdated = true;
+};
+/** The versions no step names any more are let go: what is kept is what the open files' steps name, and the 200 used last (a snapshot just
+ *  taken is in no step yet). */
+function forgetShown() {
+  const named = new Set([...shownList.keys()].slice(-200)), read = (x) => {
+    for (const html of [x.before, x.after]) if (typeof html === "string") for (const [, no] of html.matchAll(/ data-bk-shows="(\d+)"/g)) named.add(+no);
+    for (const list of [x.over, x.edits, x.instances]) for (const y of list || []) read(y);
+  };
+  for (const hist of new Set([state.history, ...[...sessions.values()].map((s) => s.history)])) if (hist) { read(hist); hist.forEach(read); }
+  for (const [no, text] of [...shownList]) if (!named.has(no)) { shownList.delete(no); shownTexts.delete(text); }
+  shownMost = Math.max(400, shownList.size * 2);
+}
+const SHOWS_MARK = / data-bk-shows="[^"]*"/g; // never in what a model is given
+/** The outermost instance this one is in, or null. */
+const outerOf = (wrap) => { let at = null; for (let n = wrap; (n = n.parentElement?.closest(`[${INSTANCE}]`)); ) at = n; return at; };
+/** This instance stays as written while its component's others follow: the version it shows is kept with it. */
+function keepsShowing(screen, wrap) {
+  const master = !shownAt.has(wrap) && outermostOne(wrap) ? sourceOf(wrap) : null;
+  if (master && master !== screen) shownAt.set(wrap, shownBy(screen, wrap, master));
+}
+/** The instances of what takes an element's place (an answer, a state's copy) show what the ones there showed: by layer name, the rest in
+ *  order when there are as many of the component. */
+function carryShown(screen, from, to) {
+  if (state.host || from.parentElement?.closest(`[${INSTANCE}]`)) return;
+  const own = (el) => [el, ...el.querySelectorAll(`[${INSTANCE}]`)].filter((w) => outermostOne(w)), name = (w) => w.getAttribute(INSTANCE), olds = own(from), pairs = [];
+  const left = own(to).filter((w) => { const i = olds.findIndex((o) => name(o) === name(w) && o.hasAttribute(LAYER) && o.getAttribute(LAYER) === w.getAttribute(LAYER)); if (i >= 0) pairs.push([olds.splice(i, 1)[0], w]); return i < 0; });
+  for (const n of new Set(left.map(name))) { const a = olds.filter((o) => name(o) === n), b = left.filter((w) => name(w) === n); if (a.length === b.length) a.forEach((o, i) => pairs.push([o, b[i]])); }
+  for (const [o, w] of pairs) { const master = isPlaceholder(w) ? null : sourceOf(o); if (master && master !== screen) shownAt.set(w, shownBy(screen, o, master)); }
+}
+/** A copy put in (a duplicate, a paste) shows what the one it reads the same as shows; one left as written with no such other: not known. */
+function copiesShow(screen, el, n) {
+  const own = (x) => [x, ...x.querySelectorAll(`[${INSTANCE}]`)].filter((w) => outermostOne(w)), all = state.host ? [] : own(el);
+  if (!all.length || instancesOn(el) <= n) return;
+  const look = (w) => w.outerHTML.replace(new RegExp(` ${LAYER}="[^"]*"`), "");
+  for (const w of all) {
+    const master = shownAt.has(w) || isPlaceholder(w) ? null : sourceOf(w);
+    if (!master || master === screen) continue;
+    let was; const mine = look(w);
+    for (const s of state.screens) for (const x of instancesIn(s.doc, w.getAttribute(INSTANCE))) if (was === undefined && x !== w && shownAt.has(x) && look(x) === mine) was = shownAt.get(x);
+    if (was !== undefined) shownAt.set(w, was); else if (hasOwnContent(w, fromBodyIn(screen, master))) shownAt.set(w, stoodAs(w));
+  }
+}
+/** The same instance as its screen was last saved, or null: what changed on it since is read against that. */
+function storedTwin(wrap, saved) {
+  const id = wrap.getAttribute(LAYER);
+  return (id && !lookAsWritten(wrap) && [...saved.querySelectorAll(`[${INSTANCE}]`)].find((n) => n.getAttribute(LAYER) === id && n.getAttribute(INSTANCE) === wrap.getAttribute(INSTANCE))) || null;
+}
+/** What an instance left as written stores (heldOverrides), or null when that is what it stores already. Against the version it shows, where that is
+ *  known: a redo puts back the older one, whose words aren't the designer's (found fault, 2026-12-22). Else against itself as last stored; a copy,
+ *  never saved: against what it shows. alone: what it stood as is read without the record it had then. */
+function heldStore(wrap, was, body, alone = false) {
+  const shows = shownAt.get(wrap), known = typeof shows === "string", stood = alone && shows && !known ? shows.cloneNode(true) : shows;
+  if (stood !== shows) stood.removeAttribute(OVERRIDES);
+  const then = known ? null : storedTwin(wrap, was) || stood || null;
+  return heldOverrides(wrap, then, known ? bodyOfText(shows) : body);
+}
+const storeOwn = (wrap, o) => { if (Object.keys(o).length) wrap.setAttribute(OVERRIDES, JSON.stringify(o)); else wrap.removeAttribute(OVERRIDES); };
+/** The instances that show an older version of their component and are held no more follow it, their own changes kept. It lies
+ *  over the step the history stands at (layNew), so each step finds the instance as it left it. */
+function followOlder(gives, lostAt, passed) { // passed: the ones a component written out now left to this
+  for (const other of state.screens) {
+    if (gives.has(other)) continue;
+    let changed = false;
+    for (const wrap of instancesIn(other.doc)) {
+      const master = shownAt.has(wrap) && outermostOne(wrap) && !isPlaceholder(wrap) ? sourceOf(wrap) : null, shows = shownAt.get(wrap);
+      if (!master || master === other) continue;
+      const body = fromBody(master);
+      if (shows === mainText(master)) { if (passed.has(wrap) && !hasOwnContent(wrap, body)) storeOwn(wrap, overridesOf(wrap, body)); continue; } // the component is back at the version it shows
+      const then = typeof shows === "string" ? bodyOfText(shows) : null;
+      if (hasOwnContent(wrap, body) && !(then && !hasOwnContent(wrap, then))) continue; // still as written
+      const was = wrap.outerHTML, edges = edgeless(wrap), id = idOf(other, wrap) || (snapshot(other, wrap), idOf(other, wrap)), snap = snapshot(other, wrap), kids = [...wrap.childNodes];
+      const own = then ? overridesOf(wrap, then) : heldOverrides(wrap, shows, body) ?? overridesOf(wrap, null); // what is stored, and what changed since
+      const { el: put, lost: gone } = fillInstance(wrap, body, own);
+      shownAt.set(put, mainText(master));
+      if (put.outerHTML === was || (put === wrap && edgeless(put) === edges)) { if (put === wrap) wrap.replaceChildren(...kids); continue; }
+      sameId(other, wrap, put); staysPicked(other, wrap, kids, put);
+      const told = state.behind ? [] : freshLost(state.flow, other, put, gone);
+      if (told.length) lostAt(other, wrap.getAttribute(INSTANCE), told.length);
+      layNew({ screen: other, id, before: snap, after: snapshot(other, put) });
+      changed = true;
+    }
+    if (changed) { other.layers = null; stampLayers(other, true); other.layers = null; other.touched = true; refresh(other, null, false, true); }
+  }
+}
+// ── What a save writes out on instances is no step of its own (V8; found fault on main, 2026-12-22) ──
+// A component's edit and the follows it causes are one undo step while that edit is the newest step: they are steps of its group. Else (another
+// edit came between, a redo is waiting, an older instance let go) a follow lies over the step the history stands at (over), with what
+// wroteFrom reads. As a step of its own, ⌘Z took back it alone and the save after put it back: no ⌘Z ever went past it.
+/** The step the history stands at, or the history itself at its start. */
+const standsAt = () => (state.done ? state.history[state.done - 1] : state.history);
+/** Lay one over it, drawn already. next: the step a redo would bring now, which finds the instances without it. */
+function layNew(x) { const at = standsAt(); at.over = [...(at.over || []).filter((o) => o.laid), { ...x, laid: true, next: state.history[state.done] }]; }
+let flipped = false; // an undo or a redo put a follow back, or laid it again, or put back what shows an older version (snapshot.shown)
+/** A ⌘Z or ⇧⌘Z of a change on an instance whose component is another one since: where the component gives the same (the designer's own words, or
+ *  that layer is gone from it), nothing is seen to change, and that is said (F6). i: the press's step, by: -1 or 1 through its group. → after it: say. */
+function seenBy(i, by) {
+  const hist = state.history, group = hist[i]?.group, was = new Map(), steps = [], look = (s) => s.doc.body.innerHTML.replace(/ data-bk-overrides="[^"]*"/g, "");
+  outdated = false;
+  for (let k = i; hist[k]?.screen && !hist[k].pageStep && (k === i || (group && hist[k].group === group)); k += by) steps.push(hist[k]);
+  if (steps.some((x) => (by < 0 ? x.before : x.after)?.includes?.(" data-bk-shows="))) for (const s of new Set(steps.map((x) => x.screen))) was.set(s, look(s)); // on an instance: only then
+  return () => { if (outdated && was.size && [...was].every(([s, html]) => look(s) === html)) notify(NOTHING_THERE(by < 0 ? "undo" : "redo")); };
+}
+const NOTHING_THERE = (press) => `The component was rewritten since that change, so ${press} made no visible difference.`; // ux’s words, 2026-12-23: the press did work, so not “changed nothing there” (REWRITTEN)
+/** One ⌘Z or ⇧⌘Z writes a screen several times (a follow lifted, its step, what follows there): each screen is drawn once, when all is
+ *  written, as the last of them that isn't quiet asks (the selection). */
+let drawOnce = null; // screen → what refresh was asked
+function askDraw(screen, ask) {
+  screen.layers = null; screen.touched = true;
+  if (ask[2] === true && drawOnce.has(screen)) return;
+  drawOnce.delete(screen); drawOnce.set(screen, ask);
+}
+function oneDraw(run) {
+  if (drawOnce || batch) return run();
+  const asks = (drawOnce = new Map());
+  try { return run(); } finally {
+    drawOnce = null;
+    for (const [screen, [el, prefer, quiet]] of asks) refresh(screen, el && (nowOn(screen, el) || el), prefer, quiet); // its layer on its new nodes, when what followed wrote its instance out (C7)
+  }
+}
+/** Then what follows at the step it came to follows at once, as the save after would have it: no press shows an older component meanwhile, and a
+ *  press after the save and one before it do the same. Nothing is said: that save said it. */
+function followAgain() {
+  if (!flipped || state.host) return;
+  flipped = false; const was = state.behind; state.behind = true;
+  try { oneDraw(writeOutComponents); } finally { state.behind = was; }
+}
+function flipOver(x, on) { flipped = true; if (x.screen) refresh(x.screen, putBack(x.screen, x.id, on ? x.after : x.before), false, true); wroteFrom(x, on); x.laid = on; }
+/** Lifted, the last laid first: all of it before that step is undone (back); before a redo, what was laid with that redo waiting. */
+function liftOver(back) { const next = state.history[state.done]; for (const x of [...(standsAt().over || [])].reverse()) if (x.laid && (back || (next && x.next === next))) flipOver(x, false); }
+/** Laid again once an undo or a redo stands at that step. */
+function layOver(undone = null) { for (const x of standsAt().over || []) if (!x.laid && (!undone || x.next === undone)) flipOver(x, true); }
 /** An instance written out again may be a new element (fillInstance: its tag changed with its form): it takes the old one's
  *  session id, as "Followed its default" does, so the undo step and the selection still find it. Returns the element. */
 function sameId(screen, from, to) { if (to !== from) { const id = screen.ids.get(from); if (id) screen.ids.set(to, id); } return to; }
@@ -2840,6 +3264,7 @@ function backOn(screen, el) {
   for (const a of [...now.attributes]) el.setAttribute(a.name, a.value);
   const kids = [...el.childNodes]; el.replaceChildren(...now.childNodes); tookKids(kids, el);
   screen.ids.set(el, idOf(screen, now)); now.replaceWith(el); screen.layers = null;
+  if (shownAt.has(now)) shownAt.set(el, shownAt.get(now)); // the version it shows is kept with it
   for (const m of [state.sel, ...(state.multi || [])]) if (m?.el === now) m.el = el;
   return true;
 }
@@ -2858,8 +3283,8 @@ function fillPlaceholders(screen, notes = null) {
   let n = 0;
   for (const wrap of instancesIn(screen.doc)) {
     const master = sourceOf(wrap); // the frame of the variant it names (§4.5), else its component
-    if (!master || master === screen || !isPlaceholder(wrap) || hasOwnContent(wrap, savedBody(master))) continue; // placed and filled already (a layer-form text has no element in it, and has its key); or words a model wrote in it, left as written (D4)
-    const { el, lost } = fillInstance(wrap, master.writtenFrom != null ? fromBody(master) : savedBody(master), master.named ? keysAs(overridesOf(wrap, null), ...master.named) : overridesOf(wrap, null), { form: "layer" });
+    if (!master || master === screen || !isPlaceholder(wrap) || hasOwnContent(wrap, fromBodyIn(screen, master))) continue; // placed and filled already (a layer-form text has no element in it, and has its key); or words a model wrote in it, left as written (D4)
+    const { el, lost } = fillInstance(wrap, fromBodyIn(screen, master), master.named ? keysAs(overridesOf(wrap, null), ...master.named) : overridesOf(wrap, null), { form: "layer" }); // the version its other instances here show
     sameId(screen, wrap, el); staysPicked(screen, wrap, [], el); n++;
     if (lost.length) notes?.push({ screen, name: wrap.getAttribute(INSTANCE), n: lost.length, el, keys: lost }); // nothing guessed onto another part: said (F6)
   }
@@ -2867,15 +3292,44 @@ function fillPlaceholders(screen, notes = null) {
 }
 /** When a file opens, each instance is written out again from its component as saved, with its overrides: a component
  *  changed elsewhere (a pull from the Claude canvas) reaches its instances. Returns how many changed. */
+/** The parts of a screen's instances whose key was left out, given it back where they are their component's as it is (instances.js keyOwn). within:
+ *  only the parts in this element (a model's answer), before: what it replaced, whose same instance is read first. Returns how many. */
+let namesOff = null; // while one answer's changes are put in: the layer names a part lost as it got its key back, name → element (applyChanges)
+function keyParts(screen, within = null, before = null) {
+  let n = 0;
+  for (const wrap of instancesIn(screen.doc)) {
+    if (wrap.parentElement?.closest(`[${INSTANCE}]`) || isPlaceholder(wrap) || (within && !within.contains(wrap) && !wrap.contains(within))) continue;
+    const master = sourceOf(wrap);
+    const id = wrap.getAttribute(LAYER), was = before && id ? [before, ...before.querySelectorAll(`[${INSTANCE}]`)].find((x) => x.getAttribute(LAYER) === id && [INSTANCE, SRC, VARIANT_ATTR].every((a) => x.getAttribute(a) === wrap.getAttribute(a))) : null;
+    if (master && master !== screen) n += keyOwn(wrap, fromBodyIn(screen, master, wrap), within, was, namesOff);
+  }
+  return n;
+}
 function followComponents(screen, notes = null) {
   let n = 0;
   // An element as its attributes in any order and its nodes read: a fill compared with what was there.
   const canonNode = (x) => (x.nodeType === 3 ? x.nodeValue : x.nodeType !== 1 ? "" : `<${x.localName}${[...x.attributes].map((a) => [a.name, a.value]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => ` ${k}="${v}"`).join("")}>${[...x.childNodes].map(canonNode).join("")}</${x.localName}>`);
   for (const wrap of instancesIn(screen.doc)) {
     const master = sourceOf(wrap); // the frame of the variant it shows (§4.5), else its component
-    if (!master || master === screen || isPlaceholder(wrap) || hasOwnContent(wrap, savedBody(master)) || wrap.parentElement?.closest(`[${INSTANCE}]`) || lookAsWritten(wrap) || master.writtenFrom != null) continue; // its own layers inside: never written over (D4); one that shows its component as it was follows at the next save (fromBody); a system instance saved before its own changes were stored keeps its look (C8)
+    if (!master || master === screen || isPlaceholder(wrap) || wrap.parentElement?.closest(`[${INSTANCE}]`) || lookAsWritten(wrap)) continue; // a system instance saved before its own changes were stored keeps its look (C8)
+    if (hasOwnContent(wrap, fromBody(master))) { if (outermostOne(wrap) && !shownAt.has(wrap)) shownAt.set(wrap, stoodAs(wrap)); continue; } // its own layers inside: never written over (D4); which version it shows isn't known
     const was = wrap.outerHTML, edges = edgeless(wrap), kids = [...wrap.childNodes], attrs = [...wrap.attributes].map((a) => [a.name, a.value]), sameAs = canonNode(wrap);
-    const filled = fillInstance(wrap, savedBody(master), master.named ? keysAs(overridesOf(wrap, null), ...master.named) : overridesOf(wrap, null), { open: notes?.from?.(master) ?? savedBody(master) }), put = sameId(screen, wrap, filled.el); // in the form it is in: opening converts nothing (C8, Q-c)
+    const over = master.named ? keysAs(overridesOf(wrap, null), ...master.named) : overridesOf(wrap, null);
+    // open: the component as this instance was written from it, against which a word left on an instance inside it is its own. Where the others show an
+    // older one than the disk has (writtenFrom), it can be either: the one it differs from least there.
+    // Each word, attribute, declaration and class name counts: a part can carry the component's change and the instance's own.
+    const changes = (o) => Number("text" in o || "lines" in o) + [o.attrs, o.style].reduce((n, x) => n + Object.keys(x || {}).length, 0) + (o.classes?.add || []).length + (o.classes?.remove || []).length;
+    const opens = notes?.from?.(master) ?? savedBody(master), apart = (body) => Object.entries(overridesOf(wrap, body)).reduce((n, [k, o]) => n + (k.includes("/") && !(k in over) ? changes(o) : 0), 0);
+    let open = master.writtenFrom != null && apart(fromBody(master)) <= apart(opens) ? fromBody(master) : opens;
+    // A screen new to this page can be written from an older one than both: the one it differs from least, the newest of them.
+    const older = wrap.querySelector(`[${INSTANCE}]`) ? notes?.older?.(master, screen) || [] : [];
+    for (let least = older.length ? apart(open) : 0, i = 0; least && i < older.length; i++) {
+      const read = (notes.bodies ||= new Map()), body = read.get(older[i]) || new DOMParser().parseFromString(older[i], "text/html").body, n = sameInside(wrap, body) ? apart(body) : least;
+      read.set(older[i], body); // for this read alone: only the texts stay
+      if (n < least) { open = body; least = n; }
+    }
+    const filled = fillInstance(wrap, fromBody(master), over, { open }), put = sameId(screen, wrap, filled.el); // in the form it is in: opening converts nothing (C8, Q-c)
+    if (outermostOne(put)) shownAt.set(put, mainText(master));
     if (filled.lost.length) notes?.push({ screen, name: wrap.getAttribute(INSTANCE), n: filled.lost.length, el: filled.el, keys: filled.lost }); // kept in its overrides, applied to no part: said (F6), whether or not anything else follows
     // Nothing follows: its own nodes go back, so the screen's layers, the session ids and a selection inside it stay on live nodes
     // (C7, C17), as a write-out does (suite43: a screen kept through a re-read had its layers on the fill's nodes, and a select of
@@ -2887,6 +3341,7 @@ function followComponents(screen, notes = null) {
     if (put === wrap && canonNode(put) === sameAs) { for (const a of [...wrap.attributes]) wrap.removeAttribute(a.name); for (const [k, v] of attrs) wrap.setAttribute(k, v); wrap.replaceChildren(...kids); continue; }
     staysPicked(screen, wrap, kids, put); n++;
   }
+  screen.shownFrom = null; // all of them show what the others do now
   return n;
 }
 /** An instance's markup without the white space at the edges inside it. A component's body read from a file ends in a line
@@ -2907,20 +3362,43 @@ function edgeless(el) {
  *  (another edit came between) they are a step of their own, as before. Each records what its instances were written from and
  *  to (from), so an undo or a redo leaves the next save reading their overrides against the version they show (fromBody). */
 function writeOutComponents() {
-  // recordOnly: a tab behind (saveOpenFiles). Each instance's own changes are written down against the version it shows; no component is
-  // written out into its instances, no step is added and nothing is drawn. The file's next open writes them out, with those changes kept.
+  // recordOnly: a tab behind (recordBehind). Each instance's own changes are written down against the version it shows; no component is
+  // written out into its instances, no step is added and nothing is drawn. The file's next save in front, or its next open, writes them out, with
+  // those changes kept.
   const recordOnly = arguments[0]?.recordOnly === true;
-  const lost = [], said = [], own = Date.now() + Math.random(), written = new Set(), keptOlder = new Set();
+  const lost = [], said = [], written = new Set(), keptOlder = new Set();
   // Overrides kept in the file that no part shows now, said in the open's words (OPEN_WORDS.lost): by screen and component.
   const lostAt = (screen, name, n) => { const at = lost.find((p) => p.name === name && p.screen === screenLabel(screen)); if (at) at.n += n; else lost.push({ screen: screenLabel(screen), name, n }); };
   // The newest step's group, and the screens it changed by hand or by a model (not a follow): taken before any write-out is added.
   const top = state.done ? state.history[state.done - 1] : null, newest = new Set();
   if (top && top.group != null && !top.pageStep && !top.gap) for (let i = state.done - 1; i >= 0 && state.history[i].group === top.group; i--) if (!state.history[i].followed) newest.add(state.history[i].screen);
+  // Screens whose disk version stands (givesWay): left as they are, and which version of a component each still shows is kept (shownFrom).
+  const theirs = new Set(state.screens.filter(ownUnsaved)), gives = new Set(state.screens.filter((s) => givesWay(s)));
+  const leave = (master, name, text) => { for (const x of gives) if (x !== master && !x.shownFrom?.has(master.file) && instancesIn(x.doc, name).length) (x.shownFrom ||= new Map()).set(master.file, text); };
+  // What each instance has of the designer's own, read once in a save, against the version it shows as the save begins. Read again after
+  // something was written on it, a word typed to read as its component does now was the component's, and the next change of that one took it
+  // (found fault, lost work, 2026-12-23: a component rewritten on disk while a screen had unsaved edits, then changed by hand).
+  const mine = new Map(); // instance → its overrides
+  /** What an instance stores on one directly inside it, or undefined. One left as written, or of no one version (stoodAs): as followOlder reads it. */
+  const givenOn = (screen, around, wrap) => {
+    const m = around && ownerOf(wrap) === around && outermostOne(around) ? sourceOf(around) : null, shows = m && m !== screen ? shownBy(screen, around, m) : null, key = wrap.getAttribute(OF);
+    if (!shows || !key) return undefined;
+    if (!mine.has(around)) mine.set(around, typeof shows === "string" ? overridesOf(around, bodyOfText(shows)) : heldOverrides(around, shows, fromBody(m)) ?? overridesOf(around, null));
+    return mine.get(around)[key]; // an instance's key is its id in the component, in an older file too (ruleLayer)
+  };
+  const outs = []; // the steps written out in this save, each as it is kept, and the instance in no other that it is on or in
+  /** One written out: a step of the component's own edit when that is the newest one, else over the step the history stands at (layNew). */
+  const wrote = (x, group = null, around = null) => {
+    const id = around ? idOf(x.screen, around) || (snapshot(x.screen, around), idOf(x.screen, around)) : x.id;
+    if (group == null || state.done < state.history.length) { layNew(x); return void outs.push([standsAt().over.at(-1), id]); }
+    state.history.push({ ...x, group, followed: true }); state.done++; outs.push([state.history[state.done - 1], id]);
+  };
   // A screen kept through a pull with the designer's unsaved edits (shownFrom, the re-read): its instances follow the component
   // now, their overrides read against the version they show, so none of the old component's words becomes an override, and the
   // designer's own stay (C7, “A”; H5). A “Followed” step of the save's: its undo shows the old version again until the next save.
   if (!recordOnly)
-  for (const other of state.screens) for (const [file, text] of other.shownFrom || []) {
+  for (const other of state.screens) if (!gives.has(other)) for (const [file, text] of other.shownFrom || []) {
+    if (state.behind && text == null) continue; // a ⌘Z's or a ⇧⌘Z's own run (followAgain): said at the save
     other.shownFrom.delete(file);
     const master = state.screens.find((s) => s.file === file), shows = master && frameShows(file), key = shows?.key; // a main, or a variant frame (§4.5)
     if (!key || master === other) continue;
@@ -2928,68 +3406,95 @@ function writeOutComponents() {
     // are, no follow and nothing lost; the overrides pass below records what differs from the new component, so the file opens as
     // saved, and Reset all changes brings the new one in. Said once (F6; ux's words, canvas-next-specs.md §5).
     if (text == null) {
-      const n = instancesIn(other.doc, key).filter((w) => shows.shows(w) && !w.parentElement?.closest(`[${INSTANCE}]`)).length;
+      const kept = instancesIn(other.doc, key).filter((w) => shows.shows(w) && !w.parentElement?.closest(`[${INSTANCE}]`)), n = kept.length;
+      for (const w of kept) if (!hasOwnContent(w, fromBody(master))) shownAt.set(w, mainText(master)); // read against the new one from here on
       if (n) said.push(`Saved “${labelOf(other, null, false).name}” as you left it, with the earlier ${key}; use Reset all changes on ${n > 1 ? "each" : "it"} to bring in the new one.`);
       continue;
     }
     const then = new DOMParser().parseFromString(text, "text/html").body, shown = { screen: other, file, text };
     let changed = false;
     for (const wrap of instancesIn(other.doc, key).filter(shows.shows)) {
+      if (outermostOne(wrap)) { if (!shownAt.has(wrap)) shownAt.set(wrap, text); if (shownAt.get(wrap) !== text) continue; } // an older one still: followOlder
       if (wrap.parentElement?.closest(`[${INSTANCE}]`) || hasOwnContent(wrap, fromBody(master))) continue; // its own layers inside: never written over (D4)
       const was = wrap.outerHTML, edges = edgeless(wrap), id = idOf(other, wrap) || (snapshot(other, wrap), idOf(other, wrap)), snap = snapshot(other, wrap), kids = [...wrap.childNodes];
-      const { el: put, lost: gone } = fillInstance(wrap, fromBody(master), overridesOf(wrap, then));
+      const over = overridesOf(wrap, then), { el: put, lost: gone } = fillInstance(wrap, fromBody(master), over);
+      shownAt.set(put, mainText(master)); mine.set(put, over);
       if (put.outerHTML === was || (put === wrap && edgeless(put) === edges)) { if (put === wrap) wrap.replaceChildren(...kids); continue; }
       sameId(other, wrap, put); staysPicked(other, wrap, kids, put);
-      const told = freshLost(state.flow, other, put, gone); // once per open, by instance and key (F6)
+      const told = state.behind ? [] : freshLost(state.flow, other, put, gone); // once per open, by instance and key (F6)
       if (told.length) lostAt(other, key, told.length);
-      state.history.length = state.done;
-      state.history.push({ screen: other, id, before: snap, after: snapshot(other, put), label: `Followed ${key}`, group: own, followed: true, shown });
-      state.done++; changed = true;
+      wrote({ screen: other, id, before: snap, after: snapshot(other, put), shown });
+      changed = true;
     }
     if (changed) { other.layers = null; stampLayers(other, true); other.layers = null; other.touched = true; refresh(other, null, false, true); }
   }
-  // On a part the component has lost since (hasInner), what the inner instance has of its own by its own component: kept in the record
-  // and said, as on a part of the component's own; a system's part is taken as it shows.
-  const byItself = (wrap, key, own) => {
-    const at = key.lastIndexOf("/"), way = (el) => { const keys = []; for (let e = el; e && e !== wrap; e = e.parentElement) if (e.hasAttribute(INSTANCE)) keys.unshift(e.getAttribute(OF)); return keys.join("/"); };
-    const el = [...wrap.querySelectorAll(`[${INSTANCE}]`)].find((e) => way(e) === key.slice(0, at)), from = el && writeSources().find(({ name, shows }) => name === el.getAttribute(INSTANCE) && shows(el));
-    return from ? overridesOf(el, from.master.doc.body)[key.slice(at + 1)] : own;
-  };
-  // What an instance has of its own. On an instance inside it, only what the component doesn't show now as well: its own component was
-  // written out there already, and that is no change of this one's (then: the component it was written from; now: as it is).
-  const ownIn = (wrap, then, now) => {
-    const own = overridesOf(wrap, then), inside = Object.keys(own).filter((k) => k.includes("/"));
-    if (!inside.length) return own;
-    const obj = (v) => (v && typeof v === "object" ? v : {}), by = [overridesOf(wrap, null), overridesOf(wrap, now)];
-    for (const k of inside) { // one by one (C23): beside a word of its own, the colour the component showed before is none of its own
-      // What the record says counts while the layer still shows it, value for value: one left by an undone change is nobody's.
-      const o = obj(own[k]), kept = obj(by[0][k]), same = (p) => Object.fromEntries(Object.entries(obj(kept[p])).filter(([n, v]) => obj(o[p])[n] === v)), words = ({ text, lines }) => JSON.stringify([text, lines]);
-      const has = [{ ...(words(kept) === words(o) ? o : {}), attrs: same("attrs"), style: same("style"), classes: kept.classes }, obj(hasInner(now, k) ? by[1][k] : byItself(wrap, k, o))];
-      if (!has.some((r) => "text" in r || "lines" in r)) { delete o.text; delete o.lines; }
-      for (const p of ["attrs", "style"]) for (const n of Object.keys(obj(o[p]))) if (!has.some((r) => n in obj(r[p]))) delete o[p][n];
-      for (const p of ["add", "remove"]) if (o.classes?.[p] && !(o.classes[p] = [o.classes[p]].flat().filter((n) => has.some((r) => [obj(r.classes)[p]].flat().includes(n)))).length) delete o.classes[p];
-      for (const p of ["attrs", "style", "classes"]) if (o[p] && !Object.keys(o[p]).length) delete o[p];
-      if (!Object.keys(o).length) delete own[k];
-    }
-    return own;
-  };
-  const idle = !state.screens.some((s) => s.touched && ![s.saved, s.openedAs].includes(serialize(s))); // nothing here to save
   // What the open alone changed starts no save. In a real one a component goes with every screen that shows it, each a version of its own
   // (openedAs, no longer the screen's text, so it counts as unsaved): one of them alone would leave the other keyed by names it hasn't.
-  const opened = idle ? [] : writeSources().filter(({ master }) => typeof master.openedAs === "string");
+  const opened = state.behind || !state.screens.some(stillUnsaved) ? [] : writeSources().filter(({ master }) => typeof master.openedAs === "string"); // none: nothing here to save, or no save (followAgain)
   for (const { master, name, shows } of opened) for (const s of state.screens) if (typeof s.openedAs === "string" && (s === master || instancesIn(s.doc, name).some(shows))) s.openedAs = { text: s.openedAs, now: true }; // now: until this save ends (writeScreens)
+  const sources = writeSources(), passed = new Set();
+  // What follows, and the two passes after the write-out, write each instance's changes down on the screen as it stands, with no step. ⌘Z puts back only the layer of its
+  // step, so what is written here stays on the screen, for the next save. A record worked out from the layers alone is noted in
+  // screen.ownRecords, and a frame's copy leaves it out (frames.js, swapNoscripts); one with a part of an older record in it isn't noted.
+  const record = (screen, wrap, body) => {
+    const was = wrap.getAttribute(OVERRIDES), text = (o) => (Object.keys(o).length ? JSON.stringify(o) : null), now = text(overridesOf(wrap, body));
+    if (now === was) return;
+    if (now === null) return void wrap.removeAttribute(OVERRIDES);
+    wrap.setAttribute(OVERRIDES, "{}");
+    if (text(overridesOf(wrap, body)) === now && wrap.hasAttribute(LAYER)) (screen.ownRecords ||= new Set()).add(`${wrap.getAttribute(LAYER)} ${now}`);
+    wrap.setAttribute(OVERRIDES, now);
+  };
+  // What the instances in a component's own frame have of their own is stored before it is written out: its instances take it in the same
+  // save, and what they are written from is what goes to the disk. Read against the version each shows. Behind another tab nothing is written out.
+  if (!recordOnly) for (const { master: at } of sources) {
+    if (gives.has(at) || !stillUnsaved(at)) continue;
+    for (const wrap of at.doc.querySelectorAll(`[${INSTANCE}]`)) {
+      if (wrap.parentElement?.closest(`[${INSTANCE}]`) || isPlaceholder(wrap)) continue;
+      const system = wrap.getAttribute(SRC) === "system", main = system ? systemSavedMain(wrap) : wrap.hasAttribute(SRC) ? null : sourceOf(wrap);
+      const shows = system || !main || main === at ? null : shownBy(at, wrap, main), body = system ? main && systemBodyOf(main.markup) : typeof shows === "string" && shows ? bodyOfText(shows) : null;
+      if (body && !hasOwnContent(wrap, body)) record(at, wrap, body);
+    }
+  }
   if (!recordOnly)
-  for (const { master, name, shows } of writeSources()) { // a component's main and each of its variant frames (§4.5)
+  for (const { master, name, shows } of sources) { // a component's main and each of its variant frames (§4.5)
     const f = { component: name };
-    const now = serialize(master), then = master.writtenFrom ?? master.openedAs?.text ?? master.openedAs ?? master.saved ?? "";
-    if ((master.openedAs || !(master.touched && now !== master.saved)) && then === now) continue; // its instances show it as it is
-    const before = new DOMParser().parseFromString(then, "text/html").body, group = newest.has(master) ? top.group : own, from = { master, before: then, after: now };
+    const now = serialize(master), then = mainText(master);
+    if (then === now || gives.has(master)) continue; // its instances show it as it is, saved or not (a save that failed after its write-out)
+    const before = new DOMParser().parseFromString(then, "text/html").body, group = newest.has(master) ? top.group : null, from = { master, before: then, after: now };
     let n = 0;
+    // What an instance around these ones shows, with them as they are now: read against that, their change is never its own.
+    const rounds = new Map(), withNow = new Map(), nowIn = (text) => {
+      if (!text || !text.includes(`${INSTANCE}="${name}"`)) return text;
+      if (!withNow.has(text)) {
+        const doc = new DOMParser().parseFromString(text, "text/html");
+        for (const wrap of instancesIn(doc, name).filter(shows)) if (!hasOwnContent(wrap, master.doc.body) || !hasOwnContent(wrap, before)) fillInstance(wrap, master.doc.body, overridesOf(wrap, before));
+        const out = serialize({ doc }); withNow.set(text, out); withNow.set(out, out);
+      }
+      return withNow.get(text);
+    };
+    leave(master, name, then);
+    from.left = [...gives].map((x) => x.file);
     for (const other of state.screens) {
-      if (other === master) continue;
+      if (other === master || gives.has(other)) continue;
       let changed = false;
       for (const wrap of instancesIn(other.doc, f.component).filter(shows)) {
-        if (hasOwnContent(wrap, master.doc.body)) continue; // its own layers inside: never written over (D4), as at the open
+        if (outermostOne(wrap) && shownAt.has(wrap) && shownAt.get(wrap) !== then) { passed.add(wrap); continue; } // it shows an older one still: followOlder
+        const around = outerOf(wrap), given = givenOn(other, around, wrap), left = (w) => hasOwnContent(w, master.doc.body) && hasOwnContent(w, before);
+        if (around && !rounds.has(around)) {
+          // What the one around it shows goes on being known, with these ones as they are now. Let go already, it is written whole after
+          // (followOlder), these with it. One of these left as written, or another version of them in what it shows: as it stands.
+          const outer = outermostOne(around) ? sourceOf(around) : null, shows0 = outer ? shownBy(other, around, outer) : null, older = !!outer && shows0 !== mainText(outer);
+          const mixed = () => instancesIn(around, name).filter(shows).some(left) || (older && instancesIn(bodyOfText(shows0), name).filter(shows).some((w) => JSON.stringify(overridesOf(w, before)) !== JSON.stringify(overridesOf(w, null))));
+          if (!shows0) rounds.set(around, null);
+          else if (older && !hasOwnContent(around, fromBody(outer))) rounds.set(around, "waits");
+          else {
+            const from0 = typeof shows0 === "string" && mixed() ? stoodAs(around, overridesOf(around, bodyOfText(shows0))) : shows0, to = typeof from0 === "string" ? nowIn(from0) : stoodAs(from0);
+            if (typeof to !== "string") for (const w of instancesIn(to, name).filter(shows)) if (!left(w)) fillInstance(w, master.doc.body, overridesOf(w, before));
+            rounds.set(around, [from0, to]); shownAt.set(around, to);
+          }
+        }
+        if (around && rounds.get(around) === "waits") continue;
+        if (left(wrap)) { if (!around) keepsShowing(other, wrap); continue; } // its own layers inside: never written over (D4), as at the open; what the component gave, now or before this edit, is not its own
         const was = wrap.outerHTML, edges = edgeless(wrap), id = idOf(other, wrap) || (snapshot(other, wrap), idOf(other, wrap)), snap = snapshot(other, wrap), kids = [...wrap.childNodes];
         // An instance in the older, wrapped form becomes the layer form at this write-out when it can (Q-c, C19): its component has
         // one top element, it is not inside another instance, and its wrap has no style or class of its own. Its wrap's other
@@ -2997,8 +3502,11 @@ function writeOutComponents() {
         // the save's “Also changed in …” counts it. A wrap with a style or class of its own keeps the older form (Q2), said once.
         // Only when something follows: a write-out that changes nothing on it (a save after an undo, its own override covering the
         // change) converts nothing, so it pushes no step and never cuts off a redo (suite38, H5).
-        const form = turnsIntoLayer(wrap) ? "layer" : null, older = !form && keepsOlderForm(wrap), over = ownIn(wrap, before, master.doc.body);
+        const form = turnsIntoLayer(wrap) ? "layer" : null, older = !form && keepsOlderForm(wrap), over = (!around && mine.get(wrap)) || overridesOf(wrap, before, given);
+        const inside = !!wrap.parentElement?.closest(`[${INSTANCE}]`), kept = wrap.getAttribute(OVERRIDES);
         let { el: put, lost: gone } = fillInstance(wrap, master.doc.body, over);
+        if (inside) kept === null ? put.removeAttribute(OVERRIDES) : put.setAttribute(OVERRIDES, kept); // inside another instance: that one stores what was typed on it, and its component what is there
+        if (!inside) { shownAt.set(put, now); mine.set(put, over); }
         // Nothing follows (its own overrides cover the change): its own nodes go back, so the screen's layers, the session ids
         // and a selection inside it stay on live nodes (C7, C17). Unchanged markup means the same element was filled in place.
         // So is a fill that differs only in the white space at its edges inside (edgeless).
@@ -3006,15 +3514,31 @@ function writeOutComponents() {
         if (form) ({ el: put, lost: gone } = fillInstance(put, master.doc.body, over, { form }));
         if (older) keptOlder.add(`${other.file}|${wrap.getAttribute(LAYER) || idOf(other, wrap)}|${wrap.getAttribute(INSTANCE)}`);
         sameId(other, wrap, put); staysPicked(other, wrap, kids, put);
-        const told = freshLost(state.flow, other, put, gone); // once per open, by instance and key (F6): a key the open or an earlier save said isn't said again
+        if (!inside) { shownAt.set(put, now); mine.set(put, over); }
+        const told = state.behind ? [] : freshLost(state.flow, other, put, gone); // once per open, by instance and key (F6): a key the open or an earlier save said isn't said again
         if (told.length) lostAt(other, f.component, told.length);
-        state.history.length = state.done; // undone like any edit: the instance goes back, and follows again at the next save
-        state.history.push({ screen: other, id, before: snap, after: snapshot(other, put), label: `Followed ${f.component}`, group, followed: true, from });
-        state.done++; changed = true; n++;
+        wrote({ screen: other, id, before: snap, after: snapshot(other, put), label: `Followed ${f.component}`, from, ...(around && rounds.get(around) && { around: rounds.get(around) }) }, group, around);
+        changed = true; n++;
       }
       if (changed) { other.layers = null; stampLayers(other, true); other.layers = null; other.touched = true; refresh(other, null, false, true); }
     }
-    master.writtenFrom = null; written.add(master);
+    // What its instances show from here on, whether or not this save reaches the disk: cleared once the component's own save has
+    // succeeded (writeScreens). Cleared here, a save that failed left the next one reading them against the older saved component,
+    // and its change was stored as each instance's own: it stopped following there, without a word (found fault, 2026-12-22).
+    master.writtenFrom = now; written.add(master);
+    // An instance of another component that holds this one shows it as it is now too (written above, inside it): so does what that
+    // component's instances were written from, or this one's change would be read as their own.
+    from.inside = [];
+    for (const { master: outer, name: outerName } of sources) {
+      const text = mainText(outer);
+      if (outer === master || !text.includes(`${INSTANCE}="${name}"`)) continue;
+      const after = nowIn(text);
+      if (after === text) continue;
+      from.inside.push({ master: outer, before: text, after });
+      leave(outer, outerName, text);
+      outer.writtenFrom = after;
+    }
+    if (!n) layNew({ from }); // none followed (held, or its own change covers it): an undo past here still says which version the others show
     // Said once per save, for a change made by hand; never for a model's (C6).
     const last = state.history.slice(0, state.done).findLast((x) => x.screen === master && !x.followed);
     if (n && !BY_MODEL.test(last?.label || "")) said.push(`Also changed in ${n} ${n === 1 ? "instance" : "instances"} of ${f.component}.`);
@@ -3028,56 +3552,51 @@ function writeOutComponents() {
     if (!master) continue;
     let n = 0;
     for (const other of state.screens) {
-      if (other === master) continue;
+      if (other === master || gives.has(other)) continue;
       let changed = false;
       for (const wrap of instancesIn(other.doc, f.component)) {
         const value = wrap.getAttribute(VARIANT_ATTR);
         if (value == null || (set && !shownOption(set, value).gone) || wrap.parentElement?.closest(`[${INSTANCE}]`) || hasOwnContent(wrap, master.doc.body)) continue;
         const id = idOf(other, wrap) || (snapshot(other, wrap), idOf(other, wrap)), snap = snapshot(other, wrap), copy = wrap.cloneNode(true);
         copy.removeAttribute(VARIANT_ATTR);
-        const put = fillInstance(copy, master.doc.body, overridesOf(wrap, null)).el;
+        const shows = shownAt.get(wrap); // against the version it shows, where known: what is stored on it may be undone since, or typed since
+        const put = fillInstance(copy, master.doc.body, overridesOf(wrap, typeof shows === "string" ? bodyOfText(shows) : null)).el;
         wrap.replaceWith(put); sameId(other, wrap, put); staysPicked(other, wrap, [], put);
-        state.history.length = state.done;
-        state.history.push({ screen: other, id, before: snap, after: snapshot(other, put), label: `Followed ${f.component}`, group: own, followed: true });
-        state.done++; changed = true; n++;
+        wrote({ screen: other, id, before: snap, after: snapshot(other, put) });
+        changed = true; n++;
       }
       if (changed) { other.layers = null; stampLayers(other, true); other.layers = null; other.touched = true; refresh(other, null, false, true); }
     }
     if (n) said.push(SET_WORDS.backToDefault(n, f.component, set ? set.props[0].options[0].value : DEFAULT_VARIANT));
   }
-  // The two passes below write each instance's changes down on the screen as it stands, with no step. ⌘Z puts back only the layer of its
-  // step, so what is written here stays on the screen, for the next save. A record worked out from the layers alone is noted in
-  // screen.ownRecords, and a frame's copy leaves it out (frames.js, swapNoscripts); one with a part of an older record in it isn't noted.
-  const record = (screen, wrap, body) => {
-    const was = wrap.getAttribute(OVERRIDES), text = (o) => (Object.keys(o).length ? JSON.stringify(o) : null), now = text(overridesOf(wrap, body));
-    if (now === was) return;
-    if (now === null) return void wrap.removeAttribute(OVERRIDES);
-    wrap.setAttribute(OVERRIDES, "{}");
-    if (text(overridesOf(wrap, body)) === now && wrap.hasAttribute(LAYER)) (screen.ownRecords ||= new Set()).add(`${wrap.getAttribute(LAYER)} ${now}`);
-    wrap.setAttribute(OVERRIDES, now);
-  };
+  if (!recordOnly) followOlder(gives, lostAt, passed);
   // Every instance saved now says what it changes on its component (its overrides), against the component as its instances
   // were written from: what the Claude canvas draws an instance from, and what a file opened again writes it out from. One
   // showing a variant, against that variant's frame (§4.5).
+  // A component to be saved goes with what its instances have of their own, on a screen with nothing to save too. After a ⌘Z such a screen can be
+  // the file's text again while the component is another: a word that was the component's as saved is the designer's own now, and not stored it
+  // was the component's at the next open (found fault, lost work, 2026-12-24).
+  // What is stored may say the same in an older form (a whole style, another order): on a screen with nothing to save it stands as it is, or a
+  // screen nobody touched was saved again, as the designer's own. One this page wrote itself is in the form of now: another text is another meaning.
+  const alike = (screen, wrap, body) => {
+    const says = (el) => JSON.stringify(overridesOf(el, body)), now = says(wrap), has = wrap.getAttribute(OVERRIDES);
+    return now === (has ?? "{}") || (!screen.ownRecords?.has(`${wrap.getAttribute(LAYER)} ${has}`) && says(fillInstance(wrap.cloneNode(true), body, overridesOf(wrap, null)).el) === now);
+  };
   for (const { master, name, shows } of writeSources()) {
     const f = { component: name };
     if (!master || written.has(master)) continue; // written out above, overrides and all
-    if (recordOnly) { // nothing was written out above; a component to be written goes with what its instances have of their own
-      for (const other of state.screens) if (other !== master && (stillUnsaved(other) || stillUnsaved(master))) for (const wrap of instancesIn(other.doc, name).filter(shows)) {
-        const body = fromBodyIn(other, master);
-        if (wrap.parentElement?.closest(`[${INSTANCE}]`) || hasOwnContent(wrap, body)) continue;
-        const own = JSON.stringify(ownIn(wrap, body, master.doc.body)); // without what an instance inside it took from its own component
-        if (own === JSON.stringify(overridesOf(wrap, body))) record(other, wrap, body); else if (own === "{}") wrap.removeAttribute(OVERRIDES); else wrap.setAttribute(OVERRIDES, own);
-      }
-      continue;
-    }
+    const goes = stillUnsaved(master);
     for (const other of state.screens) {
-      if (other === master || !other.touched || [other.saved, other.openedAs].includes(serialize(other))) continue;
+      if (other === master || gives.has(other)) continue;
+      const toSave = stillUnsaved(other);
+      if (!toSave && !goes) continue;
       for (const wrap of instancesIn(other.doc, f.component).filter(shows)) {
-        if (wrap.parentElement?.closest(`[${INSTANCE}]`) || hasOwnContent(wrap, fromBody(master))) continue; // its own data-bk-overrides kept as written
-        // An instance inside it, written out above in the component and here alike, is no change of this one's: read as the component is now.
-        if (master.touched && wrap.querySelector(`[${INSTANCE}]`)) { record(other, wrap, master.doc.body); continue; }
-        record(other, wrap, fromBody(master));
+        const body = recordOnly ? fromBodyIn(other, master, wrap) : fromBody(master); // the version it shows: nothing has followed behind another tab
+        if (wrap.parentElement?.closest(`[${INSTANCE}]`) || hasOwnContent(wrap, body)) continue; // its own data-bk-overrides kept as written
+        const was = wrap.getAttribute(OVERRIDES), asks = toSave && theirs.has(other), same = !asks && alike(other, wrap, body);
+        if (!toSave && same) continue;
+        record(other, wrap, body);
+        if (!asks && !same && wrap.getAttribute(OVERRIDES) !== was) { other.touched = true; theirs.add(other); } // the designer's own, not a follow
       }
     }
   }
@@ -3086,17 +3605,50 @@ function writeOutComponents() {
   // from the file's copy with its own changes kept. Without it a first insert with a choice in the Insert card's foot was refused
   // at the save, and a choice made in Design's Properties went back at the next open (found fault, 2026-12-22, check-library rows 3, 6).
   for (const other of state.screens) {
-    if (!other.touched || [other.saved, other.openedAs].includes(serialize(other))) continue;
+    if (gives.has(other) || !stillUnsaved(other)) continue;
     for (const wrap of other.doc.querySelectorAll(`[${INSTANCE}][${SRC}="system"]`)) {
       const main = systemSavedMain(wrap), body = main && systemBodyOf(main.markup);
       if (!body || wrap.parentElement?.closest(`[${INSTANCE}]`) || hasOwnContent(wrap, body)) continue; // its own layers inside: kept as written (D4)
       record(other, wrap, body);
     }
   }
+  // One left as written stores what changed on its keyed parts since its screen was last saved, its layers and the rest of it untouched
+  // (heldOverrides): the Claude canvas draws it from this, and a word typed on it must not be the older one there.
+  for (const other of state.screens) {
+    if (gives.has(other) || !stillUnsaved(other)) continue;
+    let was = null, disk = null;
+    for (const wrap of instancesIn(other.doc)) {
+      if (wrap.parentElement?.closest(`[${INSTANCE}]`)) continue;
+      const system = wrap.hasAttribute(SRC), main = system ? systemSavedMain(wrap) : sourceOf(wrap), body = !main || main === other ? null : system ? systemBodyOf(main.markup) : main.doc.body; // a main changed in this save: as it is saved now
+      if (!body || !hasOwnContent(wrap, body)) continue;
+      was ||= new DOMParser().parseFromString(other.storedAs ?? other.saved ?? "", "text/html");
+      const o = heldStore(wrap, was, body);
+      if (!o) continue;
+      if (Object.keys(o).length && wrap.hasAttribute(LAYER)) { // noted as record's are, when its layers and its saved self alone give it
+        wrap.setAttribute(OVERRIDES, "{}"); // its self on the disk: storedAs has what a refused save stored, and a copy stands as it was put in, an older record in each
+        const saved = other.storedAs == null ? was : (disk ||= new DOMParser().parseFromString(other.saved ?? "", "text/html"));
+        if (JSON.stringify(heldStore(wrap, saved, body, true) ?? {}) === JSON.stringify(o)) (other.ownRecords ||= new Set()).add(`${wrap.getAttribute(LAYER)} ${JSON.stringify(o)}`);
+      }
+      storeOwn(wrap, o);
+    }
+    other.storedAs = serialize(other); // stored is shown here now: what the next one is read against, though this save fails
+    if (!theirs.has(other)) other.followed = other.storedAs; // changed by following alone
+  }
+  // All of a save's steps are undone and redone at one place, so each says the version its instance shows at the save's end. One that said the
+  // version it had itself written had a ⇧⌘Z put the instance back there, where their word is the component's, and the next save took it.
+  const byId = new Map();
+  for (const [x, id] of outs) {
+    if (!byId.has(x.screen)) byId.set(x.screen, new Map([...x.screen.doc.querySelectorAll(`[${INSTANCE}]`)].map((n) => [x.screen.ids.get(n), n])));
+    const el = byId.get(x.screen).get(id), no = el ? snapshot.shows(x.screen, el) : null;
+    if (no === null) continue;
+    x.after = x.after.replace(SHOWS_MARK, ` data-bk-shows="${no}"`); // one mark: on the instance itself
+    if (x.around && shownAt.has(el)) x.around = [x.around[0], shownAt.get(el)];
+  }
   if (recordOnly) return;
   // None of this draws a screen: one covered for what stood on an instance before, and clean now, is shown (no card outlives its cause).
-  for (const it of canvas.items) if (it.frame.stuck === "code" && !whyNotDrawn(it.frame.screen, it.frame.theme)) renderFrame(it.frame);
+  if (!state.behind) for (const it of canvas.items) if (it.frame.stuck === "code" && !whyNotDrawn(it.frame.screen, it.frame.theme)) renderFrame(it.frame);
   // Said once per instance in a session (Q2): the ones that keep the older form because their wrap has a style or class of its own.
+  if (state.behind) return; // nothing said, and nothing counted as said
   const fresh = [...keptOlder].filter((k) => !olderSaid.has(k));
   for (const k of fresh) olderSaid.add(k);
   const byName = new Map();
@@ -3114,7 +3666,7 @@ async function sectionChange(url, body, done) { return written(sectionChangeNow(
 async function sectionChangeNow(url, body, done) { // read the file again after: what is unsaved is saved first
   if (unsaved().length) await save({ auto: true });
   const refused = refusedIn(state.screens);
-  if (refused.length) return notify(`“${screenLabel(refused[0])}” isn’t saved, so nothing was changed. ${whyHere(refused[0])}`, ["⌘Z", "Undo"]); // as pageChange (#39 §2)
+  if (refused.length) return notify(`“${screenLabel(refused[0])}” isn’t saved, so nothing was changed. ${refusedWhy(refused[0])}`, ["⌘Z", "Undo"]); // as pageChange (#39 §2)
   const flow = state.flow, res = await post(url, { flow, page: state.page, ...body });
   if (!res.ok) return notify(`It could not be done: ${await refusal(res)}`);
   const out = await res.json();
@@ -3280,7 +3832,7 @@ function createOff(sel = state.sel) {
   if (!el) return frameOf(screen.file) ? "" : CREATE_WORDS.screen;
   if (sel.item.frame.stuck) return coded(sel.item.frame) ? codeLayer(sel.item.frame) : reloading(sel.item.frame) ? RELOAD_LAYER : STUCK_LAYER;
   if (isDrawn(el)) return CREATE_WORDS.drawn;
-  const part = el.parentElement?.closest(`[${INSTANCE}]`);
+  const part = nestedPart(el) || el.parentElement?.closest(`[${INSTANCE}]`);
   if (part) return PART_OF(part.getAttribute(INSTANCE));
   if (el.parentElement === screen.doc.body) return CREATE_WORDS.root;
   const own = frameOf(screen.file)?.component;
@@ -3339,7 +3891,7 @@ async function createFromLayer(item, screen, el) {
     const size = (v) => Math.max(40, Math.min(4000, Math.round(v || 0)));
     const page = pageOfFile(screen.file) || shownPage(), before = new Set(page.sections.map((x) => x.id));
     if (unsaved().length) await save({ auto: true }); // the file is read again below: what is unsaved is saved first, as Add frame does
-    if (refusedIn(state.screens).length) return void notify(`“${screenLabel(refusedIn(state.screens)[0])}” isn’t saved, so nothing was changed. ${whyHere(refusedIn(state.screens)[0])}`);
+    if (refusedIn(state.screens).length) return void notify(`“${screenLabel(refusedIn(state.screens)[0])}” isn’t saved, so nothing was changed. ${refusedWhy(refusedIn(state.screens)[0])}`);
     let res = await post("/api/frame/create", { flow, page: page.id, title: COMPONENTS_TITLE, name, width: size(box?.width), height: size(box?.height) }).catch(() => null);
     if (!res) return void notify(CREATE_WORDS.gone);
     if (!res.ok) return void notify(`${name} wasn’t made: ${await refusal(res)}`);
@@ -3422,6 +3974,8 @@ async function componentSet(step, forward) {
       if (res.ok) { page.sections = page.sections.filter((x) => x.id !== step.madeSection.id); build({ still: true }); renderLeft(); }
     }
     for (const e of [...step.edits].reverse()) refresh(e.screen, putBack(e.screen, e.id, e.before), false, e.followed || false);
+    // What the save before it wrote out on the instance is gone with it: left over the step under, the next ⌘Z would put it in the layer's place. next: laid by this undo, an earlier try of it too.
+    const at = standsAt(); if (at.over) at.over = at.over.filter((o) => o.next !== step || !step.edits.some((e) => e.screen === o.screen && (e.id === o.id || ![...o.screen.doc.querySelectorAll("*")].some((n) => o.screen.ids.get(n) === o.id))));
   } else {
     if (step.madeSection && page && !page.sections.some((x) => x.id === step.madeSection.id)) {
       const res = await post("/api/section/create", { flow: state.flow, page: step.page, title: step.madeSection.title, id: step.madeSection.id });
@@ -3445,16 +3999,19 @@ const REPLACE_WORDS = {
   many: (n, name) => `Replace ${n} layers with ${name}`,
   done: (n, name) => (n === 1 ? `Replaced with ${name}.` : `Replaced ${n} layers with ${name}.`),
   lost: (n, name) => (n === 1 ? `1 part wasn’t kept: ${name} has nothing in its place.` : `${n} parts weren’t kept: ${name} has nothing in their place.`),
+  // One left as written replaced by its own component (ux, §4.4): what it showed is kept as its own, the component's older words with the
+  // designer's, since nothing tells them apart.
+  kept: (n, name) => (n === 1 ? `It keeps the words and styles it showed. Reset puts back ${name}’s, and yours go too.` : `They keep the words and styles they showed. Reset puts back ${name}’s, and yours go too.`),
 };
 /** What Replace acts on: the selected layers, or the one selected. */
 const replaceTargets = () => (state.multi?.length > 1 ? state.multi : state.sel ? [state.sel] : []);
 /** The components a list of layers can be replaced with, sorted by name: not one that would hold itself (a layer in its own main,
  *  or in a main it holds), nor the one every selected layer is already an instance of (a design system's component of the same name,
- *  SRC, is another one). */
+ *  SRC, is another one; one with its own layers inside can be made an instance of it again, as its section says). */
 function pickable(list = replaceTargets()) {
   return componentFrames().filter((f) => {
     const master = state.screens.find((s) => s.file === f.file);
-    if (!master || list.every((m) => m.el?.getAttribute(INSTANCE) === f.component && !m.el.hasAttribute("data-bk-src"))) return false;
+    if (!master || list.every((m) => m.el?.getAttribute(INSTANCE) === f.component && !m.el.hasAttribute("data-bk-src") && !hasOwnContent(m.el, fromBodyIn(m.item.frame.screen, master)))) return false;
     return !list.some((m) => { const own = frameOf(m.item.frame.screen.file)?.component; return own && (own === f.component || componentsHeld(master.doc.body).has(own)); });
   }).sort((a, b) => a.component.localeCompare(b.component));
 }
@@ -3466,7 +4023,7 @@ function replaceOff(list = replaceTargets()) {
     if (!m.el) return REPLACE_WORDS.whole;
     if (m.item.frame.stuck) return coded(m.item.frame) ? codeLayer(m.item.frame) : reloading(m.item.frame) ? RELOAD_LAYER : STUCK_LAYER;
     if (isDrawn(m.el)) return CREATE_WORDS.drawn;
-    const part = m.el.parentElement?.closest(`[${INSTANCE}]`);
+    const part = nestedPart(m.el) || m.el.parentElement?.closest(`[${INSTANCE}]`);
     if (part) return PART_OF(part.getAttribute(INSTANCE));
     if (m.el.parentElement === m.item.frame.screen.doc.body) return CREATE_WORDS.root;
   }
@@ -3519,18 +4076,18 @@ function replaceWith(name, list = replaceTargets()) {
   if (why) return void notify(why);
   const master = componentNamed(name);
   if (!master || !pickable(list).some((f) => f.component === name)) return;
-  const body = master.writtenFrom != null ? fromBody(master) : savedBody(master), group = Date.now() + Math.random(), from = state.done, keep = list.map((m) => ({ item: m.item, id: idOf(m.item.frame.screen, m.el) }));
+  const group = Date.now() + Math.random(), from = state.done, keep = list.map((m) => ({ item: m.item, id: idOf(m.item.frame.screen, m.el) }));
   const b = (batch = { screens: new Set(), states: 0 });
-  let lost = 0, done = 0;
+  let lost = 0, done = 0, kept = 0; // kept: left as written, of this component, and replaced with something of its own kept
   try {
     for (const { item, el } of list) {
-      const screen = item.frame.screen, layer = findLayer(layersOf(screen), el)?.name || el.localName, made = asInstanceOf(el, body, name);
-      if (replace(screen, el, made.el, REPLACE_WORDS.one(layer, name), made.el, group)) { done++; lost += made.lost; }
+      const screen = item.frame.screen, body = fromBodyIn(screen, master), layer = findLayer(layersOf(screen), el)?.name || el.localName, held = el.getAttribute(INSTANCE) === name && !el.hasAttribute("data-bk-src") && hasOwnContent(el, body), made = asInstanceOf(el, body, name);
+      if (replace(screen, el, made.el, REPLACE_WORDS.one(layer, name), made.el, group)) { done++; lost += made.lost; if (held && made.el.hasAttribute(OVERRIDES)) kept++; }
     }
   } finally { batch = null; }
   if (!done) return;
   if (done > 1) for (const st of state.history.slice(from, state.done)) if (!st.followed) st.label = REPLACE_WORDS.many(done, name);
-  notify([REPLACE_WORDS.done(done, name), lost ? REPLACE_WORDS.lost(lost, name) : "", b.states ? alsoIn(b.states) : ""].filter(Boolean).join(" "), ["⌘Z", "Undo"]);
+  notify([REPLACE_WORDS.done(done, name), lost ? REPLACE_WORDS.lost(lost, name) : "", kept ? REPLACE_WORDS.kept(kept, name) : "", b.states ? alsoIn(b.states) : ""].filter(Boolean).join(" "), ["⌘Z", "Undo"]);
   Promise.all([...b.screens].map((s) => refresh(s, null, false, true))).then(() => {
     const els = keep.map(({ item, id }) => { const n = [...item.frame.screen.doc.querySelectorAll("*")].find((x) => item.frame.screen.ids.get(x) === id); return n && { item, el: n }; }).filter(Boolean);
     if (els.length > 1) setMany(els); else if (els.length) select(els[0].item, els[0].el);
@@ -3949,13 +4506,19 @@ function build(opts = {}) {
 // edit destroyed (a removed part's own attributes). Frames of the screen re-render from source.
 const idOf = (screen, el) => screen.ids.get(el);
 
+const previewed = new Set(); // screens a colour being dragged was drawn on, and not drawn from their document since
+/** A colour drawn on these for a moment, whose write was refused (edit): they are drawn from their document again, so the canvas never
+ *  shows what wasn't written. One that was written is drawn again already. */
+function drawnBack(screens) { for (const s of screens) if (previewed.delete(s)) Promise.all(canvas.items.filter((it) => it.frame.screen === s).map((it) => renderFrame(it.frame))).then(followLayers); }
 async function refresh(screen, el, prefer = false, quiet = false) { // quiet: drawn again, the selection left where it is; "model": a change the model made
   if (batch) return void batch.screens.add(screen); // several layers changed together: drawn once, when they all are (together)
+  if (drawOnce) return void askDraw(screen, [el, prefer, quiet]);
   state.refreshing = (state.refreshing || 0) + 1; // lets app/check.mjs wait for the re-render
   try { await rerender(screen, el, prefer, quiet); } finally { state.refreshing--; syncFindingRows(); placeMarkers(); tellRemotePictures([screen], true); } // a finding's layer may have gone, or its review gone out of date: its dots leave (C2 step 2, §6), and come back on an undo
 }
 
 async function rerender(screen, el, prefer, quiet) {
+  previewed.delete(screen);
   if (typing?.screen === screen) commitEdit(); // its frame is drawn again: what was typed is written first
   fillPlaceholders(screen);
   screen.layers = null;
@@ -3996,8 +4559,39 @@ const alsoIn = (n) => `Also changed in ${n} other ${n === 1 ? "state" : "states"
 // own Icons section as before through asPart; any other edit of such a layer is refused here, with the words arrange says, whatever
 // control asked (F6). A text in it, and what is part of its words, edits as before.
 const PART_OF = (name) => `This is part of ${name}. Change it on ${name}.`;
-/** The instance a layer is part of (not the instance itself, and not a text in it), or null. */
-const partOfInstance = (el) => (el && !textOf(el) && el.parentElement?.closest(`[${INSTANCE}]`)) || null;
+/** The instance a layer is part of (not the instance itself, and not a text in it), or null: of one inside another, the outer one, which
+ *  is where the designer changes it. */
+const partOfInstance = (el) => { let out = null; if (el && !textOf(el)) for (let n = el.parentElement?.closest(`[${INSTANCE}]`); n; n = n.parentElement?.closest(`[${INSTANCE}]`)) out = n; return out; };
+/** The outermost instance around a layer of an instance that sits inside another, a text included, or null: where the designer changes its
+ *  component, and what stores its words, link, class, colour and other attributes (data-bk-overrides, keyed “the inner one's key/its own key”).
+ *  By hand it takes what a layer of any instance takes (C17, C24); what the outer one can't store is refused with the reason (keptInside). A
+ *  model's change there is taken the same way, and what can't be stored put back (NESTED_WORDS). */
+const nestedPart = (el) => { let out = null; const own = el && ownerOf(el); if (own) for (let n = own.parentElement?.closest(`[${INSTANCE}]`); n; n = n.parentElement?.closest(`[${INSTANCE}]`)) out = n; return out; };
+/** The instances inside other instances, around el and in it, with what each holds (words, attributes, links) and how it is built, as an edit
+ *  begins. Not their own elements: the outer one stores those as its own layers. */
+function nestedHeld(el) {
+  const all = [...el.querySelectorAll(`[${INSTANCE}]`)];
+  for (let n = el.closest(`[${INSTANCE}]`); n; n = n.parentElement?.closest(`[${INSTANCE}]`)) all.push(n);
+  return all.filter((n) => partOf(n)).map((n) => [n, heldIn(n), shapeIn(n), n.cloneNode(true)]);
+}
+const partOf = (n) => n.parentElement?.closest(`[${INSTANCE}]`) || null;
+const heldIn = (n) => JSON.stringify([...n.querySelectorAll("*")].map((c) => [[...c.childNodes].filter((x) => x.nodeType === 3).map((x) => x.data).join("\n"), [...c.attributes].filter((a) => a.name !== LAYER && a.name !== OVERRIDES).map((a) => [a.name, a.value])]));
+/** Whether what an edit changed in one inside another is there at the next open: filled as that open fills the outermost one, with what a save
+ *  stores of it now (overridesOf), each layer that reads otherwise than before the edit (was: a copy), or is gone, is the same there. What differed
+ *  already is not the edit's. One that holds layers of its own, or whose component isn't in the file, is never filled; a design system's with
+ *  nothing stored (lookAsWritten) is, once a save stores a change on it. */
+function keptInside(screen, n, was) {
+  const way = []; let top = n;
+  for (; partOf(top); top = partOf(top)) way.unshift(top.getAttribute(OF));
+  if (isPlaceholder(top)) return true;
+  const system = top.hasAttribute(SRC), main = system ? systemSavedMain(top) : sourceOf(top), body = !main || main === screen ? null : system ? systemBodyOf(main.markup) : fromBodyIn(screen, main, top);
+  if (!body || hasOwnContent(top, body)) return true;
+  let at = fillInstance(top.cloneNode(true), body, overridesOf(top, body)).el;
+  for (const key of way) at = at && [...at.querySelectorAll(`[${INSTANCE}]`)].find((x) => partOf(x) === at && x.getAttribute(OF) === key);
+  if (!at) return false;
+  const kept = innerLooks(at), before = innerLooks(was), now = innerLooks(n);
+  return [...new Set([...before.keys(), ...now.keys()])].every((k) => now.get(k) === before.get(k) || now.get(k) === kept.get(k)); // one taken out too
+}
 /** The texts among layers, the outermost, not into an instance inside: what an instance's layers were before Q1. */
 const textsOf = (list) => list.flatMap((l) => (l.instance ? [] : l.isText ? [l] : textsOf(l.children)));
 let partWrite = false;
@@ -4034,7 +4628,8 @@ function putBackInPlace(screen, el, html) {
   t.innerHTML = html.replace(/^<body\b/i, "<div").replace(/<\/body>$/i, "</div>");
   const copy = t.content.firstElementChild;
   for (const n of copy.querySelectorAll("[data-bk-id]")) { screen.ids.set(n, n.getAttribute("data-bk-id")); n.removeAttribute("data-bk-id"); }
-  copy.removeAttribute("data-bk-id");
+  copy.removeAttribute("data-bk-id"); copy.removeAttribute("data-bk-shows");
+  for (const n of copy.querySelectorAll("[data-bk-shows]")) { snapshot.shown(n, n.getAttribute("data-bk-shows"), screen); n.removeAttribute("data-bk-shows"); }
   for (const a of [...el.attributes]) el.removeAttribute(a.name);
   for (const a of [...copy.attributes]) el.setAttribute(a.name, a.value);
   el.replaceChildren(...copy.childNodes);
@@ -4044,6 +4639,7 @@ function putBackInPlace(screen, el, html) {
 }
 const asPart = (run) => { partWrite = true; try { return run(); } finally { partWrite = false; } };
 const linkEdit = (...args) => (state.host ? void notify(HOST_SAYS.prototype) : asPart(() => edit(...args))); // no links on a design system's component (§3.4)
+const instancesOn = (el) => (el.hasAttribute(INSTANCE) ? 1 : 0) + el.querySelectorAll(`[${INSTANCE}]`).length;
 function edit(screen, el, label, change, then = null, quiet = false) { // returns the redraw, when there was a change
   if (outsideScreen(el)) return void refuseDrawn(el); // a part the system's script drew, or what holds it: nothing is written, no step (C15)
   if (state.host) { const off = hostOff(screen, el); if (off) return void notify(off); } // a design system's component: only its main, and only where the system can be changed (§4)
@@ -4051,12 +4647,15 @@ function edit(screen, el, label, change, then = null, quiet = false) { // return
   const part = !partWrite && partOfInstance(el);
   if (part) return void notify(PART_OF(part.getAttribute(INSTANCE)));
   if (typing?.screen === screen) commitEdit(); // a text being edited on this screen is written first
-  const id = idOf(screen, el), was = el.outerHTML, before = snapshot(screen, el), shape = !partWrite && shapesAround(screen, el);
+  const inner = !state.host ? nestedHeld(el) : [];
+  const id = idOf(screen, el), was = el.outerHTML, before = snapshot(screen, el), had = instancesOn(el), shape = !partWrite && shapesAround(screen, el);
   const anchor = el.closest(`[${LAYER}]`), anchorId = anchor?.getAttribute(LAYER), anchorWas = anchor?.outerHTML, group = editGroup || Date.now() + Math.random();
   try { change(); } catch (e) { notify(e.message); return; }
   if (el.outerHTML === was) return;
-  const broke = shape && shapeBroken(screen, shape);
+  const kept = inner.find(([n, was, shape, copy]) => screen.doc.contains(n) && partOf(n) && heldIn(n) !== was && (shapeIn(n) !== shape || !keptInside(screen, n, copy)))?.[0]; // still inside another one, and changed in a way that one can't store
+  const broke = kept ? PART_OF((nestedPart(kept.firstElementChild) || partOf(kept)).getAttribute(INSTANCE)) : shape && shapeBroken(screen, shape);
   if (broke) { putBackInPlace(screen, el, before); return void notify(broke); } // nothing written, no step (ux's instance root ruling 4; Q-b)
+  copiesShow(screen, el, had);
   // A layer the change added is named before "after" is taken, so a redo puts it back with that id, not another (C4 part 5).
   screen.layers = null; stampLayers(screen, true); screen.layers = null;
   state.history.length = state.done;
@@ -4080,10 +4679,10 @@ const manyLayers = () => state.multi?.length > 1 && state.multi.every((m) => m.e
 /** Which layers are selected, by screen and id: the same after a redraw that put new elements back. */
 const manyKey = () => (manyLayers() ? state.multi.map((m) => `${m.item.frame.screen.file}|${idOf(m.item.frame.screen, m.el)}`).join() : null);
 function together(run, naming = true, after = null) { // naming: false for an undo or a redo, whose steps are named already; words, the change's name
-  // after: what is selected once it ran, in place of the layers selected now ([{ item, id }], filled by run at the latest): the
+  // after: what is selected once it ran, in place of the layers selected now ([{ item, id, el }], filled by run at the latest): the
   // several-layer arrange keys and their undo and redo (§4 of canvas-next-specs.md), also from one layer selected.
   if (batch || (!after && !manyLayers())) return run(); // one layer: as ever
-  const from = state.multi, keep = after || from.map((m) => ({ item: m.item, id: idOf(m.item.frame.screen, m.el) }));
+  const from = state.multi, keep = after || from.map((m) => ({ item: m.item, id: idOf(m.item.frame.screen, m.el), el: m.el }));
   const names = (after ? [] : from).map((m) => findLayer(layersOf(m.item.frame.screen), m.el)?.name || "").sort((a, b) => b.length - a.length);
   const group = editGroup, start = state.done, b = (batch = { screens: new Set(), states: 0 });
   editGroup ||= Date.now() + Math.random();
@@ -4102,30 +4701,49 @@ function together(run, naming = true, after = null) { // naming: false for an un
     if (state.multi !== from) return; // the designer chose something else meanwhile
     const byId = new Map();
     for (const s of new Set(keep.map((k) => k.item.frame.screen))) { const ids = new Map(); for (const n of s.doc.querySelectorAll("*")) { const id = s.ids.get(n); if (id) ids.set(id, n); } byId.set(s, ids); }
-    setMany(keep.map(({ item, id }) => { const n = byId.get(item.frame.screen).get(id) || item.frame.screen.drawnIds?.get(id); return n && { item, el: layerEl(item.frame.screen, n) }; }).filter((m) => m?.el)); // a drawn part by its address (C15): it stays selected
+    setMany(keep.map(({ item, id, el }) => { const screen = item.frame.screen, n = byId.get(screen).get(id) || nowOn(screen, el) || screen.drawnIds?.get(id); return n && { item, el: layerEl(screen, n) }; }).filter((m) => m?.el)); // a part of an instance written out meanwhile has another id (nowOn); a drawn part by its address (C15): it stays selected
   });
 }
 
 /** Replace a source element with another and record it. The new element takes over the id,
  *  so undo finds it. `then` is what to select: the new element, or null for the frame. */
 function replace(screen, el, next, label, then = next, group = Date.now() + Math.random(), by = null) { // by "model": the selection stays the designer's
+  nestedNow = [];
   if (state.host) { const off = hostOff(screen, el); if (off) return void notify(off); } // as edit (§4)
   if (outsideScreen(el)) return void refuseDrawn(el); // C15: never written
   if (!(el = nowOn(screen, el))) return void layerLost(); // as edit
+  const nested = by !== "model" && !state.host && nestedPart(el);
+  if (nested && shapeOf(next) !== shapeOf(el)) return void notify(PART_OF(nested.getAttribute(INSTANCE))); // its words and attributes alone (C24)
   if (typing?.screen === screen) commitEdit(); // a text being edited on this screen is written first
   if (next.outerHTML === el.outerHTML) return false;
+  const insides = by === "model" && !state.host ? nestedBefore(el) : null;
+  const states = by === "model" && !state.host && state.screens.filter((s) => slugOf(s.file) === slugOf(screen.file)), had = states ? new Set(leftAsWritten(states).map(leftKey)) : null; // the screens this can change, its states that follow included: what its answer leaves not following is said as the request ends (sayLeft)
   const before = snapshot(screen, el), id = idOf(screen, el); // the snapshot first: it gives an element its id when it has none yet (a screen on another page, never drawn, has none; C2 step 6)
   if (el.hasAttribute(LAYER) && !next.hasAttribute(LAYER)) next.setAttribute(LAYER, el.getAttribute(LAYER)); // what replaces a layer is that layer
   const anchor = el.closest(`[${LAYER}]`), anchorId = anchor?.getAttribute(LAYER), anchorWas = anchor?.outerHTML;
   screen.ids.set(next, id);
+  if (by === "model") carryShown(screen, el, next); // by hand it is written from the component as the others here show it
+  const held = nested ? nestedHeld(el) : [];
   el.replaceWith(next);
+  if (held.some(([n, was, , copy]) => screen.doc.contains(n) && heldIn(n) !== was && !keptInside(screen, n, copy))) { next.replaceWith(el); return void notify(PART_OF(nested.getAttribute(INSTANCE))); } // as edit: a text that holds a layer beside its words
+  if (by === "model" && !state.host) keyParts(screen, next, el); // an answer that repeats an instance and leaves a key out, before what is put back inside it is judged
+  if (insides) {
+    const at = next.parentElement, key = next.getAttribute(OF);
+    nestedBack.push(...(nestedNow = putNestedBack(screen, next, insides)));
+    const now = next.parentElement === at ? next : [...at.children].find((c) => screen.ids.get(c) === id) || [...at.children].find((c) => c.getAttribute(OF) === key); // a layer the answer gave another tag: its component's is there again
+    if (now && now !== next) { screen.ids.set(now, id); if (then === next) then = now; next = now; }
+  }
+  if (insides && next.outerHTML === el.outerHTML) { next.replaceWith(el); return false; } // an empty one that was its own again (ownOnes)
+  if (nestedNow.length && JSON.stringify([next, ...next.querySelectorAll("*")].map(lookOf)) === JSON.stringify([el, ...el.querySelectorAll("*")].map(lookOf))) { next.replaceWith(el); return false; } // that was all of it: nothing written, no step
   if (by === "model") staysPicked(screen, el, [], next); // the layer selected in what the answer repeats stays the designer's (C6)
   screen.layers = null; stampLayers(screen, true); screen.layers = null; // named before "after" is taken, as in edit (C4 part 5)
   state.history.length = state.done;
-  state.history.push({ screen, id, before, after: snapshot(screen, next), label, group });
+  state.history.push({ screen, id, before, after: snapshot(screen, next), label, group, ...(by === "model" ? { byModel: true } : {}) }); // a model's, whatever its label (a planner's link reads as one made by hand): redoLost
   state.done++;
   const n = follow(screen, anchorId, anchorWas, group);
   if (n) batch ? (batch.states += n) : notify(alsoIn(n));
+  if (had && [next, ...next.querySelectorAll(`[${INSTANCE}]`)].some(isPlaceholder)) for (const s of states) if (fillPlaceholders(s)) s.layers = null; // an instance the answer put inside another holds layers once it is filled, and that one stops following: told from what stands there, not from the empty place
+  if (had) leftByModel.push(...leftAsWritten(states).filter((p) => !had.has(leftKey(p))).map((p) => ({ ...p, flow: state.flow })));
   refresh(screen, then, true, by === "model" ? "model" : false);
   return true;
 }
@@ -4133,16 +4751,75 @@ function replace(screen, el, next, label, then = next, group = Date.now() + Math
 /** POST JSON to the server as this page: with the per-run token only our origin can read. */
 const ASKS_A_MODEL = ["/api/prompt", "/api/prompt/many", "/api/repair", "/api/critique", "/api/brief", "/api/build", "/api/build/flow", "/api/system/ask", "/api/file/ask"];
 async function post(url, body, signal, onProgress = null) {
-  session ||= (await getJson("/api/session")).token;
   if (ASKS_A_MODEL.includes(url)) body = { ...body, model: modelChoice(kindOf(url, body)) }; // the model chosen in the composer, with which Claude model and what effort
-  const long = LONG_REQUESTS.includes(url);
+  const long = LONG_REQUESTS.includes(url), text = JSON.stringify(body);
   try {
-    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-baker-token": session, ...(long ? { "x-baker-wait": "1" } : {}) }, body: JSON.stringify(body), signal });
-    const out = long ? await keptAnswer(res, onProgress, ASKS_A_MODEL.includes(url)) : res;
+    const out = await sendOwn(url, async (token) => {
+      const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-baker-token": token, ...(long ? { "x-baker-wait": "1" } : {}) }, body: text, signal });
+      return long ? keptAnswer(res, onProgress, ASKS_A_MODEL.includes(url)) : res;
+    });
     // A model's answer is written only once a free drag's preview is released or put back (CF1-c, D3).
     if (ASKS_A_MODEL.includes(url)) await moveSettled();
     return out;
   } catch (e) { if (e.name !== "AbortError") logToBaker("request failed", `${url}: ${e.message}`); throw e; }
+}
+// Baker's server makes a new token at each start (dev-server.mjs, TOKEN), so after a restart behind the page (a browser, a lost
+// `started`, a restart outside Try Again) every write with the old one is refused, before any work: ownRequest is each route's
+// first line, and its token refusal says so (x-baker-reason: token). The token is read again once; a plain write (RESEND_ONCE)
+// is sent once more, only on a token refusal, only when the token really changed and only to the Baker this page was loaded
+// from: the same files folder (`place`) and the same version (`build`). A request that asks a model, syncs, publishes, exports or
+// deletes is never sent again: its refusal is said and the designer presses again, with the new token (lead, 2026-12-23). What
+// is said is refusal()'s, from `stale`. readToken is the one place app.js takes a token, so nothing it sends ever carries another
+// folder's token, whoever asks first (a save, the chat, the log, a review, a put-back, a restart). model-state.js keeps its own,
+// for the model check only: it writes no file (its 403 rule reads it again).
+const RESEND_ONCE = new Set(["/api/save", "/api/system/save", "/api/system-components/take", "/api/frame/create", "/api/frame/update", "/api/frame/restore", "/api/page/rename", "/api/page/update", "/api/page/restore",
+  "/api/section/create", "/api/section/rename", "/api/flow/device", "/api/flow/place", "/api/comment/add", "/api/comment/resolve", "/api/file/asset", "/api/setup/checklist"]);
+// The Baker this page was loaded from: read at its start, three tries (it served the page a moment before). If none answered, the
+// first read after (a refusal's, or a first send's) becomes it, and nothing is taken or sent on that read (`unknown`): it was
+// compared with nothing. A save and a chat's write (SAVES: the designer's work, kept by the same folder) go through to the same
+// folder whatever the build (F6: the next save writes it); every other route stays refused when the build differs. A build
+// missing on either side is not a different one (lead, 2026-12-23).
+const SAVES = new Set(["/api/save", "/api/system/save", "/api/system-components/take", "/api/chat", "/api/system/chat"]); // the take: a save's first post (names and versions)
+let born = null;
+const bornRead = VIEW || DS_VIEW ? Promise.resolve(null) : (async () => { for (let i = 0; i < 3; i++) { try { return (born ||= await getJson("/api/session")); } catch { await new Promise((r) => setTimeout(r, 300)); } } return null; })();
+let tokenRead = null; // one read of /api/session for the callers that ask together
+let heldAway = ""; // "version": the token held is a newer build's of the same folder, given to SAVES only
+const elsewhere = (was, now) => (!was ? "unknown" : now.place !== was.place ? "folder" : was.build && now.build && was.build !== now.build ? "version" : "");
+/** The token this page sends to `url`; the only place one is taken. The one held, or (none held, or `again`) /api/session read and
+ *  taken only from the Baker this page was loaded from: { token }, else { away: "folder" | "version" | "unknown" | "gone" }. Another
+ *  folder's token is never taken; a newer build's of the same folder is taken but given only to SAVES. A first read that fails
+ *  throws, as the reads it replaces did; with `again` it is "gone" (Baker isn't answering). */
+async function readToken(again = false, url = "") {
+  if (session && !again) return heldAway && !SAVES.has(url) ? { away: heldAway } : { token: session };
+  const read = (tokenRead ||= getJson("/api/session").finally(() => { tokenRead = null; }));
+  const now = again ? await read.catch(() => null) : await read;
+  if (!now || typeof now.token !== "string" || !now.token) return { away: "gone" };
+  const was = born || (await bornRead);
+  if (!was) { // compared with the folder the chat read at the start, when it could: another folder is never taken as this page's Baker
+    if (chatPlace && now.place !== chatPlace) return { away: "folder" };
+    born = now; return { away: "unknown" };
+  }
+  const away = elsewhere(was, now);
+  if (away === "folder") return { away };
+  session = now.token; heldAway = away;
+  return away && !SAVES.has(url) ? { away } : { token: session };
+}
+const ownToken = async (url) => (await readToken(false, url)).token || ""; // "": none given, nothing to send
+const refusedAs = (url, stale) => { const out = new Response("Forbidden", { status: 403 }); Object.defineProperty(out, "url", { value: new URL(url, location.href).href }); out.stale = stale; return out; };
+/** Send as this page: request(token) is sent once, or twice after a token refusal (above). A refusal through keptAnswer (a long
+ *  request) has lost its reason, so a bare 403 “Forbidden” there is read as one too: the token is read again, never resent. */
+async function sendOwn(url, request) {
+  const first = await readToken(false, url);
+  if (!first.token) return refusedAs(url, first.away);
+  let res = await request(first.token);
+  if (res.status !== 403) return res;
+  const marked = res.headers.get("x-baker-reason") === "token";
+  if (!marked && (RESEND_ONCE.has(url) || res.headers.get("x-baker-reason") || (await res.clone().text().catch(() => "")).trim() !== "Forbidden")) return res;
+  const again = await readToken(true, url);
+  if (!again.token || again.token === first.token) return Object.assign(res, { stale: again.away || "same" });
+  if (!marked || !RESEND_ONCE.has(url)) return Object.assign(res, { stale: "same" });
+  res = await request(again.token);
+  return res.status === 403 ? Object.assign(res, { stale: "same" }) : res;
 }
 // Requests that wait on a model or on Claude Code are kept open by the server with a space every few seconds, because
 // WebKit before macOS 15 gives up after 60 seconds without a byte (dev-server.mjs, keptOpen). The real answer is the last
@@ -4171,6 +4848,7 @@ async function keptAnswer(res, onProgress, model = false) {
   if (model && onProgress && a.status === 200 && a.body.includes('"warning"')) { try { const w = JSON.parse(a.body).warning; if (typeof w === "string" && w) onProgress({ warning: w }); } catch {} }
   const out = new Response([204, 205, 304].includes(a.status) ? null : a.body, { status: a.status, headers: { "content-type": String(a.type || "text/plain") } });
   Object.defineProperty(out, "url", { value: res.url });
+  if (typeof a.reason === "string") out.reason = a.reason; // the refusal's key (x-baker-reason in a plain answer)
   return out;
 }
 
@@ -4211,8 +4889,9 @@ function postLog(kind, message, tries = 0) {
   // Where the page was: the file in front by its name in the editor (its folder and file, never an account, D7), a design system, or the view.
   const where = state?.view === "editor" && state.flow ? `file ${state.flow}` : state?.view === "system" ? `design system ${state.system || ""}` : state?.view || "";
   (async () => {
-    session ||= (await getJson("/api/session")).token;
-    await fetch("/api/log", { method: "POST", keepalive: true, headers: { "content-type": "application/json", "x-baker-token": session },
+    const token = await ownToken("/api/log"); // from the Baker this page was loaded from only (readToken)
+    if (!token) return;
+    await fetch("/api/log", { method: "POST", keepalive: true, headers: { "content-type": "application/json", "x-baker-token": token },
       body: JSON.stringify({ kind, message: String(message).slice(0, 2000), where: String(where).slice(0, 200) }) });
   })().catch(() => {});
 }
@@ -4251,9 +4930,40 @@ async function refusal(res) {
   if (res.status === 405) return "Claudesign was updated and needs a restart. Quit Claudesign and open it again.";
   const said = (await res.text()).slice(0, 600).trim();
   logToBaker("refused", `${new URL(res.url, location.href).pathname} ${res.status}: ${said}`);
-  if (res.status === 403 && (!said || said === "Forbidden")) return "This page is out of date. Reload it, then try again.";
-  if (!said || said === "Bad request") return "Claudesign couldn’t read that request. Reload the page, then try again.";
+  if (res.status === 403 && (!said || said === "Forbidden")) return staleWords(res);
+  // With anything unsaved or typed, never advice to reload: the same-folder words, which keep it (Shell, 2026-12-23).
+  if (!said || said === "Bad request") return editsOnScreen() ? staleWords({ url: res.url, stale: "same" }) : "Claudesign couldn’t read that request. Reload the page, then try again.";
   return said;
+}
+/** A refusal for the token (sendOwn's `stale`), in Shell's ux words (lead, 2026-12-23): while anything is unsaved, never advice
+ *  that loses it. `same`: refused, and the token didn't change (or the write was refused again); `folder`, `version`: Baker
+ *  started again on another files folder or as another version, and nothing more is sent there. */
+const STALE_WORDS = {
+  same: { save: "Claudesign didn’t accept this save, so your changes aren’t saved. They’re still on screen. Try again.", none: "Claudesign didn’t accept that. Reload the page, then try again.",
+    edits: "Claudesign didn’t accept that, so it wasn’t done. Your unsaved changes are still on screen. Try again.",
+    typed: "Claudesign didn’t accept that, so it wasn’t done. What you’ve typed is still on screen. Try again." },
+  folder: { edits: "Claudesign started again on another files folder, so this window can’t save there. Your changes are still on screen: copy any you want to keep.", none: "Claudesign started again on another files folder. Reload the page to see it.",
+    typed: "Claudesign started again on another files folder, so this can’t be done until the page is reloaded. Copy anything you’ve typed that you want to keep, then reload." },
+  version: { edits: "Claudesign was updated, so this can’t be done until the page is reloaded. Save your changes first, then reload.", none: "Claudesign was updated. Reload the page to use the new version.",
+    typed: "Claudesign was updated, so this can’t be done until the page is reloaded. Copy anything you’ve typed that you want to keep, then reload." }, // only typed work (editsOnScreen's "typed"): ⌘S can't keep it
+};
+/** Unsaved edits anywhere in this window, by beforeunload's rule: true. Else what a reload would also lose, typed work: a chat
+ *  not yet written or stopped with messages waiting; a comment's words (its screen gone too: Baker said “Your text is kept: place
+ *  it again.”); the prompt's words, files, pages, answers and search question; the new-file page's request and files; a brief
+ *  not yet approved and its answers; a design system chat's box: "typed" (lead, 2026-12-23). Names being typed are not counted.
+ *  Else false. */
+const typedWork = () => chatTimers.size > 0 || chatSaver.heldAny() || !!document.getElementById("comment-text")?.value.trim() || !!document.getElementById("prompt-text")?.value.trim()
+  || attached.length > 0 || !!webPages.held() || !!newFlow?.typed?.() || !!dashboard?.typed?.() || [...systemEditors.values()].some((x) => !!x.typed?.());
+const editsOnScreen = () => [...systemEditors.values()].some((x) => x.dirty()) || unsavedNow().length > 0 || [...sessions].some(([ref, s]) => ref !== state.flow && dirtyIn(s))
+  || (typedWork() && "typed");
+function staleWords(res) {
+  if (res.stale === "gone") return NO_ANSWER; // /api/session can't be read: Baker isn't answering, the page isn't out of date (it advises nothing that loses edits)
+  const words = STALE_WORDS[res.stale] || STALE_WORDS.same;
+  const edits = editsOnScreen(); // a chat's own refusal counts: its box is stopped with its messages waiting (heldAny)
+  if (!edits) return words.none;
+  const saving = ["/api/save", "/api/system/save"].includes(new URL(res.url || "/", location.href).pathname);
+  if (saving && words.save) return words.save; // a save's own words, whatever else is held (ux: same.save has no typed form)
+  return edits === "typed" && words.typed ? words.typed : words.edits; // only typed work held: words that don't call it unsaved changes (ux, 2026-12-23)
 }
 /** A request the server never answered, because Baker stopped under it, is rejected with a TypeError in the engine's own words:
  *  "Load failed" in WebKit, "Failed to fetch" in Chrome, "network error" for an answer cut mid-stream, or keptAnswer's own cut-off.
@@ -4278,13 +4988,22 @@ function failedWhy(e, fallback) {
 // edit, and the designer keeps or discards it.
 // from: the "you" turn of the request a question is about (the message itself, not an index), so the answer's conversation
 // stops before it: the framing already carries that request and its questions (send once, canvas-send-once-design.md §1.2).
-const ask = { busy: false, thread: [], asked: new Set(), from: null }; // asked: the files whose talk waits for the designer's answer to the model's question
+// open: per file (flow → message), the "you" message a group's or the file's question is about, while that question is open.
+// The next request in that file is its answer: every call of it marks that turn, so the server lets it through whole, up to 4,000
+// (talkOf). The request takes it as it starts; an answer the model took ends it, unless it is a question again: then the mark goes
+// to the request just sent when that one is longer than a turn of the talk (TALK_CAP), else it stays on the one already open, so
+// the long words are the ones kept whole (if both are long, the older is cut, as every other turn). An answer the model never took
+// (refused, not reached, stopped before an answer) puts it back. A request in another file, or a layer's or a screen's in this
+// one, leaves it as it is: it is used only while the question is open (coordinator, 2026-12-23).
+const ask = { busy: false, thread: [], asked: new Set(), from: null, open: new Map() }; // asked: the files whose talk waits for the designer's answer to the model's question
+const TALK_CAP = 3000; // a turn of the file's or a group's talk, as the server cuts it (dev-server.mjs, TALK.file.chars and TALK.screen.chars)
 // The composer's one lock (F15): the requests at work, in any file, each added as it starts and taken out as it ends, in a
 // finally. A build that ends doesn't free a request running in another file, nor the other way round, and a message that never
 // settled can't hold it (Shell's reviews of a964ab3 and 16fac05).
 const requests = new Set();
-const holdComposer = (seat = {}) => { requests.add(seat); ask.busy = true; return seat; };
-const freeComposer = (seat) => { requests.delete(seat); ask.busy = requests.size > 0; };
+const began = new WeakMap(); // seat → where the history stood as it was taken
+const holdComposer = (seat = {}) => { if (!requests.has(seat)) began.set(seat, state.done); requests.add(seat); ask.busy = true; return seat; };
+const freeComposer = (seat) => { requests.delete(seat); ask.busy = requests.size > 0; if (seat && !requests.size) sayLeft(began.get(seat)); }; // what its answer left not following its component, once none is at work: the last answer is then its own
 /** What was said in this file's chat, oldest first, up to the request being made (owner, 2026-12-03: every prompt is given
  *  it, so the model knows what was decided). Across scopes: a prompt on a screen or a layer no longer ends the talk with the
  *  file. Each answer carries what came of it: its steps, a failed one with its reason, and its notes. What was done by hand
@@ -4294,7 +5013,7 @@ const freeComposer = (seat) => { requests.delete(seat); ask.busy = requests.size
 // was refused, never reached the model, or was stopped before an answer) is left out, and the chat still shows it (F6). until: a
 // "you" turn the list stops before, the open question's request, which its framing carries. The key itself never goes to the
 // model: each turn is built here from known keys only, and the server refuses one it doesn't know (talkOf).
-function conversation(count, edits = false, until = null) {
+function conversation(count, edits = false, until = null, open = null) {
   const out = [], cut = (v, n) => String(v ?? "").slice(0, n), list = chat(), end = until ? list.indexOf(until) : -1;
   let about = ""; // what the request an answer is about was on, as its message says
   for (const m of end >= 0 ? list.slice(0, end) : list) {
@@ -4303,7 +5022,7 @@ function conversation(count, edits = false, until = null) {
     if (m.pending || !m.text || !["you", "model", "edit"].includes(m.role) || (m.role === "edit" && !edits)) continue;
     const on = m.role === "model" && m.scope ? m.scope : about; // an answer that says what it was on itself (a review's fix round)
     // An edit's detail goes through quietCode (D12): a note kept before the rule has its refused values named only.
-    out.push({ role: m.role, text: cut(m.text, 20000), ...(m.role === "edit" && m.detail && { detail: cut(m.detail.split("\n").map(quietCode).join("\n"), 20000) }), ...(m.role !== "edit" && on && { about: cut(on, 200) }),
+    out.push({ role: m.role, ...(open && m === open && m.role === "you" && { open: true }), text: cut(m.text, 20000), ...(m.role === "edit" && m.detail && { detail: cut(m.detail.split("\n").map(quietCode).join("\n"), 20000) }), ...(m.role !== "edit" && on && { about: cut(on, 200) }),
       ...(m.role === "model" && notesOf(m).length && { notes: notesOf(m).slice(0, 60).map((n) => cut(n, 4000)) }),
       ...(m.role === "model" && m.steps?.length && { steps: m.steps.slice(0, 60).map((s) => ({ label: cut(s.label, 300), status: s.status, ...(s.reason && { reason: cut(s.reason, 1000) }) })) }) });
   }
@@ -4367,6 +5086,7 @@ const chatTimers = new Map(); // flow → its pending save: each file waits only
 // conversation()). chatData: a file's chat in that form, pending answers left out.
 const chatData = (flow) => (chats.get(flow) || []).filter((m) => !m.pending).map(chatItem), chatItem = (m) => m.kind === "research" ? { id: (m.id ||= newId()), ...webPages.kept(m) } : ({ id: (m.id ||= newId()), role: m.role, text: m.text, ...(m.role === "edit" && m.detail && { detail: m.detail }), ...(Number.isFinite(m.cost) && { cost: m.cost }), ...(m.scope && { scope: m.scope }), ...(m.role === "you" && m.pages?.length && { pages: m.pages }), ...(m.role === "you" && m.research?.length && { research: m.research }), ...(m.meta && { meta: m.meta }), ...(m.role === "model" && m.of && { of: m.of }), ...(m.at && { at: m.at }), ...(m.error && { error: true }), ...(m.unsent === true && { unsent: true }),
   ...(notesOf(m).length && { notes: notesOf(m) }), ...(m.steps?.length && { steps: m.steps.map(({ label, status, reason, kind }) => ({ label, status, ...(reason && { reason }), ...(typeof kind === "string" && kind && { kind }) })) }), ...(m.reads?.length && { reads: m.reads }),
+  ...(m.role === "model" && typeof m.left === "string" && m.left && { left: m.left }), // the instances it left not following (§4.2), its first sentence
   ...(m.role === "model" && Array.isArray(m.kept) && m.kept.length && { kept: m.kept.map(({ file, note, built }) => ({ file, note, built: built === true })) }), // notes a full brief didn't take (keptWords); never in a request's conversation
   ...(m.role === "model" && typeof m.warning === "string" && m.warning && { warning: m.warning }), // M-1's sentence, drawn under the answer; never in a request's conversation
   ...(m.role === "model" && Number.isFinite(m.worked) && m.worked >= 0 && { worked: m.worked }), // the progress block's (canvas-progress-block-ux.md §2.6): a step's kind, the request's own time
@@ -4409,7 +5129,7 @@ async function backAfresh(name) {
   if (VIEW || state.view === "editor" || !chatSaver.stopped(name)) return false;
   return (await chatAfresh(name)) === "other";
 }
-/** Files whose address another file took, come back to with unsaved edits (backAfresh): read whole once nothing is unsaved (save). */
+/** Files whose address another file took, come back to with unsaved edits (backAfresh): read whole once nothing is unsaved (readBuilt). */
 const replacedUnder = new Set();
 /** A chat that stopped because its file went away or another file took its address (chat-save.js, “gone”, “replaced”), opened
  *  again: read afresh. The same file back (its mark as before) keeps this page's messages and sends them as before; another
@@ -4433,19 +5153,22 @@ const chatPlaceOf = () => getJson("/api/session").then((r) => (chatPlace ||= typ
 const chatPlaceRead = VIEW || DS_VIEW ? Promise.resolve(null) : chatPlaceOf();
 const chatSaver = makeChatSaver({
   place: async () => chatPlace ?? (await chatPlaceRead) ?? (VIEW || DS_VIEW ? null : await chatPlaceOf()),
-  ready: () => !!session, // a keepalive can't wait for the token
+  ready: () => !!session, // a keepalive can't wait for the token (a newer build's of the same folder takes a chat, SAVES)
   async send(url, body, keepalive) {
-    if (!keepalive) session ||= (await getJson("/api/session")).token;
-    return fetch(url, { method: "POST", keepalive, headers: { "content-type": "application/json", "x-baker-token": session || "" }, body: JSON.stringify(body) });
+    // From the Baker this page was loaded from only (readToken; a newer build of the same folder takes it, SAVES). Another folder:
+    // nothing is sent, and the saver stops with its words (final, reasonOf), never “Baker will keep trying”.
+    const got = keepalive ? { token: session || "" } : await readToken(false, url);
+    if (got.away === "folder" || got.away === "version") return refusedAs(url, got.away);
+    return fetch(url, { method: "POST", keepalive, headers: { "content-type": "application/json", "x-baker-token": got.token || "" }, body: JSON.stringify(body) });
   },
   quiet: () => !!document.getElementById("server-stopped")?.open, // M2: nothing is said or counted while Baker's server is stopped
   waiting: (key) => key === state.flow && saveFailed, // the file's screens were refused: their message is the one told
   // Only a reason the server gave in the designer's words: a failed write's sentence (500, “write”, a full disk).
-  reasonOf: async (res) => (res.headers.get("x-baker-reason") === "write" ? (await res.text()).slice(0, 600).trim() : ""),
-  final: (res) => res.headers.get("x-baker-reason") === "bad" || res.status === 413, // the server can't take it: sending it again can't help
+  reasonOf: async (res) => (res.stale ? staleWords(res) : res.headers.get("x-baker-reason") === "write" ? (await res.text()).slice(0, 600).trim() : ""),
+  final: (res) => res.stale === "folder" || res.stale === "version" || res.headers.get("x-baker-reason") === "bad" || res.status === 413, // the server can't take it, or this page can't send there: sending it again can't help
   gone: (res) => res.status === 404 && res.headers.get("x-baker-reason") === "gone", // the file or system went away: stop
   goneWhy: (system) => (system ? "The design system isn’t in Claudesign anymore." : "The file was moved or deleted."), // said once, if messages were waiting
-  forgot: (res) => { const out = res.status === 403 && !res.headers.get("x-baker-reason"); if (out) session = null; return out; }, // a token from before a restart
+  forgot: (res) => { const why = res.headers.get("x-baker-reason"), out = res.status === 403 && !res.stale && (!why || why === "token"); if (out) session = null; return out; }, // a token from before a restart (ownRequest's refusal says “token”); read again by readToken. Not one this page refused itself (stale: another folder or version), which is final
   tell: tellChatSaves, saved: (key) => saidNoMore(chatAbout(key)),
   log: logToBaker,
 });
@@ -4466,8 +5189,8 @@ function answerUnsaved(flow) {
 // ── What was done by hand, told to the model (owner, 2026-12-03) ────────────
 // Hand edits go into the chat as one quiet note, not as a request: nothing is asked and nothing is spent. The note is
 // written when there is a reason to tell it (a request is made, the file is left or closed, the window is put away), so
-// an edit undone before then is never told. A change a request made that is then undone is told too ("Undone: …"), so
-// the model knows it did not stay. The model is given these notes with its next request: in the talk with the file
+// an edit undone before then is never told. A change a request made, a link included, is not one of them; undone, it is told
+// ("Undone: …"), so the model knows it did not stay. The model is given these notes with its next request: in the talk with the file
 // (conversation) and, for a screen or a layer, those about that screen (editsFor). They cost a few tokens a line, where
 // saying the same in a prompt would cost a request.
 const BY_MODEL = /^(Prompt: |Fix finding |Fix all$)/; // a Fix all's step on each screen (C2 step 6, §4.4): its undo is told as the model's
@@ -4507,7 +5230,7 @@ function detailLabels(screen, id, labels, code) {
 /** What changed on an element between two of its snapshots, in a few words: its style, classes, other attributes and text.
  *  "" when only what is inside it changed (its name says what); null when nothing changed at all. */
 function changeOf(before, after) {
-  const clean = (html) => html.replace(/\sdata-bk-id="[^"]*"/g, "");
+  const clean = (html) => html.replace(/\sdata-bk-id="[^"]*"/g, "").replace(SHOWS_MARK, "");
   if (clean(before) === clean(after)) return null;
   const el = (html) => { const t = document.createElement("template"); t.innerHTML = clean(html); return t.content.firstElementChild; };
   const a = el(before), b = el(after), out = [], cut = (v, n) => { v = String(v ?? "").replace(/\s+/g, " ").trim(); return v.length > n ? v.slice(0, n - 1) + "…" : v; };
@@ -4536,16 +5259,19 @@ function tellEdits(flow = state.flow, history = state.history, done = state.done
   const told = (history.told ||= new Map()), moved = history.moved || new Set(), live = new Set(history.slice(0, done)), lines = [], plain = [];
   history.moved = new Set();
   for (const step of moved) {
-    if (step.followed) continue;
+    if (step.followed || step.repair) continue; // a repair is Baker's own
     const now = live.has(step), was = told.get(step);
-    if (!now && (was === "done" || (BY_MODEL.test(step.label || "") && was !== "undone"))) { told.set(step, "undone"); lines.push(`Undone: ${stepName(step)}`); plain.push(`Undone: ${stepName(step, true)}`); }
+    if (!now && (was === "done" || ((step.byModel || BY_MODEL.test(step.label || "")) && was !== "undone"))) { told.set(step, "undone"); lines.push(`Undone: ${stepName(step)}`); plain.push(`Undone: ${stepName(step, true)}`); }
     else if (now && was === "undone") { told.set(step, "done"); lines.push(`Redone: ${stepName(step)}`); plain.push(`Redone: ${stepName(step, true)}`); }
   }
   const hand = new Map(); // one line per layer: from what it was before the first edit to what it is after the last
   for (const step of history.slice(0, done)) {
-    if (step.gap || step.followed || told.has(step)) continue; // a gap marker is no step (keepHistory)
+    if (step.gap || step.followed || step.repair || told.has(step)) continue; // a gap marker is no step (keepHistory)
     told.set(step, "done");
     if (BY_MODEL.test(step.label || "")) continue; // a request's own change: the model knows it
+    // Nor a link a request wrote, though its label is a designer's: it wasn't made by hand (F6; owner, 2026-12-23, "Yes, leave it out").
+    // An edit made by hand on that layer while the request ran ends its line here, so the link is in neither line around it.
+    if (step.byModel) { const key = `${step.screen.file}#${step.id}`; if (hand.has(key)) { hand.set(step, hand.get(key)); hand.delete(key); } continue; }
     if (step.pageStep) { lines.push(step.label); plain.push(step.label); continue; }
     const key = `${step.screen.file}#${step.id}`, was = hand.get(key);
     // said: the model's words, where the label has the designer's. A step kept on the parent of the layer it names (a delete, a
@@ -4635,6 +5361,7 @@ function chatMessage(m, top) {
     kit.block(m, now), // the work first, the answer its conclusion (canvas-progress-block-ux.md §2.1); running, its rows are fixed once the plan is known, so the answer under them never moves (L1)
     said && (m.error ? h("p", { class: "said" }, said) : Object.assign(markdown(said), { className: "md said" })),
     !m.pending && !m.error && m.text && !answered && kit.copyRow(m.text, notify), // a review's is in its foot (R3)
+    ...(m.role === "model" ? leftLine(m, top) : []), // before any other note (canvas-model-change-in-instance-spec.md §4.2)
     // A review's findings: one row each (C2 step 1), its screen's own frame if the answer is from this session, else found by its file.
     m.findings?.length > 0 && ((print) => h("ul", { class: "findings", "aria-label": "Findings" }, ...m.findings.map((f) => answered ? keptRow(m, f, print)
       : findingRow({ src: m.screen ? { screen: m.screen, item: m.item, f } : { f }, key: String(f.n), review: { n: f.n, severity: f.severity, fix: f.fix, of: m.of } }, print))))(fingerprints()),
@@ -4977,7 +5704,7 @@ function droppedOf(out, files) {
 async function runRepair(bar, send) {
   const flow = state.flow, ctl = new AbortController(), { n, m: count } = send;
   // Each screen's fragment as sent, kept to tell a hand edit made while the model works (§4.2).
-  const sent = send.screens.map(({ screen, findings }) => ({ screen, html: rootOf(screen).outerHTML, findings }));
+  const sent = send.screens.map(({ screen, findings }) => ({ screen, html: givenOf(screen, rootOf(screen)), findings }));
   const names = sent.map((s) => nameOf(s.screen.file).label);
   let seat; bar.sending = { n, m: count }; // the composer's seat, taken first thing in the try
   // One call: every screen's step at work together (canvas-progress-block-ux.md §2.8), in the message as it is said, so its first
@@ -5007,14 +5734,14 @@ async function runRepair(bar, send) {
         // Closed (or closed and opened again: its screens are new), then changed by hand, then left out: none is sent. The file and
         // the screen are tested first, so every screen of a closed file reads so, one the model left out included (§13.2, §14.7).
         if (state.flow !== flow || (!state.screens.includes(s.screen) && state.screens.some((x) => x.file === file))) return "Not changed. The file was closed while the model was working.";
-        if (!state.screens.includes(s.screen) || rootOf(s.screen)?.outerHTML !== s.html) return "Not changed. The screen changed while the model was working."; // not sent
+        if (!state.screens.includes(s.screen) || !rootOf(s.screen) || givenOf(s.screen, rootOf(s.screen)) !== s.html) return "Not changed. The screen changed while the model was working."; // not sent
         if (!a?.answered) return "Not changed. The model didn’t send this screen back."; // not sent: Fix all stays on for it
         if (a.status !== "changed") { runs.push({ ids, step: null }); return notChanged(a.note); }
-        let did = 0, left = [];
-        if (a.changes?.length) ({ n: did, left } = applyChanges(s.screen, a.changes, "Fix all")); // one group: one step to undo (contract §6)
-        else { try { did = replace(s.screen, rootOf(s.screen), vet(s.screen, a.html), "Fix all", null, undefined, "model") ? 1 : 0; } catch (e) { left = [e.message]; } } // the selection stays the designer's (C6)
+        let did = 0, left = [], back = [];
+        if (a.changes?.length) ({ n: did, left, back } = applyChanges(s.screen, a.changes, "Fix all")); // one group: one step to undo (contract §6)
+        else { try { did = replace(s.screen, rootOf(s.screen), vet(s.screen, a.html), "Fix all", null, undefined, "model") ? 1 : 0; back = nestedNow; } catch (e) { left = [e.message]; } } // the selection stays the designer's (C6)
         if (left.length) logToBaker("repair vet", `${file}: ${left.join("; ")}`.slice(0, 2000));
-        if (!did) { runs.push({ ids, step: null }); return left.length ? SERVER_NOTES["Not changed: Claudesign couldn't keep the model's changes to it"] : notChanged(a.note); } // answered: sent, whatever vet made of it; vet's reason names code (W1, §13.1): it goes to the log
+        if (!did) { runs.push({ ids, step: null }); return left.length ? SERVER_NOTES["Not changed: Claudesign couldn't keep the model's changes to it"] : back.length ? nothingChanged("", back) : notChanged(a.note); } // answered: sent, whatever vet made of it; vet's reason names code (W1, §13.1): it goes to the log
         changed++; kept = true;
         runs.push({ ids, step: state.history[state.done - 1], history: state.history, stood: true });
         if (left.length) dropped.push({ file, layer: "", why: "" }); // some of its changes refused by vet: said as what wasn't kept (§13.1), never its code
@@ -5156,7 +5883,7 @@ function renderChat() {
   else if (fold >= 0) box.querySelectorAll(".run summary")[fold]?.focus({ preventScroll: true, focusVisible: ring });
   // The chat's one live region (canvas-progress-block-ux.md §4): outside the list, so a redraw doesn't make it anew. It speaks
   // when the work does and once when an answer arrives (team ruling, 2026-12-16), never with the time or on a redraw.
-  kit.tell($("chat-live"), kit.speak(list));
+  kit.tell($("chat-live"), leftSpoken(kit.speak(list), list));
   for (const n of box.querySelectorAll(".screen-note summary .name")) if (n.scrollWidth > n.clientWidth) n.title = n.textContent; // a cut name, whole (V2)
   if (atEnd || mine) { box.scrollTop = box.scrollHeight; chatFollow = true; }
   else if (box.scrollTop !== was) { box.style.scrollBehavior = "auto"; box.scrollTop = was; box.style.scrollBehavior = ""; } // put back at once, never smoothly: nothing moves under the reader (L1)
@@ -5239,12 +5966,21 @@ const promptHeld = h("span", { id: "prompt-held", hidden: true }, h("span", { id
   h("button", { type: "button", id: "prompt-act", class: "quiet", hidden: true, onclick: (e) => { const a = e.currentTarget.dataset.action; if (a && e.currentTarget.getAttribute("aria-busy") !== "true") whileBusy(e.currentTarget, async () => { const s = await dashboard.openAction(a, { model: state.model }); if (a === "check-again" && s?.refused) notify(s.refused); }); } })); // a check the server refused says why (F6)
 $("prompt-top").append(promptHeld);
 /** Send, the line and its action, as the reason says, in place: the text box, its draft and caret are never touched (C3 §5). */
+// Whether Enter over what the composer can send (request-limit.js) has said so in the line.
+let overLine = false;
 function paintOff(running, scope = promptScope()) {
   const send = $("prompt-send"), text = $("prompt-text"), act = $("prompt-act"), ready = $("prompt-ready");
   const why = !$("prompt-top").hidden ? offReason() : null;
   // The box's own reason (a held place, nothing selected, a screen with no one root) wins over the model's: nothing can be sent
   // from there whatever the model does. Stop still wins over both.
   const box = running ? null : boxReason(scope);
+  // Longer than Baker can send (request-limit.js): 4,000 from anywhere in a file, the whole file, a layer, a screen, a part or a
+  // group (coordinator, 2026-12-23). Send is off with the reason; the count says how far; Enter says it once in the line (ux).
+  // An answer to the model's question counts with the question it answers, which goes whole with it (chainOf); the rest of the
+  // chain gives way (chainWithin), so only an answer too long by itself is over (ux, shell-train-words.md §6).
+  const overBy = paintCount($("prompt-count"), $("prompt-over"), answers(scope) ? chainOf(ask.thread, text.value.trim()).newest.length : text.value.trim().length, REQUEST_MAX);
+  const over = !running && !box && overBy ? overWords(overBy) : null;
+  if (!over) overLine = false;
   const off = !!why && !running && !ask.busy && !text.disabled; // the reason never replaces Stop
   // An empty box is the lowest reason. A request still running with no Stop (a build stopping) says why, as off does (F7).
   // A web page still being read (spec-add-a-page.md §6): after the model's reasons and busy, before an empty box; the line says it.
@@ -5253,19 +5989,19 @@ function paintOff(running, scope = promptScope()) {
   const busy = !running && !box && ask.busy ? sayFor("busy-here") : null;
   // Off: aria-disabled, never disabled, so it keeps the keyboard and its tooltip shows in WebKit (F7); the reason wins over an
   // empty text box. Its name stays "Send" (F11).
-  send.disabled = running || off || box || empty || busy || reading ? false : ask.busy || text.disabled || !text.value.trim();
-  send.title = running ? "Stop" : box || busy || (off ? sayFor(why.key, why) : reading?.title || empty || "Send (Enter)");
+  send.disabled = running || off || box || over || empty || busy || reading ? false : ask.busy || text.disabled || !text.value.trim();
+  send.title = running ? "Stop" : box || over || busy || (off ? sayFor(why.key, why) : reading?.title || empty || "Send (Enter)");
   // The box's reason or an empty box: no aria-describedby, as the line under it is the model's; the title describes it.
-  if (box || empty || busy) { send.setAttribute("aria-disabled", "true"); send.removeAttribute("aria-describedby"); }
+  if (box || over || empty || busy) { send.setAttribute("aria-disabled", "true"); send.removeAttribute("aria-describedby"); }
   else if (off || reading) { send.setAttribute("aria-disabled", "true"); send.setAttribute("aria-describedby", "prompt-ready"); }
   else { send.removeAttribute("aria-disabled"); send.removeAttribute("aria-describedby"); }
   const w = why ? wordsFor(why.key, why) : null, had = !promptHeld.hidden;
   const pasted = webPages.note(); // why links of a paste went in as text (review-links-in-chat.md (c)), until the next key
   // The paste's note wins over a standing reason while it lives, then the reason's line comes back; Send's title keeps the reason
   // (spec-add-website.md, addendum 6 (b): offline, the note holds the offline line word for word and says what the paste did).
-  const line = pasted?.line || w?.line || reading?.line || "";
+  const line = (overLine && over) || pasted?.line || w?.line || reading?.line || "";
   if (ready.textContent !== line) ready.textContent = line;
-  if (pasted) ready.title = pasted.title; else if (why) ready.title = sayFor(why.key, why); else if (reading) ready.title = reading.title; else ready.removeAttribute("title"); // the whole, when it's cut (V2)
+  if (overLine && over) ready.title = over; else if (pasted) ready.title = pasted.title; else if (why) ready.title = sayFor(why.key, why); else if (reading) ready.title = reading.title; else ready.removeAttribute("title"); // the whole, when it's cut (V2)
   const label = w && w.action !== "none" ? w.label : null;
   if (act.getAttribute("aria-busy") !== "true") { // busy: whileBusy holds it, with its label
     const leaving = !label && document.activeElement === act;
@@ -5435,12 +6171,25 @@ function vet(screen, html) {
   if (rest.length === 1 && styles.length) rest[0].prepend(...styles);
   const stray = [...t.content.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
   if (t.content.children.length !== 1 || stray) throw new Error(t.content.children.length > 1 ? `it is not a single element (it is ${t.content.children.length} side by side)` : stray ? "it is not a single element (it has text outside the element)" : "it is not a single element");
-  return t.content.firstElementChild;
+  return givenBack(screen, t.content.firstElementChild);
 }
+
+/** An answer to the model's question goes with its request: a layer's or a screen's, in the file the question was asked in. */
+const answers = (scope) => !!scope && (scope.kind === "layer" || scope.kind === "screen") && ask.thread.length > 0 && ask.flow === state.flow;
+/** The request an answer goes with, in parts for chainWithin: the request (head), each older question with the answer it got
+ *  (turns), then the newest question with this answer (newest). Joined, they are the framing exactly as it was. */
+function chainOf(thread, typed) {
+  const head = `Earlier instruction: ${thread[0].said}`;
+  const turns = thread.slice(0, -1).map((t, i) => `\nYour question: ${t.question}\nDesigner's answer: ${thread[i + 1].said}`);
+  return { head, turns, newest: `\nYour question: ${thread.at(-1).question}\nDesigner's answer: ${typed}` };
+}
+// ux, shell-train-words.md §6.
+const CHAIN_CUT = `Only the start of your earlier request went with this answer: all of it would have been over the ${REQUEST_MAX.toLocaleString("en")} characters Claudesign can send. The whole request is still above in the chat.`;
 
 async function sendPrompt() {
   const scope = promptScope(), text = $("prompt-text"), typed = text.value.trim(), flow = state.flow;
   if (!scope || scope.kind === "none" || !typed) return;
+  if (typed.length > REQUEST_MAX) return; // over what it can send: never cut (Send is off, and says why)
   if (requestRunning()) return void notify(sayFor("busy-here")); // one request at a time (F15); Enter reaches here past Send's Stop
   // A text still ending (a press in the prompt or on Send, a moment ago; finishEdit) is waited for inside the request: the request
   // is made first, with the words, the selection and what is attached at Enter, and the box cleared; then, before any screen is
@@ -5454,8 +6203,13 @@ async function sendPrompt() {
   if (ask.flow !== flow) ask.thread = []; // a question asked in another file isn't this request's: cleared as this one starts
   // The chain is framed once from what was typed: the request, then each answer, each followed by the question it answered. A
   // second question no longer nests the framed instruction inside itself (owner, 2026-12-17, "ok", Q2); one question reads as before.
-  const chain = ask.thread.map((t, i) => `${i ? "Designer's answer" : "Earlier instruction"}: ${t.said}\nYour question: ${t.question}`).join("\n");
-  const instruction = (chain ? chain + "\nDesigner's answer: " : "") + typed;
+  // Past what Baker can send, the oldest question and its answer go first, then the request's end, its start kept; the newest answer
+  // is always whole (chainWithin, the design system chat's rule; coordinator, 2026-12-23). An answer too long by itself is never
+  // sent: Send is off with the reason and the answer stays in the box (paintOff).
+  const chain = ask.thread.length ? chainOf(ask.thread, typed) : null;
+  if (chain && chain.newest.length > REQUEST_MAX) return;
+  const kept = chain && chainWithin(chain.head, chain.turns, chain.newest, REQUEST_MAX);
+  const instruction = kept ? kept.text : typed;
   let seat; // the composer's seat, taken first thing in the try
   const files = attached.splice(0), pages = webPages.take(), talk = conversation(scope.kind === "layer" ? 5 : 13, false, ask.thread.length ? ask.from : null); // what was said before this request (a layer is given the least), one more than the server keeps, so it can say what it left out (M-2)
   renderAttached();
@@ -5465,17 +6219,18 @@ async function sendPrompt() {
   // While the model works the chat shows how long it has been, and a way to stop: stopping drops
   // the request, and the server then stops the model, so nothing more is spent and nothing is applied.
   const stopper = new AbortController();
-  const reply = say({ role: "model", text: "Thinking…", pending: true, since: Date.now(), stop: () => stopper.abort() });
+  // The request's end left out: a step of the request's own block, said before anything is sent, kept when it folds (F6, F15, F16).
+  const reply = say({ role: "model", text: "Thinking…", pending: true, since: Date.now(), stop: () => stopper.abort(), ...(kept?.headCut ? { steps: [{ kind: "change", label: CHAIN_CUT, status: "done" }] } : {}) });
   const done = (fields) => { Object.assign(reply, { pending: false, stop: null, worked: Date.now() - reply.since }, fields); if (!answered) you.unsent = reply.unsent = true; if (state.flow === flow) renderChat(); else queueChatSave(flow); }; // a file left keeps its answer, saved with it
   const fail = (message) => done({ text: message, error: true });
   text.value = ""; text.style.height = "auto";
   try {
     seat = holdComposer(); renderPrompt();
-    if (typing) await finishEdit(); // the text being ended is written first (see above)
+    if (typing) { await finishEdit(); began.set(seat, state.done); } // the text being ended is written first (see above): a step of the designer's, before the answer's
     if (stopper.signal.aborted) return fail("Stopped. Nothing was changed.");
-    session ||= (await getJson("/api/session")).token;
-    const res = await post("/api/prompt", { flow, file: scope.screen.file, scope: scope.kind, html: scope.el.outerHTML, instruction: instruction.slice(0, 2000), ...componentsFor(scope.screen), ...editsFor(scope.screen), ...(talk.length ? { conversation: talk } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(pages) }, stopper.signal, progressTo(reply));
-    if (!res.ok) return fail(`The model could not be asked: ${await refusal(res)}`);
+    await readToken();
+    const res = await post("/api/prompt", { flow, file: scope.screen.file, scope: scope.kind, html: givenOf(scope.screen, scope.el), instruction: instruction.slice(0, REQUEST_MAX), ...componentsFor(scope.screen), ...editsFor(scope.screen), ...(talk.length ? { conversation: talk } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(pages) }, stopper.signal, progressTo(reply));
+    if (!res.ok) return fail(`${res.reason === "gone" ? "" : "The model could not be asked: "}${await refusal(res)}`); // gone: the file went away while the model worked, so it was asked
     const out = await res.json();
     answered = true;
     const meta = [usedBy(out), out.components?.length && `used ${out.components.join(", ")}`].filter(Boolean).join(" · ");
@@ -5495,13 +6250,13 @@ async function sendPrompt() {
     const lost = { dropped: droppedIn(out).map((d) => ({ ...d, file: scope.screen.file })), part: scope.kind };
     if (out.changes?.length && scope.kind === "screen") {
       const did = applyChanges(scope.screen, out.changes, `Prompt: ${typed.slice(0, 40)}`);
-      if (!did.n) return done({ text: did.left.length ? `The model’s answer was not applied: ${did.left[0]}.` : `The model made no change. ${out.summary}`, meta, error: did.left.length > 0, ...lost });
+      if (!did.n) return done({ text: did.left.length ? `The model’s answer was not applied: ${did.left[0]}.` : nothingChanged(out.summary, did.back), meta, error: did.left.length > 0, ...lost });
       return done({ text: out.summary, meta, notes: did.left.length ? [`${did.left.length} of its changes left out: ${did.left[0]}`] : undefined, step: state.history[state.done - 1], ...lost });
     }
     if (!out.html?.trim() && allCode(lost.dropped)) return done({ text: nothingKept(lost.dropped, scope.kind), meta, error: true }); // the summary would claim a change (§1)
     let next;
     try { next = vet(scope.screen, out.html); } catch (e) { return fail(`The model’s answer was not applied: ${e.message}.`); }
-    if (!replace(scope.screen, scope.el, next, `Prompt: ${typed.slice(0, 40)}`, next, undefined, "model")) return done({ text: `The model made no change. ${out.summary}`, meta, ...lost });
+    if (!replace(scope.screen, scope.el, next, `Prompt: ${typed.slice(0, 40)}`, next, undefined, "model")) return done({ text: nothingChanged(out.summary, nestedNow), meta, ...lost });
     done({ text: out.summary, meta, step: state.history[state.done - 1], ...lost });
   } catch (e) {
     fail(e.name === "AbortError" ? "Stopped. Nothing was changed." : failedWhy(e, "Something went wrong in Claudesign, so this wasn’t finished.") || `The model could not be asked: ${e.message}`);
@@ -5514,16 +6269,21 @@ async function sendPrompt() {
 /** A screen's change as the model returned it: only the layers it changed, each named. Every one passes the same gate as
  *  a whole answer; one that names a layer that is not there, or does not pass, is left out and said. One step to undo. */
 function applyChanges(screen, changes, label) {
-  const group = Date.now() + Math.random(), left = [], dropped = [];
+  const group = Date.now() + Math.random(), left = [], dropped = [], back = []; // back: what was put back inside an instance (putNestedBack)
   let n = 0;
-  for (const c of changes) {
-    const el = screen.doc.querySelector(`[${LAYER}="${c.layer}"]`);
+  namesOff = new Map();
+  try { for (const c of changes) {
+    // By the names the answer was given: a part an earlier change of it got back into its instance has its key now, not its name.
+    const off = namesOff.get(c.layer), part = off && screen.doc.contains(off) ? off : null, el = screen.doc.querySelector(`[${LAYER}="${c.layer}"]`) || part;
     if (!el) { left.push("it named a layer that is not on the screen"); continue; }
     let next;
     try { next = vet(screen, c.html); } catch (e) { left.push(e.message); dropped.push({ layer: c.layer, why: "vet" }); continue; } // vet's own words stay in left
+    if (el === part) { next.setAttribute(OF, part.getAttribute(OF)); next.removeAttribute(LAYER); } // what replaces a part is that part
     if (replace(screen, el, next, label, null, group, "model")) n++;
-  }
-  return { n, left, dropped };
+    if (el === part && screen.doc.contains(next)) namesOff.set(c.layer, next); // named again
+    back.push(...nestedNow);
+  } } finally { namesOff = null; }
+  return { n, left, dropped, back: onceEach(back) };
 }
 
 // ── What a model's answer lost to the code it held (#39; spec-code-taken-out.md §3, Canvas's review of 2026-12-15) ──
@@ -5608,6 +6368,9 @@ function notesOf(m) {
  *  dropped with vet's refusals added, own: the note without the dropped lines, and note: with them, in words (for a caller that
  *  keeps the result as text). */
 const NO_CHANGE = "the model made no change to it";
+const LINK_SAME = "the layer to link is on it more than once, so none was linked; select the one you mean and link it in Prototype"; // ux, 2026-12-24
+/** Why a step of several changed nothing: what it changed was put back, else NO_CHANGE. */
+const noChange = (left) => { if (!left?.length) return NO_CHANGE; saidNested(left); return NESTED_WORDS.step(left[0].name); };
 function applied(screen, el, out, label, { dropped = droppedIn(out), part = "screen" } = {}) {
   const said = (r, more = []) => { const all = [...dropped, ...more.map((d) => ({ file: screen.file, ...d }))];
     const lines = droppedLines(all, part).map(droppedText);
@@ -5616,12 +6379,40 @@ function applied(screen, el, out, label, { dropped = droppedIn(out), part = "scr
     const did = applyChanges(screen, out.changes, label);
     if (did.n) return said({ changed: true, note: did.left.length === 1 ? `1 of its changes was not applied because ${did.left[0]}` : did.left.length ? `${did.left.length} of its changes were not applied, the first because ${did.left[0]}` : "" }, did.dropped);
     const why = did.left[0];
-    return said({ changed: false, note: !why ? NO_CHANGE : !/^it named a layer/.test(why) ? `the model’s answer was not applied because ${why}` : why }, did.dropped);
+    return said({ changed: false, note: !why ? noChange(did.back) : !/^it named a layer/.test(why) ? `the model’s answer was not applied because ${why}` : why }, did.dropped);
   }
   if (!out.html?.trim() && allCode(dropped)) return { changed: false, own: "the model’s change would have run code in the screen", note: "the model’s change would have run code in the screen", dropped }; // §4.3: the reason says it all
   let next;
   try { next = vet(screen, out.html); } catch (e) { return said({ changed: false, note: `the model’s answer was not applied because ${e.message}` }); }
-  return said(replace(screen, el, next, label, next, undefined, "model") ? { changed: true, note: "" } : { changed: false, note: NO_CHANGE });
+  return said(replace(screen, el, next, label, next, undefined, "model") ? { changed: true, note: "" } : { changed: false, note: noChange(nestedNow) });
+}
+/** A layer as a model is given it. What an instance says it changes (data-bk-overrides) is stored at a save, so before the next one it could still
+ *  name what a ⌘Z took back, or not yet name what was just changed: worked out from the screen for the request, as that save will store it. On a
+ *  copy: nothing on the screen is written, marked unsaved or stepped (C8). What differs is noted, so an answer that sends it back unchanged
+ *  isn't read as a change (vet). */
+function givenOf(screen, el, html = null) { // html: el's markup in the form it is sent in (a review's, each element with its id)
+  if (!stillUnsaved(screen)) return html ?? el.outerHTML;
+  const t = screen.doc.createElement("template"); if (html !== null) t.innerHTML = html;
+  const copy = html === null ? el.cloneNode(true) : t.content.firstElementChild, all = (root) => [root, ...root.querySelectorAll(`[${INSTANCE}]`)], twins = all(copy);
+  let was = null; const saved = () => (was ||= new DOMParser().parseFromString(screen.storedAs ?? screen.saved ?? "", "text/html"));
+  all(el).forEach((wrap, i) => {
+    if (!wrap.hasAttribute(INSTANCE) || wrap.parentElement?.closest(`[${INSTANCE}]`) || isPlaceholder(wrap)) return;
+    const system = wrap.hasAttribute(SRC), main = system ? systemSavedMain(wrap) : sourceOf(wrap), body = !main || main === screen ? null : system ? systemBodyOf(main.markup) : fromBodyIn(screen, main, wrap); // the version it shows
+    const o = !body ? null : hasOwnContent(wrap, body) ? heldStore(wrap, saved(), body) : overridesOf(wrap, body);
+    if (!o) return; // nothing is known of it, or it stores what it shows
+    storeOwn(twins[i], o);
+    const now = twins[i].getAttribute(OVERRIDES), id = wrap.getAttribute(LAYER);
+    if (id && now !== wrap.getAttribute(OVERRIDES)) (screen.given ||= new Map()).set(id, now); else screen.given?.delete(id);
+  });
+  return copy.outerHTML;
+}
+/** An answer's instances that carry what they were given in data-bk-overrides say nothing new there: what the screen has stands. */
+function givenBack(screen, root) {
+  for (const n of screen.given?.size ? [root, ...root.querySelectorAll(`[${INSTANCE}]`)] : []) {
+    const id = n.getAttribute(LAYER), live = id && screen.given.has(id) && n.getAttribute(OVERRIDES) === screen.given.get(id) ? screen.doc.querySelector(`[${LAYER}="${CSS.escape(id)}"]`) : null;
+    if (live?.hasAttribute(OVERRIDES)) n.setAttribute(OVERRIDES, live.getAttribute(OVERRIDES)); else if (live) n.removeAttribute(OVERRIDES);
+  }
+  return root;
 }
 /** One layer changed by a prompt, as one of several. Says what became of it; never throws for a refusal. */
 async function changeLayer(screen, el, instruction, files, run) {
@@ -5629,7 +6420,7 @@ async function changeLayer(screen, el, instruction, files, run) {
   if (!screen.doc.contains(el)) return { changed: false, cost: 0, note: "it is no longer on the screen" };
   const flow = state.flow; // another file opened meanwhile: its answer is not applied, nor its step pushed on that file's history (C7, V8)
   run.ctl = new AbortController();
-  const res = await post("/api/prompt", { flow: state.flow, file: screen.file, scope: "layer", html: el.outerHTML, instruction: instruction.slice(0, 2000), ...componentsFor(screen), ...editsFor(screen), ...(run.talk?.length ? { conversation: run.talk.slice(-5) } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(run.pages) }, run.ctl.signal, run.progress);
+  const res = await post("/api/prompt", { flow: state.flow, file: screen.file, scope: "layer", html: givenOf(screen, el), instruction: instruction.slice(0, REQUEST_MAX), ...componentsFor(screen), ...editsFor(screen), ...(run.talk?.length ? { conversation: run.talk.slice(-5) } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(run.pages) }, run.ctl.signal, run.progress);
   if (!res.ok) return { changed: false, cost: 0, note: await refusal(res) };
   const out = await res.json(), cost = out.costUsd || 0;
   run.answered = true; // the request is not unsent once any of its calls was answered
@@ -5642,7 +6433,10 @@ async function changeLayer(screen, el, instruction, files, run) {
  *  call (changeGroup; up to 8 a call); layers, as before, one call each. */
 async function sendToMany(typed, scope) {
   const text = $("prompt-text"), files = attached.splice(0), pages = webPages.take(), flow = state.flow, named = (f) => f.replace(/\.html$/, ""), list = [...scope.list];
-  const talk = conversation(13); // what was said before this request, one more than the server keeps (M-2)
+  // An open question's request in this file is marked in every call of this one, its answer (ask.open): taken here, only while it
+  // is still in this file's chat; kept by a second question, and back when the model never took the answer (the finally below).
+  const open = ask.open?.has(flow) && chat().includes(ask.open.get(flow)) ? ask.open.get(flow) : null; ask.open?.delete(flow);
+  const talk = conversation(13, false, null, open); // what was said before this request, one more than the server keeps (M-2)
   renderAttached();
   let seat; ask.thread = []; // the composer's seat, taken first thing in the try
   const you = say({ role: "you", text: typed, scope: scope.about ?? scope.name, ...(files.length ? { files: files.map((f) => f.name) } : {}), ...(pages.shown.length ? { pages: pages.shown } : {}), ...webPages.said(pages) });
@@ -5672,7 +6466,7 @@ async function sendToMany(typed, scope) {
   };
   try {
     seat = holdComposer(); renderPrompt();
-    if (typing) await finishEdit(); // a text still ending is written before any screen is read (sendPrompt); Stop meanwhile ends the loops
+    if (typing) { await finishEdit(); began.set(seat, state.done); } // a text still ending is written before any screen is read (sendPrompt); Stop meanwhile ends the loops
     if (list.some((m) => m.el)) {
       for (const [i, m] of list.entries()) {
         if (run.stop || state.flow !== flow) break;
@@ -5686,7 +6480,7 @@ async function sendToMany(typed, scope) {
       const items = [];
       for (const [i, m] of list.entries()) {
         const screen = m.item.frame.screen, el = rootOf(screen);
-        if (el) items.push({ screen, el, html: el.outerHTML, at: i }); else result(i, { changed: false, note: "it has more than one root element" });
+        if (el) items.push({ screen, el, html: givenOf(screen, el), at: i }); else result(i, { changed: false, note: "it has more than one root element" });
       }
       const groups = groupsOf(items);
       for (const [g, group] of groups.entries()) {
@@ -5702,11 +6496,13 @@ async function sendToMany(typed, scope) {
       }
     }
     if (reply.dropped) reply.dropped = reply.dropped.slice(0, 40);
+    if (asked) ask.open?.set(flow, typed.length > TALK_CAP ? you : open || you); // its answer is the next request; the long words are the ones kept (ask.open)
     finish({ text: asked || `${run.stop ? "Stopped. " : ""}Changed ${done} of ${list.length}.`, notes: notes.slice(0, 40), meta: `$${cost.toFixed(2)}`, cost });
   } catch (e) {
     finish(e.name === "AbortError" ? { text: "Stopped. Nothing more was changed." } : { text: failedWhy(e, "Something went wrong in Claudesign, so this wasn’t finished.") || `It could not be finished: ${e.message}`, error: true });
   } finally {
     freeComposer(seat); // a throw in finish itself never keeps the lock
+    if (!run.answered && open && !ask.open?.has(flow)) ask.open?.set(flow, open); // an answer the model never took leaves the question open, as the layer's thread stays
   }
 }
 /** One screen changed by a prompt, as part of a larger request. Says what became of it; never throws for a refusal. */
@@ -5716,7 +6512,7 @@ async function changeScreen(screen, instruction, files, run, kind = null) { // k
   if (!el) return { changed: false, cost: 0, note: "it has more than one root element" };
   const flow = state.flow; // as changeLayer: an answer that arrives in another file is not applied
   run.ctl = new AbortController();
-  const res = await post("/api/prompt", { ...(kind ? { [AS_KIND]: kind } : {}), flow: state.flow, file: screen.file, scope: "screen", part: true, html: el.outerHTML, instruction: instruction.slice(0, 2000), ...componentsFor(screen), ...editsFor(screen), ...(run.talk?.length ? { conversation: run.talk.slice(-13) } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(run.pages) }, run.ctl.signal, warningTo(run.progress)); // a step of a file request on the model chosen for the file (AS_KIND); several screens selected, the one for a screen
+  const res = await post("/api/prompt", { ...(kind ? { [AS_KIND]: kind } : {}), flow: state.flow, file: screen.file, scope: "screen", part: true, html: givenOf(screen, el), instruction: instruction.slice(0, REQUEST_MAX), ...componentsFor(screen), ...editsFor(screen), ...(run.talk?.length ? { conversation: run.talk.slice(-13) } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(run.pages) }, run.ctl.signal, warningTo(run.progress)); // a step of a file request on the model chosen for the file (AS_KIND); several screens selected, the one for a screen
   if (!res.ok) return { changed: false, cost: 0, note: await refusal(res) };
   const out = await res.json(), cost = out.costUsd || 0;
   run.answered = true; // the request is not unsent once any of its calls was answered
@@ -5760,6 +6556,8 @@ function changingLine(groups, i) {
   if (groups.length > 1) return g.length > 1 ? `Changing screens ${from}–${from + g.length - 1} of ${total}…` : `Changing screen ${from} of ${total}…`;
   return g.length > 1 ? `Changing ${g.length} screens…` : `Changing ${nameOf(g[0].screen.file).label}…`;
 }
+/** A screen a plan changes twice whose instructions together are longer than Baker can send at once (ux, shell-train-words.md §5). */
+const tooLongTogether = (screen) => `“${screen}” wasn’t changed: the plan’s two changes for it come to over ${REQUEST_MAX.toLocaleString("en")} characters, more than Claudesign can send at once. The rest of the plan goes on. Ask for “${screen}” again on its own.`;
 /** A note from the server or the model, after "not changed: ": its first letter small when it starts a sentence. */
 const lowered = (v) => String(v || "").replace(/\s+/g, " ").trim().replace(/^\p{Lu}(?=\p{Ll})/u, (c) => c.toLowerCase());
 /** One call for a group of screens ({ screen, el, html, instruction? }), kind "file" (a plan's steps, with its reply) or
@@ -5776,8 +6574,9 @@ async function changeGroup(group, { kind, request, reply = "", files, run }) {
   }
   const flow = state.flow; // as changeLayer: an answer that arrives in another file is not applied
   run.ctl = new AbortController();
-  const res = await post("/api/prompt/many", { flow: state.flow, kind, request: request.slice(0, 2000),
-    screens: group.map((it) => ({ file: it.screen.file, html: it.html, ...(kind === "file" && it.instruction ? { instruction: it.instruction.slice(0, 2000) } : {}), ...editsFor(it.screen) })),
+  // The request goes whole, as the planner had it, and so does a screen's instruction (REQUEST_MAX, the server's PROMPT_LIMITS.request).
+  const res = await post("/api/prompt/many", { flow: state.flow, kind, request: request.slice(0, REQUEST_MAX),
+    screens: group.map((it) => ({ file: it.screen.file, html: it.html, ...(kind === "file" && it.instruction ? { instruction: it.instruction.slice(0, REQUEST_MAX) } : {}), ...editsFor(it.screen) })),
     ...(kind === "file" && reply ? { reply: reply.slice(0, 4000) } : {}), ...(run.talk?.length ? { conversation: run.talk.slice(-13) } : {}),
     ...componentsFor(group.map((it) => it.screen)), ...(files.length ? { attachments: files } : {}), ...webPages.body(run.pages) }, run.ctl.signal, run.progress);
   if (!res.ok) { const why = await refusal(res); return { cost: 0, rows: group.map(() => ({ changed: false, note: why })), left: [] }; }
@@ -5876,7 +6675,7 @@ function outlineFor(request) {
 async function startQuick({ request, project, profile, device, files = [] }) {
   const words = request.split("\n")[0].trim(), name = words.length > 40 ? words.slice(0, 40).replace(/\s+\S*$/, "") || words.slice(0, 40) : words;
   const made = await newFlow.startEmpty({ name, project, profile, device, unique: true }); // its blank shows: the model is only asked yet
-  if (!made) return;
+  if (!made) return false; // said by startEmpty; the new-file page keeps the request and its files (Shell, 2026-12-23)
   if (state.sel) select(null); // nothing selected: the talk is with the file
   attached.splice(0, attached.length, ...files); renderAttached();
   // The pages in the composer were added in another file (spec-add-a-page.md §6): they go as its files do, a read still running
@@ -5886,8 +6685,10 @@ async function startQuick({ request, project, profile, device, files = [] }) {
   // Not ready to send (the composer busy, or the chosen model off since the page was drawn, 4b.1 §6): the request waits in the
   // box with what was attached, the blank is there to see, and nothing is said or stored in the chat. The composer's own guards
   // say why it can't be sent. Send is painted again for the box's new text, as typing would (its empty-box reason, F7).
-  if (ask.busy || OFF.includes(chosen(state.model).status) || !promptScope() || promptScope().kind !== "all") { $("prompt-text").value = request.slice(0, 2000); renderPrompt(); build(); return; }
-  await sendToFile(request.slice(0, 2000));
+  if (ask.busy || OFF.includes(chosen(state.model).status) || !promptScope() || promptScope().kind !== "all") { $("prompt-text").value = request; renderPrompt(); build(); return true; }
+  // Whole: the new-file page and a file's chat both take 4,000 (REQUEST_MAX; owner, 2026-12-23, “Yes, send it whole”).
+  sendToFile(request); // true once the file is made: the new-file page lets go of the request then, while the model is asked
+  return true;
 }
 // What was attached to the talk with a file goes with every message of that talk, not only the one it came with: an
 // answer to the model's question is about the same spreadsheet. Kept in this page only (nothing attached is stored), so
@@ -5895,7 +6696,10 @@ async function startQuick({ request, project, profile, device, files = [] }) {
 const talkFiles = new Map(); // flow → the files of its talk
 async function sendToFile(typed) {
   tellEdits(); // before the talk is read, so what was done by hand is in it
-  const text = $("prompt-text"), fresh = attached.splice(0), flow = state.flow, named = (f) => f.replace(/\.html$/, ""), talk = conversation(13, true), said = conversation(13); // one more than the server keeps (M-2); said: for the model changing the screens (no hand edits: each screen gets its own)
+  const text = $("prompt-text"), fresh = attached.splice(0), flow = state.flow, named = (f) => f.replace(/\.html$/, ""), open = ask.open?.has(flow) && chat().includes(ask.open.get(flow)) ? ask.open.get(flow) : null, talk = conversation(13, true, null, open), said = conversation(13, false, null, open); // one more than the server keeps (M-2); said: for the model changing the screens (no hand edits: each screen gets its own)
+  // An open question's request in this file (open, above) is marked in every call of this one, its answer (ask.open): taken here,
+  // only while it is still in this file's chat; kept by a second question, and back when the model never took the answer (finally).
+  ask.open?.delete(flow);
   if (fresh.length) talkFiles.set(flow, fresh); else if (!talk.length) talkFiles.delete(flow); // a new talk starts with nothing
   const files = fresh.length ? fresh : talkFiles.get(flow) || [], answering = ask.asked.has(flow) && talk.length > 0, pages = webPages.take(flow, answering); // its pages and answers go with this request only (M4), and with the answer to its question
   renderAttached();
@@ -5954,11 +6758,11 @@ async function sendToFile(typed) {
   };
   try {
     seat = holdComposer(); renderPrompt();
-    if (typing) await finishEdit(); // a text still ending is written before the file is read and posted (sendPrompt)
+    if (typing) { await finishEdit(); began.set(seat, state.done); } // a text still ending is written before the file is read and posted (sendPrompt)
     if (run.stop) return finish({ text: "Stopped. Nothing was changed." });
     const held = [...(state.held || new Map()).keys()]; // D12: the server leaves these out by name; never their markup (#39, Model's contract)
-    const res = await post("/api/file/ask", { flow, ...(state.page ? { page: state.page } : {}), ...(held.length ? { held } : {}), request: typed.slice(0, 2000), outline: outlineFor(typed), ...(talk.length ? { talk } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(pages) }, run.ctl.signal, run.progress);
-    if (!res.ok) return finish({ text: `The model could not be asked: ${await refusal(res)}`, error: true });
+    const res = await post("/api/file/ask", { flow, ...(state.page ? { page: state.page } : {}), ...(held.length ? { held } : {}), request: typed.slice(0, REQUEST_MAX), outline: outlineFor(typed), ...(talk.length ? { talk } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(pages) }, run.ctl.signal, run.progress);
+    if (!res.ok) return finish({ text: `${res.reason === "gone" ? "" : "The model could not be asked: "}${await refusal(res)}`, error: true }); // gone: as in sendPrompt
     const out = await res.json();
     run.answered = true;
     cost += out.costUsd || 0;
@@ -5969,7 +6773,7 @@ async function sendToFile(typed) {
     const fills = adds.length ? steps.filter((a) => a.kind === "edit" && blank(a)) : [];
     const empty = new Set(steps.filter((a) => a.kind === "edit" && !fills.includes(a) && blank(a))); // a blank filled on its own, as before
     if (out.dropped) notes.push(`${out.dropped} ${out.dropped === 1 ? "thing it proposed was" : "things it proposed were"} left out: not something Claudesign can do to this file.${(out.droppedWhy || []).length ? " " + out.droppedWhy.join("; ") + "." : ""}`);
-    if (!steps.length) { if (/\?/.test(out.reply)) ask.asked.add(flow); return finish({ text: out.reply, notes, meta: usedBy(out), cost }); } // a question: the next message is its answer
+    if (!steps.length) { if (/\?/.test(out.reply)) { ask.asked.add(flow); ask.open?.set(flow, typed.length > TALK_CAP ? you : open || you); } return finish({ text: out.reply, notes, meta: usedBy(out), cost }); } // a question: the next message is its answer
     // The plan, as a checklist that follows the work: each action of the model's is a step.
     const stepOf = new Map(steps.map((a) => [a, { kind: a.kind === "link" ? "link" : ["add", "copy", "frame"].includes(a.kind) ? "add" : "change", ...(typeof a.file === "string" && a.file && { file: a.file }), label: a.kind === "add" ? `Add ${named(a.file)}` : a.kind === "copy" ? `Copy ${named(a.from)} as ${named(a.file)}` : a.kind === "frame" ? `Add the frame ${a.name}` : a.kind === "link" ? `Link ${named(a.file)} → ${a.to === "back" ? "back" : a.to}` : `Change ${named(a.file)}`, status: "waiting" }]));
     reply.steps = [...stepOf.values()];
@@ -6037,13 +6841,16 @@ async function sendToFile(typed) {
     // Links: written by Baker on the layer, at once, each an undoable step; nothing of the screen's markup changes.
     for (const a of steps.filter((x) => x.kind === "link")) {
       if (run.stop || state.flow !== flow) break;
-      const screen = state.screens.find((s) => s.file === a.file), el = screen?.doc.querySelector(`[${LAYER}="${a.layer}"]`);
-      if (!el) { notes.push(`${named(a.file)}: the layer to link is not on it`); mark(a, "failed", "the layer to link is not on it"); continue; }
+      const screen = state.screens.find((s) => s.file === a.file), byName = screen?.doc.querySelector(`[${LAYER}="${a.layer}"]`);
+      // A layer inside an instance is named by its component's key: one inside an instance in another is linked when that key is on the screen once.
+      const parts = byName ? [] : [...(screen?.doc.querySelectorAll(`[${OF}="${a.layer}"]`) || [])], el = byName || (parts.length === 1 && nestedPart(parts[0]) ? parts[0] : null);
+      if (!el) { const why = parts.length > 1 && parts.some(nestedPart) ? LINK_SAME : "the layer to link is not on it"; notes.push(`${named(a.file)}: ${why}`); mark(a, "failed", why); continue; }
       const next = el.cloneNode(true); next.setAttribute("data-go", a.to);
       const told = $("toast").textContent, at = state.done, wrote = replace(screen, el, next, `Link to ${a.to === "back" ? "back" : nameOf(a.to).label}`, next, undefined, "model"); // the designer reads the target's name; the model keeps its file (said)
-      if (wrote && state.done > at) state.history[state.done - 1].said = `Link to ${a.to}`;
+      const made = wrote && state.history.slice(at, state.done).findLast((x) => !x.followed); // the link's own step, not a state's that followed it
+      if (made) made.said = `Link to ${a.to}`;
       if (wrote) firstLinkStart(screen, linkOf(el) || "", at, told); // the planner's link counts as a link (step 5, L); the selection stays (C6)
-      if (wrote || el.getAttribute("data-go") === a.to) { done++; mark(a, "done"); } else mark(a, "failed", "the link could not be written on the layer");
+      if (wrote || el.getAttribute("data-go") === a.to) { done++; mark(a, "done"); } else { const why = nestedNow.length ? noChange(nestedNow) : "the link could not be written on the layer"; if (nestedNow.length) notes.push(`${named(a.file)}: ${why}`); mark(a, "failed", why); }
     }
     // Frames, and a blank screen filled on its own: one prompt each, as before.
     const alone = [...frames.filter((a) => a.file), ...steps.filter((a) => empty.has(a))];
@@ -6076,7 +6883,16 @@ async function sendToFile(typed) {
         if (why) { notes.push(`${named(a.file)}: not changed: ${why}`); if (a.kind !== "copy") mark(a, "failed", why); continue; }
         const it = byFile.get(a.file); // a screen the plan changes twice goes once, with both instructions
         if (it) { it.acts.push(a); it.instruction += `\n\n${a.instruction}`; continue; }
-        items.push({ screen, el, html: el.outerHTML, instruction: a.instruction || "", acts: [a] }); byFile.set(a.file, items.at(-1));
+        items.push({ screen, el, html: givenOf(screen, el), instruction: a.instruction || "", acts: [a] }); byFile.set(a.file, items.at(-1));
+      }
+      // A screen whose instructions together are longer than Baker can send at once is never cut and never sent: its steps say so
+      // before any call, the sentence stays in the block when it folds (F15, F16), and the rest of the plan goes on. A copy has no
+      // step of its own here, so a copy alone says it in the notes.
+      for (const it of items.filter((x) => x.instruction.length > REQUEST_MAX)) {
+        const why = tooLongTogether(named(it.screen.file)), own = it.acts.filter((a) => a.kind !== "copy");
+        items.splice(items.indexOf(it), 1);
+        for (const a of own) mark(a, "failed", why);
+        if (!own.length) notes.push(why);
       }
       const groups = groupsOf(items), stepsOf = (it) => it.acts.filter((a) => a.kind !== "copy").map((a) => stepOf.get(a));
       for (const [g, group] of groups.entries()) {
@@ -6098,6 +6914,7 @@ async function sendToFile(typed) {
       }
     }
     if (question) ask.asked.add(flow); // this file's next message is the answer
+    if (question) ask.open?.set(flow, typed.length > TALK_CAP ? you : open || you); // its answer is the next request; the long words are the ones kept (ask.open)
     // The reply is the model's, in the designer's language; what Baker says about the run (how far it got) is in the note under it.
     finish({ text: `${out.reply}${question ? `\n\n${question.text}` : ""}`, notes: notes.slice(0, 40), cost, ...(made.length && { kind: "build", built: made, ...(takenFiles(builtRows).length && { taken: takenFiles(builtRows) }) }),
       meta: [run.stop && "Stopped", `Done: ${done} of ${steps.length} ${steps.length === 1 ? "step" : "steps"}`, question && `asks before going on${question.file ? ` with ${question.file}` : ""}`, out.model, money()].filter(Boolean).join(" · ") });
@@ -6105,6 +6922,7 @@ async function sendToFile(typed) {
     finish(e.name === "AbortError" ? { text: "Stopped. Nothing more was changed." } : { text: failedWhy(e, "Something went wrong in Claudesign, so this wasn’t finished.") || `It could not be finished: ${e.message}`, error: true });
   } finally {
     freeComposer(seat);
+    if (!run.answered && open && !ask.open?.has(flow)) ask.open?.set(flow, open); // an answer the model never took leaves the question open, as the layer's thread stays
   }
 }
 
@@ -6129,7 +6947,13 @@ $("chat").addEventListener("scroll", () => {
 }, { passive: true });
 $("prompt-text").addEventListener("input", (e) => { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; renderPrompt(); });
 $("prompt-text").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!realPress(e)) return; if ($("prompt-send").getAttribute("aria-disabled") !== "true" || requestRunning()) sendPrompt(); } // a reason holds: the draft stays (C3 §1.3); a request running says why (sendPrompt)
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    if (!realPress(e)) return;
+    // Over what it can send: nothing is sent, and the reason shows once in the line (ux, 2026-12-23).
+    if ($("prompt-count").dataset.over === "true") { overLine = true; renderPrompt(); return; }
+    if ($("prompt-send").getAttribute("aria-disabled") !== "true" || requestRunning()) sendPrompt();
+  } // a reason holds: the draft stays (C3 §1.3); a request running says why (sendPrompt)
   else if (e.key === "Escape") { e.preventDefault(); e.target.blur(); } // back to the canvas, handled (no beep in the Mac app); the next Esc steps out of the selection
 });
 
@@ -6224,10 +7048,10 @@ async function runReview(sel, screen, root) {
   let halted = false;
   try {
     seat = holdComposer(); renderPrompt();
-    session ||= (await getJson("/api/session")).token;
+    await readToken();
     const measurements = (await measure(sel.item.frame)) || {};
     m.steps[0].status = "done";
-    const html = snapshot(screen, root); // every element carries its id, so findings can point at one
+    const html = givenOf(screen, root, snapshot(screen, root).replace(SHOWS_MARK, "")); // every element carries its id, so findings can point at one
     for (const [i, critic] of list.entries()) {
       if (ctl.signal.aborted) { halted = true; break; }
       const step = m.steps[i + 1], name = readable(critic);
@@ -6452,7 +7276,7 @@ async function runFix(answer, f, t) {
     if (modelKept(screen)) return fail(modelKeptWhy(screen)); // never given to a model (D12, #39)
     if (!el) return fail("This screen has more than one top layer.");
     const instruction = ["Fix this finding from a design review. Change nothing else.", f.rule && `Rule: ${f.rule}`, f.evidence && `Evidence: ${f.evidence}`, `Fix: ${f.fix}`].filter(Boolean).join("\n").slice(0, 2000);
-    const res = await post("/api/prompt", { flow, file: screen.file, scope: t.el ? "layer" : "screen", html: el.outerHTML, instruction, ...componentsFor(screen), ...editsFor(screen) }, ctl.signal, progressTo(reply));
+    const res = await post("/api/prompt", { flow, file: screen.file, scope: t.el ? "layer" : "screen", html: givenOf(screen, el), instruction, ...componentsFor(screen), ...editsFor(screen) }, ctl.signal, progressTo(reply));
     if (!res.ok) return fail(stopped(await refusal(res)));
     const out = await res.json();
     const meta = [usedBy(out), out.components?.length && `used ${out.components.join(", ")}`].filter(Boolean).join(" · ");
@@ -6465,7 +7289,7 @@ async function runFix(answer, f, t) {
       const did = applyChanges(screen, out.changes, label);
       if (!did.n) {
         const code = out.changes.find((c) => holdsCode(String(c.html || "")) || VET_CODE.test(did.left[out.changes.indexOf(c)] || "")), at = code && screen.doc.querySelector(`[${LAYER}="${code.layer}"]`);
-        return did.left.length ? fail(code ? keptOutLine(at ? layerNameOf(screen, at) || "A layer" : "") : stopped(capital(did.left[0])), meta) : done({ text: `The model made no change. ${out.summary}`, meta });
+        return did.left.length ? fail(code ? keptOutLine(at ? layerNameOf(screen, at) || "A layer" : "") : stopped(capital(did.left[0])), meta) : done({ text: nothingChanged(out.summary, did.back), meta });
       }
       changed = true;
     } else {
@@ -6473,7 +7297,7 @@ async function runFix(answer, f, t) {
       try { next = vet(screen, out.html); } catch (e) { return fail(holdsCode(String(out.html || "")) || VET_CODE.test(e.message) ? keptOutLine(t.el ? lead : "") : !String(out.html || "").trim() ? "An empty change from the model wasn’t kept." : stopped(capital(e.message)), meta); } // §13.1's words, never vet's code words (W1)
       changed = replace(screen, el, next, label, next, undefined, "model"); // the selection stays the designer's (C6)
     }
-    if (!changed) return done({ text: `The model made no change. ${out.summary}`, meta });
+    if (!changed) return done({ text: nothingChanged(out.summary, nestedNow), meta });
     const step = state.history[state.done - 1];
     if (!fixedBy.has(answer)) fixedBy.set(answer, new Map());
     fixedBy.get(answer).set(n, step);
@@ -6563,13 +7387,13 @@ async function fixFindings(screen, item) {
       const whole = el.parentElement === screen.doc.body;
       const instruction = `Fix this finding from a design review. Change nothing else.\nRule: ${f.rule}\nEvidence: ${f.evidence}\nFix: ${f.fix}`.slice(0, 2000);
       try {
-        const res = await post("/api/prompt", { flow: state.flow, file: screen.file, scope: whole ? "screen" : "layer", html: el.outerHTML, instruction });
+        const res = await post("/api/prompt", { flow: state.flow, file: screen.file, scope: whole ? "screen" : "layer", html: givenOf(screen, el), instruction });
         if (!res.ok) throw new Error(await refusal(res));
         const out = await res.json();
         entry.cost = out.costUsd || 0;
         if (out.action === "ask") { entry.status = "needs you"; entry.note = out.summary; }
         else if (!screen.doc.contains(el)) { entry.status = "skipped"; entry.note = "The layer changed while the model was working."; }
-        else if (replace(screen, el, vet(screen, out.html), `Fix finding ${f.n}`, null)) { entry.status = "fixed"; entry.note = out.summary; await idle(); }
+        else if (replace(screen, el, vet(screen, out.html), `Fix finding ${f.n}`, null, undefined, "model")) { entry.status = "fixed"; entry.note = out.summary; await idle(); }
         else { entry.status = "no change"; entry.note = out.summary; }
       } catch (e) {
         entry.status = "not applied"; entry.note = failedWhy(e, "Something went wrong in Claudesign, so it wasn’t fixed.") || e.message;
@@ -6655,11 +7479,13 @@ const CSS_READ = ["display", "flex-direction", "flex-wrap", "flex-grow", "flex-b
   "padding-top", "padding-right", "padding-bottom", "padding-left", "margin-top", "margin-right", "margin-bottom", "margin-left", "width", "height", "position", "z-index", "rotate", "scale", "overflow",
   "opacity", "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius", "font-size", "font-weight", "line-height", "letter-spacing", "text-align",
   "color", "background-color", "border-top-width", "border-top-style", "border-top-color", "box-shadow",
+  "border-right-width", "border-right-style", "border-right-color", "border-bottom-width", "border-bottom-style", "border-bottom-color", "border-left-width", "border-left-style", "border-left-color",
   "text-shadow", "filter", "min-width", "max-width", "min-height", "max-height", "font-family", "fill", "stroke"]; // fill and stroke: an icon's ink (inkOf)
 // The properties whose token is read from the layer's CSS (tokensOf): every field that can show one. Sides and corners are
 // asked one by one, as a shorthand may bind one and not another.
 const TOKEN_PROPS = ["color", "background-color", "border-color", "border-width", "font-size", "line-height", "font-family", "letter-spacing", "padding-top", "padding-right", "padding-bottom", "padding-left",
-  "row-gap", "column-gap", "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius", "box-shadow", "min-width", "max-width", "min-height", "max-height"];
+  "row-gap", "column-gap", "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius", "box-shadow", "min-width", "max-width", "min-height", "max-height",
+  "border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]; // the sides one by one: a divider's own side has its token (stroke-sides.mjs)
 const TEXT_TAGS = /^(p|span|a|h[1-6]|label|button|li|input|textarea|strong|em|b|i|small|td|th|dt|dd|figcaption|blockquote)$/;
 // Whether an icon draws in its text colour, so that Fill (color) changes it (canvas-media-layers-ux.md §3). Read from the
 // screen's markup, never the frame's (C8): currentColor in a fill or stroke, as an attribute or in a style, on the svg, on a
@@ -6709,6 +7535,26 @@ const openSides = new Set(); // "padding", "margin": the rows showing each side
 // Going anywhere else, by pointer or by any other key, ends that: the keyboard is never taken back from where the designer put it.
 addEventListener("pointerdown", () => { keepFocus = null; panelFocus = null; }, true);
 addEventListener("keydown", (e) => { panelFocus = null; if (e.key !== "ArrowUp" && e.key !== "ArrowDown" && e.key !== "Shift" && e.key !== "Alt") keepFocus = null; }, true);
+// Esc in a field of the side panel (owner, 2026-12-24, "Yes, take all"): it shows again what it held when it got the keyboard, nothing
+// is written or said (V11), and the keyboard goes to the canvas with the layer still selected; the next Esc steps out of it (C4, C5).
+// Marked handled, so the Mac app doesn't beep. One listener for every field typed in, whoever draws it. What ↑ and ↓ have written
+// stays: the panel is drawn again after each step, and the new field gets the keyboard with the stepped value.
+const TYPED_IN = 'input[type="text"], input[type="number"]';
+let cameTo = null; // { field, value }: the field with the keyboard, and what it held when it got it
+$("right").addEventListener("focusin", (e) => { if (cameTo?.field !== e.target) cameTo = { field: e.target, value: e.target.value }; });
+// Going to another window and back isn't leaving the field: the page still has it as the active one.
+$("right").addEventListener("focusout", (e) => { if (document.activeElement !== e.target) cameTo = null; });
+$("right").addEventListener("keydown", (e) => {
+  // An Esc something else took (a rename) is its own; one that ends a word being composed belongs to the word.
+  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229 || !e.target.matches(TYPED_IN)) return;
+  e.preventDefault();
+  if (cameTo?.field === e.target) e.target.value = cameTo.value;
+  // Should an engine still tell a change as the field is left, no builder hears it: put back by hand is not typed.
+  const right = e.currentTarget, unheard = (c) => c.stopImmediatePropagation();
+  right.addEventListener("change", unheard, true);
+  e.target.blur();
+  right.removeEventListener("change", unheard, true);
+});
 // The control of the side panel that had the keyboard when the panel was drawn again (a dropdown's choice redraws it): it
 // is given the keyboard back, the same control of the same selection, once the panel has it again, the panel being drawn
 // once more after it is measured (ux spec, item 9). Never taken from where the designer has put the keyboard since.
@@ -6856,10 +7702,10 @@ function togglePicker(key, swatch, tab = null) {
     onPreview: (css) => {
       const changes = go.row.live?.(css);
       if (!changes) return;
-      for (const it of canvas.items.filter((i) => screens.includes(i.frame.screen))) { if (!go.shown) canvas.dropBitmap(it); preview(it.frame, changes); }
+      for (const it of canvas.items.filter((i) => screens.includes(i.frame.screen))) { if (!go.shown) canvas.dropBitmap(it); preview(it.frame, changes); previewed.add(it.frame.screen); }
       if (!go.shown) { go.shown = true; canvas.settle(); } // the frames are live while a colour moves on them
     },
-    onCommit: (css) => { editGroup = go.group; try { go.row.set(css); } finally { editGroup = null; } },
+    onCommit: (css) => { editGroup = go.group; try { go.row.set(css); } finally { editGroup = null; drawnBack(screens); } },
     onClose: (focusBack) => {
       if (picked === go) picked = null;
       const sw = $("right").querySelector(`[data-pick="${CSS.escape(pick)}"] .swatch`);
@@ -6925,9 +7771,9 @@ const ABS_GONE = "This layer is no longer there, so it wasn’t set to Absolute.
  *  have been written out since: each is found again as it is written, inside the layer the colours are of; one that is gone is said (F6). */
 const COLOUR_LOST = (n) => (n === 1 ? "Claudesign lost track of one of the layers with that color, so it wasn’t changed. The others were." : `Claudesign lost track of ${n} of the layers with that color, so they weren’t changed. The others were.`); // ux, 2026-12-22
 function recolour(layers, v) {
-  let gone = 0, done = 0;
-  together(() => { for (const one of layers) edit(one.screen, one.el, `${one.name} selection colour`, () => { for (const [node, prop] of one.uses) { const now = nowOn(one.screen, node); if (now && one.el.contains(now)) { restyle(now, { [prop]: v }); done++; } else gone++; } }); });
-  if (gone) done ? notify(COLOUR_LOST(gone)) : layerLost(gone > 1);
+  let gone = 0; const at = state.done;
+  together(() => { for (const one of layers) edit(one.screen, one.el, `${one.name} selection colour`, () => { for (const [node, prop] of one.uses) { const now = nowOn(one.screen, node); if (now && one.el.contains(now)) { restyle(now, { [prop]: v }); } else gone++; } }); });
+  if (gone) state.done > at ? notify(COLOUR_LOST(gone)) : layerLost(gone > 1);
 }
 function designParts(screen, el, layer, computed, look, faces = [], named = null, opts = {}) {
   const c = computed || {}, tokens = tokenLists(computed), usage = state.ds.tokenUsage || {};
@@ -7103,7 +7949,7 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
   const texty = !media && (ownText || (TEXT_TAGS.test(el.localName) && !!el.textContent.trim()));
   const clear = (v) => !v || /^(transparent|rgba\(0, 0, 0, 0\)|none)$/.test(String(v).trim());
   // A text layer, as Figma has one: text and nothing that draws a box. Its fill is the colour of its text.
-  const textLayer = ownText && ![...el.children].some((k) => !/^(b|i|em|strong|small|br|span|a|code|sup|sub|mark|s|u)$/.test(k.localName) || k.children.length) && clear(c["background-color"]) && !(num(c["border-top-width"]) > 0 && c["border-top-style"] !== "none");
+  const textLayer = ownText && ![...el.children].some((k) => !/^(b|i|em|strong|small|br|span|a|code|sup|sub|mark|s|u)$/.test(k.localName) || k.children.length) && clear(c["background-color"]) && !drawnSides(c).length;
   const parent = look?.parent || "none", abs = /absolute|fixed/.test(look?.position || c.position || ""), out = [];
 
   // ── Position
@@ -7532,23 +8378,32 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
 
   // ── Stroke: a border, its colour, weight and style. None on an icon (§3): a border draws its box, not its shape.
   if (!iconEl) {
-    const has = num(c["border-top-width"]) > 0 && c["border-top-style"] !== "none", own = list.some(([p]) => /^border(-(top|right|bottom|left))?(-(width|style|color))?$/.test(p));
+    // Read from every side (stroke-sides.mjs): a divider (one side) is a stroke, and its fields write only the sides drawn, so an
+    // edit never draws another side. With all four drawn, every write is the one it always was.
+    const S = strokeOf(c), has = S.has, F = S.first, own = list.some(([p]) => /^border(-(top|right|bottom|left))?(-(width|style|color))?$/.test(p));
     const strokeToken = tokens.color.find(([n]) => /border|stroke|line|outline/i.test(n))?.[0];
     const body = [];
     if (has) {
-      const styleSel = h("select", { "aria-label": "Stroke style", onchange: (e) => write("Stroke style", { "border-style": e.target.value }) }, ...[...new Set(["solid", "dashed", "dotted", c["border-top-style"] || "solid"])].map((v) => h("option", { value: v }, v[0].toUpperCase() + v.slice(1))));
-      styleSel.value = c["border-top-style"];
-      body.push(colorRow("Stroke", "border-color", { value: inline("border-color") || c["border-top-color"], set: (v, label = "Stroke") => write(label, { "border-color": v }), token: chipOf("border-color", inline("border-color")), live: (v) => [[el, "border-color", v]] }),
-        g(h("label", { class: "fld pick", "data-field": "Stroke style" }, styleSel), fld({ name: "Stroke weight", lead: "stroke", key: "border-width", value: len(inline("border-width")), placeholder: fmt(c["border-top-width"] || ""), step: "border-width", kind: kindOf("stroke weight", "spacing"),
-          chip: chipOf("border-width", inline("border-width")), detach: () => write("Detach stroke weight", { "border-width": c["border-top-width"] }), commit: (v) => write("Stroke weight", { "border-width": v === "" ? "" : asToken(pixels(v)) }) }), null));
+      const styleSel = h("select", { "aria-label": "Stroke style", onchange: (e) => write("Stroke style", S.writes("style", e.target.value)) }, ...[...new Set(["solid", "dashed", "dotted", c[`border-${F}-style`] || "solid"])].map((v) => h("option", { value: v }, v[0].toUpperCase() + v.slice(1))));
+      styleSel.value = c[`border-${F}-style`];
+      if (S.mixedStyle) { const o = h("option", { value: "", hidden: true, disabled: true }, "Mixed"); styleSel.prepend(o); o.selected = true; styleSel.classList.add("mixed"); } // the drawn sides differ
+      const cp = S.prop("color"), wp = S.prop("width");
+      body.push(colorRow("Stroke", cp, { value: inline(cp) || c[`border-${F}-color`], set: (v, label = "Stroke") => write(label, S.writes("color", v)), token: chipOf(cp, inline(cp)), live: (v) => Object.keys(S.writes("color", v)).map((p) => [el, p, v]) }),
+        g(h("label", { class: "fld pick", "data-field": "Stroke style" }, styleSel), fld({ name: "Stroke weight", lead: "stroke", key: wp, value: S.mixedWidth ? "" : len(inline(wp)), placeholder: S.mixedWidth ? "Mixed" : fmt(c[`border-${F}-width`] || ""), step: "border-width", kind: kindOf("stroke weight", "spacing"),
+          chip: S.mixedWidth ? null : chipOf(wp, inline(wp)), detach: () => write("Detach stroke weight", S.writes("width", c[`border-${F}-width`])), commit: (v) => write("Stroke weight", S.writes("width", v === "" ? "" : asToken(pixels(v)))) }), null));
     }
     const fresh = () => write("Stroke", { border: `1px solid ${strokeToken ? `var(${strokeToken})` : "#000000"}` });
-    const sec = part("Stroke", { add: has ? null : fresh, remove: has ? () => write("Stroke", { border: own ? "" : "none" }) : null, empty: !has }, ...body);
+    // − takes every drawn side away in one press, at once (inside a several-layer batch too). The layer's own border declarations
+    // go; when its classes would still draw a side without them (a class divider whose weight was edited), it writes
+    // border: none. The frame says which when it measures the layer (look.classStroke); with no measure, border: none, which
+    // always takes every side away.
+    const unstroke = () => write("Stroke", { border: own && look && !look.classStroke ? "" : "none" });
+    const sec = part("Stroke", { add: has ? null : fresh, remove: has ? unstroke : null, empty: !has }, ...body);
     // Mixed strokes, +: the key layer's colour, weight and style on each (a token stays a token): its border as written when it
     // is one shorthand, else each part as set, as its token, or as in force.
     const kept = (p, longhand) => { const set = inline(p), ch = chipOf(p, set); return set || (ch ? `var(${ch.name})` : c[longhand] || ""); };
     const whole = list.every(([p]) => p === "border" || !/^border-/.test(p) || /radius/.test(p)) && inline("border");
-    partActs.set(sec, { take: () => (!has ? null : whole || `${kept("border-width", "border-top-width")} ${c["border-top-style"] || "solid"} ${kept("border-color", "border-top-color")}`), put: (v) => write("Stroke", { border: v }) });
+    partActs.set(sec, { take: () => (!has ? null : whole || `${kept(S.prop("width"), `border-${F}-width`)} ${c[`border-${F}-style`] || "solid"} ${kept(S.prop("color"), `border-${F}-color`)}`), put: (v) => write("Stroke", { border: v }) });
     out.push(sec);
   }
 
@@ -7695,7 +8550,7 @@ function linkTie(screen, el, cache = null) {
   if (!wrap || !key) return null;
   const name = wrap.getAttribute(INSTANCE), master = masterOf(wrap);
   if (!master || master === screen) return null;
-  const from = fromBodyIn(screen, master), part = partByKey(from, key);
+  const from = fromBodyIn(screen, master, wrap), part = partByKey(from, key);
   let all = cache?.get(wrap);
   if (!all) { all = overridesOf(wrap, from); cache?.set(wrap, all); }
   const attrs = all[key]?.attrs || {}, href = "href" in attrs && (hrefLink(el.getAttribute("href")) || hrefLink(part?.getAttribute("href")));
@@ -7877,18 +8732,25 @@ function useAsset(screen, layerEl_, asset) {
   if (kind === "icon") {
     const fresh = parseOne(screen, asset.svg);
     if (!fresh || fresh.localName !== "svg") return;
+    // What the new icon draws isn't the component's: said once, at the change that stops the following (ux, 2026-12-22; F6).
+    const said = (change) => { const left = state.host ? (change(), []) : leftBy(change); tellsLeft(state.flow, left); if (left.length) notify(OPEN_WORDS.icon(left), ["⌘Z", "Undo"]); };
     if (standIn) {
       if (!fresh.hasAttribute("aria-hidden")) fresh.setAttribute("aria-hidden", "true");
-      return void replace(screen, el, fresh, `Icon ${asset.name}`);
+      return void said(() => replace(screen, el, fresh, `Icon ${asset.name}`));
     }
     // Keep the icon's own element (its size, class and labelling); change what it draws.
-    return void run(() => edit(screen, el, `Icon ${asset.name}`, () => {
+    return void said(() => run(() => edit(screen, el, `Icon ${asset.name}`, () => {
       for (const name of ["viewBox", "data-icon"]) fresh.hasAttribute(name) ? el.setAttribute(name, fresh.getAttribute(name)) : el.removeAttribute(name);
       el.replaceChildren(...fresh.childNodes);
-    }));
+    })));
   }
   const src = asset.url;
-  if (standIn) return void replace(screen, el, parseOne(screen, `<img src="${src}" alt="">`), `Image ${asset.name}`);
+  if (standIn) {
+    const change = () => replace(screen, el, parseOne(screen, `<img src="${src}" alt="">`), `Image ${asset.name}`), left = state.host ? (change(), []) : leftBy(change); // a picture of its own in an instance's placeholder: not the component's either
+    tellsLeft(state.flow, left);
+    if (left.length) notify(OPEN_WORDS.held(left), ["⌘Z", "Undo"], null, OPEN_WORDS.heldTip(left));
+    return;
+  }
   run(() => edit(screen, el, `Image ${asset.name}`, () => el.setAttribute("src", src)));
 }
 
@@ -7938,7 +8800,7 @@ function historySection(screen) {
   }
   const { revisions, failed } = screen.revisions, current = serialize(screen);
   const entry = (label, id, note) => h("div", { class: "revision", "data-revision": id }, h("span", {}, label), note ? h("span", { class: "note-inline" }, note)
-    : h("button", { onclick: () => restore(screen, id, label), ...(refusedVersions.has(`${screen.file}|${id}`) && VERSION_OFF) }, "Restore")); // a version refused once is off for the session; a press still says why (#39, ux review)
+    : h("button", { onclick: () => restore(screen, id, label), ...refusedVersions.get(`${screen.file}|${id}`) }, "Restore")); // a version refused once is off for the session; a press still says why (#39, ux review)
   // The newest revision is the file on disk: it is "current" only while the canvas matches it.
   // Who saved it, where there are accounts, and whether it was saved along the way or by saying "save now".
   revisions.forEach((r, i) => out.append(entry([when(r.savedAt), r.by, r.auto && "as you worked"].filter(Boolean).join(" · "), r.id, i === 0 && current === screen.saved ? "current" : "")));
@@ -7990,17 +8852,22 @@ function savedInPlace() {
 }
 
 /** Versions the restore gate refused this session (file|id): their Restore is off, its label kept (F11), why in its tooltip. */
-const refusedVersions = new Set(), VERSION_OFF = { "aria-disabled": "true", title: "This version holds code, so it can’t be restored." };
+const refusedVersions = new Map(), VERSION_OFF = { "aria-disabled": "true", title: "This version holds code, so it can’t be restored." }; // screen|version → what its button says
 async function restore(screen, id, label) {
+  const flow = state.flow, name = nameOf(screen.file).label; // read before asking: the screen may be gone by the answer
   let html;
   try { html = (await getJson(`/api/revision?${screenQuery(screen)}&id=${encodeURIComponent(id)}`)).html; }
   catch (e) { notify(stoppedWhile(e) ? `That version couldn’t be read. ${STOPPED_WHILE}` : failedWhy(e, "That version couldn’t be read. Try again.") || `That version couldn’t be read (${e.message}).`); return; }
+  // The answer can come after the file was left, or its screen deleted: nothing goes into the file in front, its history or its redo.
+  screen = state.flow === flow && state.screens.find((s) => s.file === screen.file);
+  if (!screen) return void notify(`“${name}” wasn’t restored: it was no longer on the canvas when that version arrived.`);
   // Through the save gate's rule (#39): a version that holds code is not put on the canvas, and says why; words alone are joined.
   const gate = gateText(html);
   if (gate.why) {
-    refusedVersions.add(`${screen.file}|${id}`);
-    for (const row of $("right").querySelectorAll(".revision[data-revision]")) if (row.dataset.revision === id) { const b = row.querySelector("button"); if (b) for (const [k, v] of Object.entries(VERSION_OFF)) b.setAttribute(k, v); }
-    return void notify([`That version wasn’t restored. ${whyOne(gate.why)}`, damaged(gate.why) ? "" : reasonLine(gate.why)].filter(Boolean).join(" "));
+    const words = gate.why.join() === "words", off = words ? { ...VERSION_OFF, title: `This version can’t be restored: ${WORDS_WHY}` } : VERSION_OFF; // words alone, no code: its own reason
+    refusedVersions.set(`${screen.file}|${id}`, off);
+    for (const row of $("right").querySelectorAll(".revision[data-revision]")) if (row.dataset.revision === id) { const b = row.querySelector("button"); if (b) for (const [k, v] of Object.entries(off)) b.setAttribute(k, v); }
+    return void notify(words ? `That version wasn’t restored. ${WORDS_ONE}` : [`That version wasn’t restored. ${whyOne(gate.why)}`, damaged(gate.why) ? "" : reasonLine(gate.why)].filter(Boolean).join(" "));
   }
   html = gate.html;
   if (!html.trim()) return void notify("That version has no screen in it.");
@@ -8015,12 +8882,15 @@ async function restore(screen, id, label) {
   const head = screen.doc.head, had = kids(read.head, true).map((s) => s.getAttribute("src")), stray = !one && !own.length && kids(next, true).length ? kids(head, true).filter((s) => s.getAttribute("src") && !had.includes(s.getAttribute("src"))) : [];
   if (!one && own.length) { for (const s of kids(next, true)) own.length ? s.replaceWith(own.shift()) : s.remove(); next.append(...own); }
   if (one ? !replace(screen, now[0], then[0], `Restore ${label}`, null) : next.outerHTML === body.outerHTML) return void notify("The canvas already shows that version.");
-  const f = frameOf(screen.file), name = f?.component || (f?.variant && variantPlace(f)?.component), many = !one && name && instancesOf(name); // a component with instances keeps one top layer (Q-b), its variants too; with none, the next save would empty them
+  const f = frameOf(screen.file), component = f?.component || (f?.variant && variantPlace(f)?.component), many = !one && component && instancesOf(component); // a component with instances keeps one top layer (Q-b), its variants too; with none, the next save would empty them
   if (many && !then.length) return void notify("That version has no screen in it.");
-  if (many && then.length > 1 && now.length < 2) return void notify(`That version wasn’t restored. It has more than one top layer, and ${name} has instances, so it can have only one.`); // ux, 2026-12-24
+  if (many && then.length > 1 && now.length < 2) return void notify(`That version wasn’t restored. It has more than one top layer, and ${component} has instances, so it can have only one.`); // ux, 2026-12-24
   if (!one) { snapshot(screen, body); edit(screen, body, `Restore ${label}`, () => { for (const a of [...body.attributes]) body.removeAttribute(a.name); for (const a of [...next.attributes]) body.setAttribute(a.name, a.value); body.replaceChildren(...next.childNodes); }); }
   if (state.done > at && stray.length) { snapshot(screen, head); const was = editGroup; editGroup = state.history[state.done - 1].group; try { edit(screen, head, `Restore ${label}`, () => { for (const s of stray) s.remove(); }, null, true); } finally { editGroup = was; } }
-  if (state.done > at) { const g = state.history[state.done - 1].group; for (let i = state.done - 1; i >= 0 && state.history[i].group === g; i--) state.history[i].restored = true; queueNotice(); } // a restored version may show a system component's older copy: the notice reads the markup again, and again at its undo and redo (part 2 §2)
+  if (state.done === at) return; // refused, and said
+  const g = state.history[state.done - 1].group; for (let i = state.done - 1; i >= 0 && state.history[i].group === g; i--) state.history[i].restored = true; queueNotice(); // a restored version may show a system component's older copy: the notice reads the markup again, and again at its undo and redo (part 2 §2)
+  const left = sessions.get(flow); if (left?.history === state.history) left.done = state.done; // a tab pressed, its file not shown yet: this one is kept with the step (stash)
+  delete screen.mend; delete screen.unsaid; // an older version is on it: what a save damaged in it is repaired at its next save (mendScreens)
 }
 
 // ── Arrange: reorder, duplicate, insert ─────────────────────────────────────
@@ -8092,10 +8962,11 @@ function arrange(action) {
 // As Figma: every selected layer is acted on, and a layer whose ancestor is selected goes with it. If any of them can't take the
 // act, none is, and the first reason is said (C15 §6's rule; Figma doesn't say). One undo step across screens (together); its
 // steps carry the selection, so ⌘Z puts back the layers and the selection on all of them (C7).
-/** A selected layer as a key that outlives its element: its screen, its theme and its id. */
-const selKey = (m) => ({ file: m.item.frame.screen.file, theme: m.item.frame.theme, id: idOf(m.item.frame.screen, m.el) });
-/** Keys back to { item, id }: the canvas item of that screen in that theme, else in any theme. */
-const keyedItems = (keys) => keys.map((k) => ({ id: k.id, item: canvas.items.find((it) => it.frame.screen.file === k.file && it.frame.theme === k.theme) || canvas.items.find((it) => it.frame.screen.file === k.file) }))
+/** A selected layer as a key that outlives its element: its screen, its theme and its id; the element too, which finds a part whose instance was
+ *  written out since (nowOn). Kept in the page's history only. */
+const selKey = (m) => ({ file: m.item.frame.screen.file, theme: m.item.frame.theme, id: idOf(m.item.frame.screen, m.el), el: m.el });
+/** Keys back to { item, id, el }: the canvas item of that screen in that theme, else in any theme. */
+const keyedItems = (keys) => keys.map((k) => ({ id: k.id, el: k.el, item: canvas.items.find((it) => it.frame.screen.file === k.file && it.frame.theme === k.theme) || canvas.items.find((it) => it.frame.screen.file === k.file) }))
   .filter((k) => k.item && k.id);
 /** The layers an act takes, in the order selected: each element once (a screen in two themes is one document), none inside another. */
 function actedOn(list) {
@@ -8107,7 +8978,7 @@ function actedOn(list) {
 function cantArrange(m, action) {
   const off = state.host && hostArrangeOff(m.item.frame.screen, m.el, action); // a design system's component (§4)
   if (off) return off;
-  const wrap = m.el.parentElement?.closest(`[${INSTANCE}]`);
+  const wrap = nestedPart(m.el) || m.el.parentElement?.closest(`[${INSTANCE}]`); // of one inside another, the outer one: where it is changed
   if (wrap) return PART_OF(wrap.getAttribute(INSTANCE));
   if ((action === "duplicate" || action === "delete") && m.el.parentElement === m.item.frame.screen.doc.body) return ROOT_ARRANGE;
   return "";
@@ -8131,7 +9002,7 @@ function arrangeMany(action) {
     label = moved.length === 1 ? `Move ${layerName(moved[0])}` : `Move ${moved.length} layers ${first ? "earlier" : "later"}`;
   } else if (action === "duplicate") {
     after = [];
-    together(() => { for (const m of list) { const copy = duplicate(m.item.frame.screen, m.el, layerName(m)); after.push({ item: m.item, id: idOf(m.item.frame.screen, copy) }); } }, false, after);
+    together(() => { for (const m of list) { const copy = duplicate(m.item.frame.screen, m.el, layerName(m)); after.push({ item: m.item, id: idOf(m.item.frame.screen, copy), el: copy }); } }, false, after);
     label = n === 1 ? `Duplicate ${one}` : `Duplicate ${n} layers`;
   } else {
     // As one delete does: the key layer's parent is selected after (a departure from Figma, which selects nothing).
@@ -8139,12 +9010,12 @@ function arrangeMany(action) {
     after = [];
     together(() => {
       for (const m of list) { const at = state.done; edit(m.item.frame.screen, m.el.parentElement, `Delete ${layerName(m)}`, () => m.el.remove(), m.el.parentElement); codeOfStep(at, m.el); }
-      after.push({ item: key.item, id: idOf(key.item.frame.screen, parent) });
+      after.push({ item: key.item, id: idOf(key.item.frame.screen, parent), el: parent });
     }, false, after);
     label = n === 1 ? `Delete ${one}` : `Delete ${n} layers`;
     if (state.done > start) notify(n === 1 ? `Deleted ${one}.` : `Deleted ${n} layers.`, ["⌘Z", "to undo"]);
   }
-  const sel = { before, after: after ? after.map((a) => ({ file: a.item.frame.screen.file, theme: a.item.frame.theme, id: a.id })) : before };
+  const sel = { before, after: after ? after.map((a) => ({ file: a.item.frame.screen.file, theme: a.item.frame.theme, id: a.id, el: a.el })) : before };
   for (const s of state.history.slice(start, state.done)) { if (!s.followed) s.label = label; s.sel = sel; }
 }
 /** ⌘[ or ⌘] on several: each one place within its own parent, in Layers' order (B2's rule). Selected siblings move as a block: in
@@ -8312,7 +9183,7 @@ async function freeDrag(item, el, name) {
     end() {
       if (!decls || (!dd[0] && !dd[1]) || !screen.doc.contains(el)) { putBack(); return done(); }
       done();
-      edit(screen, el, `Move ${name}`, () => restyle(el, decls));
+      if (!edit(screen, el, `Move ${name}`, () => restyle(el, decls))) putBack(); // refused: back where the document has it
     },
     cancel() { putBack(); done(); },
   };
@@ -8448,18 +9319,19 @@ function updateFromSystem(names) {
   const flow = state.flow, rows = pendingRows(reviewRows(flow), (n) => drawnEverywhere(flow, n)).filter((r) => names.includes(r.name)), go = rows.filter((r) => !r.off); // pending only: one already shown at its version is not written again
   if (!go.length) return "";
   const system = systemAnswers.get(flow)?.system?.name || null, label = go.length === 1 ? UPDATE_WORDS.step(go[0].name, system) : UPDATE_WORDS.stepAll(go.length, system);
-  const group = Date.now() + Math.random(), touched = new Set(), done = [];
+  const group = Date.now() + Math.random(), touched = new Set(), done = [], heldAt = []; // heldAt: instances with their own layers inside, left as written (hasOwnContent)
   const bodyOf = (markup) => new DOMParser().parseFromString(`<!doctype html><body>${markup}</body>`, "text/html").body;
   for (const r of go) {
     // What each instance shows now (the file's copy, or a version drawn since and not taken yet: a take refused as `changed`), read
     // from its markup, so its own changes are read against it (showsVersion; a restored screen shows the copy again).
     const drawnNow = systemDrawnOf(flow, r.name), copyBody = bodyOf(r.before), drawnBody = drawnNow ? bodyOf(drawnNow.markup) : null, after = bodyOf(r.after), tie = { flow, name: r.name, before: systemDrawnOf(flow, r.name), after: { markup: r.after, version: r.version } };
-    let places = 0, dropped = 0;
+    let places = 0, dropped = 0, held = 0, there = 0; // there: already at the system's version
     for (const screen of state.screens) {
       const wraps = [...screen.doc.querySelectorAll(`[${INSTANCE}][${SRC}="system"]`)].filter((w) => w.getAttribute(INSTANCE) === r.name && !w.parentElement?.closest(`[${INSTANCE}]`));
       for (const wrap of wraps) {
-        if (showsVersion(wrap, r.after)) continue; // already at it (the screens disagreed, part 2 (a′)): nothing to write, no step
-        const before = drawnBody && showsVersion(wrap, drawnNow.markup) ? drawnBody : copyBody, own = overridesOf(wrap, before), kept = keptAcross(own, before, after);
+        if (hasOwnContent(wrap, copyBody)) { held++; heldAt.push({ screen: screenLabel(screen), name: r.name }); continue; } // never written over (D4), as at the open
+        if (showsVersion(wrap, r.after)) { there++; continue; } // already at it (the screens disagreed, part 2 (a′)): nothing to write, no step
+        const before = drawnBody && systemSavedMain(wrap, flow) === drawnNow ? drawnBody : copyBody, own = overridesOf(wrap, before), kept = keptAcross(own, before, after);
         const id = idOf(screen, wrap) || (snapshot(screen, wrap), idOf(screen, wrap)), snap = snapshot(screen, wrap);
         const put = fillInstance(wrap.cloneNode(true), after, kept).el; // written on a copy, then put in place (as writeOutComponents)
         wrap.replaceWith(put); sameId(screen, wrap, put); staysPicked(screen, wrap, [], put);
@@ -8469,12 +9341,13 @@ function updateFromSystem(names) {
         state.done++; touched.add(screen);
       }
     }
+    if (held && !places && !there) continue; // nothing shows the new version: the file keeps its copy, and the update stays offered
     setDrawn(flow, r.name, tie.after); // the screens now show it: taken as the file's copy at save
     done.push({ name: r.name, places, dropped });
   }
   for (const screen of touched) { screen.layers = null; stampLayers(screen, true); screen.layers = null; screen.touched = true; refresh(screen, null, false, true); }
-  const said = updatedSaid(done, rows.filter((r) => r.off));
-  if (said) notify(said, ["⌘Z", "Undo"]);
+  const said = [updatedSaid(done, rows.filter((r) => r.off)), heldAt.length && OPEN_WORDS.held(heldAt)].filter(Boolean).join(" ");
+  if (said) notify(said, done.length ? ["⌘Z", "Undo"] : null, null, heldAt.length ? OPEN_WORDS.heldTip(heldAt) : "");
   renderNotice(flow); // the dot and the card's row go with what is pending (§3)
   return said;
 }
@@ -8761,7 +9634,7 @@ async function insertRow(row, place, flow, system, values = {}) {
   if (row.kind === "file") {
     const master = componentNamed(row.name);
     if (!master) return notify(INSERT_WORDS.gone), false;
-    nodes = [fillInstance(placeholder(row.name), fromBody(master), {}, { form: "layer" }).el]; // as the others show it
+    nodes = [fillInstance(placeholder(row.name), fromBodyIn(screen, master), {}, { form: "layer" }).el]; // the version its other instances here show
   } else if (row.kind === "system") {
     const from = insertFrom(row, flow, system);
     if (!from) return notify(INSERT_WORDS.noExample(system?.name || state.ds.name || "", row.name)), false;
@@ -8842,16 +9715,33 @@ function putBack(screen, id, html) {
 // its redo what it selected (§4 of canvas-next-specs.md, C7). Not read while a text is edited or a page step runs (nothing is undone then).
 function undo() { const keys = !typing && !pageBusy && state.history[state.done - 1]?.sel?.before; if (manyLayers() || keys) together(undoNow, false, keys ? keyedItems(keys) : null); else undoNow(); }
 function redo() { const keys = !typing && !pageBusy && state.history[state.done]?.sel?.after; if (manyLayers() || keys) together(redoNow, false, keys ? keyedItems(keys) : null); else redoNow(); }
+/** ⌘Z of a component's change, its follow on a screen gone as that screen was rewritten on disk (ux, canvas-chat-save-words.md): said once, by that
+ *  press. → [the sentence, the screens' names for the tooltip when there are several]. */
+const REWRITTEN = (names, component, changed) => { // changed: how many of them the component changed back on
+  const one = names.length === 1, what = !changed ? "changed nothing there" : changed === names.length ? `only changed ${component} there` : `only changed ${component} where it still follows`;
+  return [`${one ? `${names[0]} was` : `${names.length} screens were`} rewritten since that change, so undo ${what}.`, one ? "" : names.join(", ")];
+};
 function undoNow() {
   commitEdit(); // what was typed is a step: the one undone
+  if (state.history.redoLost) redoLost(state.history); // read while a new change is still among the steps
   if (!state.done) return void (state.host && hostUndoEnd()); // nothing to undo: nothing said, as Figma (canvas-next-specs.md §3, C4); a component's canvas, once (§5)
   if (pageBusy) return void notify(PAGE_BUSY);
-  if (state.history[state.done - 1].gap) return gapReached();
-  if (state.history[state.done - 1].pageStep) return void ((state.history.moved ||= new Set()).add(state.history[state.done - 1]), pageStep(state.history[--state.done], false));
-  const moved = (state.history.moved ||= new Set()); // for the chat's note of what was undone (tellEdits)
-  let step = state.history[--state.done]; moved.add(step);
-  refresh(step.screen, putBack(step.screen, step.id, step.before), false, quietOf(step)); startEffect(step, false); wroteFrom(step, false);
-  while (step.group && state.done && state.history[state.done - 1].group === step.group) { step = state.history[--state.done]; moved.add(step); refresh(step.screen, putBack(step.screen, step.id, step.before), false, quietOf(step)); startEffect(step, false); wroteFrom(step, false); }
+  const reread = new Map(), told = (x) => { if (x.reread) reread.set(frameShows(x.screen.file)?.key || nameOf(x.screen.file).label, [...x.reread]); delete x.reread; }; // component → the screens its change had reached, rewritten since
+  const say = seenBy(state.done - 1, -1), other = oneDraw(() => { // each screen drawn once, when all is put back
+    flipped = false;
+    if (state.history[state.done - 1].gap) return void gapReached(); // it undoes nothing: what lies over it stays on the screen
+    liftOver(true);
+    if (state.history[state.done - 1].pageStep) return state.history[state.done - 1];
+    const moved = (state.history.moved ||= new Set()); // for the chat's note of what was undone (tellEdits)
+    let step = state.history[--state.done]; moved.add(step); told(step);
+    refresh(step.screen, putBack(step.screen, step.id, step.before), false, quietOf(step)); startEffect(step, false); wroteFrom(step, false);
+    while (step.group && state.done && state.history[state.done - 1].group === step.group) { liftOver(true); step = state.history[--state.done]; moved.add(step); told(step); refresh(step.screen, putBack(step.screen, step.id, step.before), false, quietOf(step)); startEffect(step, false); wroteFrom(step, false); }
+    layOver(step); followAgain();
+  });
+  // Where the component did change back, and where it changed nothing: its instances there are gone, or all left as written.
+  const changed = (f, name) => { const s = state.screens.find((x) => x.file === f); return !!s && instancesIn(s.doc, name).some((w) => { const m = sourceOf(w); return !!m && !hasOwnContent(w, fromBody(m)); }); };
+  if (!reread.size) say(); else { const said = [...reread].map(([name, files]) => REWRITTEN(files.map((f) => `“${nameOf(f).label}”`), name, files.filter((f) => changed(f, name)).length)); notify(said.map((x) => x[0]).join(" "), null, null, said.some((x) => x[1]) ? said.map((x) => x.join(" ").trim()).join(" ") : ""); }
+  if (other) (state.history.moved ||= new Set()).add(other), pageStep(state.history[--state.done], false);
 }
 
 function redoNow() {
@@ -8863,32 +9753,64 @@ function redoNow() {
     return n ? [n, true] : [put, false];
   };
   commitEdit();
-  if (state.done >= state.history.length) return;
+  if (state.done >= state.history.length) return void (state.history.redoLost && tellRedoLost()); // nothing to redo: nothing said, unless a re-read took it away (canvas-undo-gap-ux.md, Redo)
   if (pageBusy) return void notify(PAGE_BUSY);
-  const moved = (state.history.moved ||= new Set());
-  if (state.history[state.done].pageStep) return void (moved.add(state.history[state.done]), pageStep(state.history[state.done++], true));
-  let step = state.history[state.done++]; moved.add(step);
-  refresh(step.screen, ...redone(step), step.quiet || (BY_MODEL.test(step.label || "") ? "model" : false)); startEffect(step, true); wroteFrom(step, true);
-  while (step.group && state.done < state.history.length && state.history[state.done].group === step.group) { step = state.history[state.done++]; moved.add(step); refresh(step.screen, ...redone(step), quietOf(step)); startEffect(step, true); wroteFrom(step, true); }
+  const moved = (state.history.moved ||= new Set()), say = seenBy(state.done, 1);
+  const other = oneDraw(() => {
+    flipped = false; liftOver(false);
+    if (state.history[state.done].pageStep) return state.history[state.done];
+    let step = state.history[state.done++]; moved.add(step);
+    refresh(step.screen, ...redone(step), step.quiet || (step.byModel || BY_MODEL.test(step.label || "") ? "model" : false)); startEffect(step, true); wroteFrom(step, true); layOver();
+    while (step.group && state.done < state.history.length && state.history[state.done].group === step.group) { step = state.history[state.done++]; moved.add(step); refresh(step.screen, ...redone(step), quietOf(step)); startEffect(step, true); wroteFrom(step, true); layOver(); }
+    followAgain();
+  });
+  say();
+  if (other) moved.add(other), pageStep(state.history[state.done++], true);
 }
 /** A "Followed" step undone or redone: its instances show its component as they were written from then, or to (fromBody). */
-function wroteFrom(step, forward) { if (step.restored) queueNotice(); if (step.from) step.from.master.writtenFrom = forward ? step.from.after : step.from.before; if (step.shown) shownAgain(step.shown, forward); if (step.system) { setDrawn(step.system.flow, step.system.name, forward ? step.system.after : step.system.before); queueMicrotask(() => renderNotice(step.system.flow)); } } // an Update from the system: what it is drawn from, with its screens (part 2 §2)
+function wroteFrom(step, forward) { if (step.restored) queueNotice(); if (step.from) flipped = true; if (step.from) for (const f of [step.from, ...(step.from.inside || [])]) showsAgain(f.master, forward ? f.after : f.before, step.from.left); if (step.shown) shownAgain(step.shown, forward); if (step.system) { setDrawn(step.system.flow, step.system.name, forward ? step.system.after : step.system.before); queueMicrotask(() => renderNotice(step.system.flow)); } if (step.around) { const at = outerOf([...step.screen.doc.querySelectorAll("*")].find((n) => step.screen.ids.get(n) === step.id)); if (at) shownAt.set(at, step.around[forward ? 1 : 0]); } } // an Update from the system: what it is drawn from, with its screens (part 2 §2)
+/** The component's instances back on this version of it. left: the screens that write-out left alone (givesWay), which this undo or redo
+ *  doesn't change either: each keeps showing what it did (shownFrom), until its next write-out. */
+function showsAgain(master, text, left = []) {
+  const was = mainText(master);
+  master.writtenFrom = text;
+  for (const s of state.screens) if (s !== master && left.includes(s.file)) { const shown = s.shownFrom?.get(master.file) ?? was; if (shown === text) s.shownFrom?.delete(master.file); else (s.shownFrom ||= new Map()).set(master.file, shown); }
+}
 /** A save's follow of a screen kept through a pull (writeOutComponents): undone, its instances show the old version, which the
  *  next save follows from again; redone, they show the new one. */
 function shownAgain({ screen, file, text }, forward) { if (forward) screen.shownFrom?.delete(file); else (screen.shownFrom ||= new Map()).set(file, text); }
 /** ⌘Z at a gap marker undoes nothing: it says once whose steps were cleared, and the marker goes, so the next ⌘Z goes on to the
- *  earlier steps (canvas-undo-gap-ux.md). The selection stays (C7). */
+ *  earlier steps (canvas-undo-gap-ux.md). The selection stays (C7). What lay over it lies over the step under it from then on: gone with it, a
+ *  redo after put back a word of the component's as the designer's own (2026-12-23). */
 function gapReached() {
   const [gap] = state.history.splice(--state.done, 1), files = [...gap.files];
+  if (gap.over) { const at = standsAt(); at.over = [...(at.over || []), ...gap.over]; }
   if (gap.line) return void (notify(gap.line), renderEdits()); // a component's canvas: why its steps ended (§5)
   notify(files.length === 1 ? `Undo steps on “${nameOf(files[0]).label}” were cleared when it was rewritten. Its older versions are in Inspect › History.`
     : `Undo steps on ${files.length} screens were cleared when they were rewritten. Their older versions are in Inspect › History.`, state.done ? ["⌘Z", "Undo earlier steps"] : null);
   renderEdits();
 }
+/** The mark a re-read left when it took redo steps away (keepHistory; canvas-undo-gap-ux.md, Redo): { files, the screens it rewrote;
+ *  kept, the steps there were after it }, or null. On the file's own history, so it stays with its file. A change the designer made
+ *  since clears redo itself, so the mark goes unsaid: looked for before such a step can leave the history again (undone, then
+ *  written over; dropped by the next re-read). A model's change (byModel: replace, which every one of them goes through), or
+ *  what followed one, is not the designer's; nor is a repair a save made (mendScreens). */
+function redoLost(hist) {
+  const m = hist.redoLost;
+  if (m && hist.some((x) => !m.kept.has(x) && !x.gap && !x.followed && !x.byModel && !x.repair)) delete hist.redoLost;
+  return hist.redoLost || null;
+}
+/** ⇧⌘Z with nothing left to redo: says once why, when a re-read took redo steps away (F6). Nothing else changes, the selection
+ *  included (C7). Its steps may have been on other screens than the rewritten ones it names, so it never says “on”. */
+function tellRedoLost() {
+  const m = redoLost(state.history), files = [...(m?.files || [])];
+  delete state.history.redoLost;
+  if (files.length) notify(files.length === 1 ? `Redo steps were cleared when “${nameOf(files[0]).label}” was rewritten.` : `Redo steps were cleared when ${files.length} screens were rewritten.`);
+}
 /** How an undone or redone step is drawn: a followed one quietly, and one made quietly (Apply's write on the component: the
- *  selection stays on the instance's layer, C7); a model's (a prompt's, a Fix's, a Fix all's) as the model's, so it leaves the
- *  designer's selection where it is, as the run did (C6, C7); a hand step's as before, its layer selected. */
-const quietOf = (step) => step.followed || step.quiet || (BY_MODEL.test(step.label || "") ? "model" : false);
+ *  selection stays on the instance's layer, C7); a model's (a prompt's, a Fix's, a Fix all's, a planner's link) as the model's, so it
+ *  leaves the designer's selection where it is, as the run did (C6, C7); a hand step's as before, its layer selected. */
+const quietOf = (step) => step.followed || step.quiet || (step.byModel || BY_MODEL.test(step.label || "") ? "model" : false);
 
 const unsaved = () => state.screens.filter((s) => s.touched && ![s.saved, s.openedAs].includes(serialize(s)));
 // A text being edited is not in the screen's markup until it ends (commitEdit), but its words are the designer's work: once what
@@ -8929,7 +9851,7 @@ let saveTimer = 0, saveFailed = false, saveFor = null;
 function queueSave(delay = 1200) {
   if (saveFailed && saveTimer && saveFor === state.flow) return;
   clearTimeout(saveTimer); saveTimer = 0;
-  if (autosaving() && state.flow && unsaved().length) { saveFor = state.flow; saveTimer = setTimeout(() => { saveTimer = 0; if (!autosaving() || state.flow !== saveFor) return; typing || liveMove ? queueSave(delay) : save({ auto: true, flow: saveFor }); }, delay); } // not while a text is edited: after
+  if (autosaving() && state.flow && unsaved().length) { saveFor = state.flow; saveTimer = setTimeout(() => { saveTimer = 0; if (!autosaving() || state.flow !== saveFor) return; typing || liveMove ? queueSave(delay) : save({ auto: true }); }, delay); } // not while a text is edited: after
 }
 function renderEdits(note = "", chat = true) {
   const list = unsaved(), n = unsavedNow().length, refused = refusedIn(state.screens), sig = refused.map((s) => `${s.file}|${s.refused.why.join()}`).join(";");
@@ -8941,11 +9863,12 @@ function renderEdits(note = "", chat = true) {
   const edits = $("edits");
   edits.textContent = refused.length ? (refused.length === 1 ? `“${nameOf(refused[0].file).label}” isn’t saved` : `${refused.length} screens aren’t saved`)
     : !n ? note : !autosaving() ? `${n} unsaved ${n === 1 ? "screen" : "screens"}` : !list.length ? note : saveFailed ? "Not saved yet: trying again" : "Saving…"; // autosave: a text still being edited is saved when it ends, not now
-  if (refused.length) edits.title = refused.length > 1 ? refusedLines(refused) : keptWhy(refused[0]) || [reasonLine(refused[0].refused.why), WAY_OUT].filter(Boolean).join(" "); else if (n && save.replaced?.has(state.flow)) edits.title = save.replaced.get(state.flow); else { edits.removeAttribute("title"); if (!n) save.replaced?.delete(state.flow); }
+  if (refused.length) edits.title = refused.length > 1 ? refusedLines(refused) : keptWhy(refused[0]) || [refused[0].refused.words ? WORDS_ONE : reasonLine(refused[0].refused.why), WAY_OUT].filter(Boolean).join(" "); else if (n && save.replaced?.has(state.flow)) edits.title = save.replaced.get(state.flow); else { edits.removeAttribute("title"); if (!n) save.replaced?.delete(state.flow); }
   // A chat that waited for a screen the gate refused is written once that screen is back as it was saved (an undo, a restore).
   if (state.flow && chatHeld.has(state.flow) && !answerUnsaved(state.flow)) { chatHeld.delete(state.flow); queueChatSave(state.flow, 0); }
   // Autosave tries again after a change, never on a timer for a refusal: the same markup would be refused again (§2).
-  if (list.some((s) => !(s.refused && s.refused.html === serialize(s)))) queueSave(saveFailed ? 10000 : 1200);
+  // Nor for a screen a build wrote meanwhile (givesWay) while something of the designer's own can't be saved: it waits for that.
+  if (list.some((s) => !(s.refused && s.refused.html === serialize(s)) && !(givesWay(s) && list.some(ownUnsaved)))) queueSave(saveFailed ? 10000 : 1200);
 }
 // ── The save gate (#39; owner, 2026-12-15; canvas-39-save-gate-ux.md) ──
 // A refused screen keeps `refused: { why, html, told }` in page memory only (D3), as Shell's held screen keeps `held`. It stays
@@ -9250,8 +10173,7 @@ async function heldSet(step, forward) {
 const NOT_YET = "It can’t be written back yet.";
 async function putHeldBack(file, text) {
   try {
-    session ||= (await getJson("/api/session")).token;
-    const res = await fetch("/api/screen/put-back", { method: "POST", headers: { "content-type": "application/json", "x-baker-token": session }, body: JSON.stringify({ flow: state.flow, file, html: text }) });
+    const body = JSON.stringify({ flow: state.flow, file, html: text }), res = await sendOwn("/api/screen/put-back", (token) => fetch("/api/screen/put-back", { method: "POST", headers: { "content-type": "application/json", "x-baker-token": token }, body })); // the token as every write takes it (readToken), never sent twice
     if (res.status === 404 || res.status === 405) return NOT_YET;
     return res.ok ? "" : await refusal(res);
   } catch { return NO_ANSWER; }
@@ -9264,12 +10186,16 @@ const MODEL_KEPT = "it holds code that could run when it’s opened again";
 /** The reason Review, Fix and Send give for such a screen (F7): the gate's why and its way out (§1). */
 const modelKeptWhy = (screen) => (heldOf(screen?.file) ? heldFirst(screen.file) : `${whyOne(screen?.refused?.why)} ${WAY_OUT}`);
 /** Why, in one sentence: it holds code, or Baker couldn't check it (ux, 2026-12-23). */
-const whyOne = (why) => (unchecked(why) ? "Claudesign couldn’t check it." : damaged(why) ? reasonLine(why) : WHY_ONE);
-/** Why this screen wasn't saved, for a sentence that has named it: the server's own reason when it gave one. */
-const whyHere = (s) => s?.refused?.reason || whyOne(s?.refused?.why);
+const whyOne = (why) => (why?.join() === "words" ? WORDS_ONE : unchecked(why) ? "Claudesign couldn’t check it." : damaged(why) ? reasonLine(why) : WHY_ONE);
 // What an open alone wrote on a screen, its instances shown as their component is now, is nothing to save (openedAs: its text as that open left it).
 // Opening writes nothing (C8), and the disk may hold what the canvas can't show, which a save would take away.
 const stillUnsaved = (s) => !!s?.doc && s.touched && ![s.saved, s.openedAs].includes(serialize(s));
+// Unsaved with something of the designer's own: not a screen changed only by following a component (followed: its text as that left it).
+const ownUnsaved = (s) => stillUnsaved(s) && serialize(s) !== s.followed;
+// It was written on disk meanwhile (a build, staleOnDisk; which screens, when that is known: writtenFiles) and has nothing of the designer's
+// own: the disk's version stands (C7, “A”), so it is neither written out nor saved; the next read of the file takes that version and
+// follows its components there.
+const givesWay = (s, flow = state.flow) => staleOnDisk.has(flow) && (writtenFiles.get(flow)?.has(s.file) ?? true) && !ownUnsaved(s);
 /** The screens of a list refused at their last save and still unsaved; a refusal that has ended is dropped on the way. */
 function refusedIn(screens) {
   const out = [];
@@ -9281,10 +10207,10 @@ const screenLabel = (s) => nameOf(s.file).label;
 /** A refusal for a screen whose design-system copy couldn't be kept (Canvas's writeScreens: { why: ["kept"], kept: true, said })
  *  carries its whole sentence in `said`; a code refusal's why is the gate's reasons. The sentence, or "". */
 const keptWhy = (s) => (s?.refused?.kept ? s.refused.said || "" : "");
-/** Why a screen's save was refused, as Baker says it (tellRefused): a copy not kept in its own sentence, code by WHY_ONE; "" when
+/** Why a screen's save was refused, as Baker says it (tellRefused): a copy not kept in its own sentence, words alone by WORDS_ONE, code by WHY_ONE; "" when
  *  none was recorded (the save failed outright, and said so itself). */
-const refusedWhy = (s) => (!s?.refused ? "" : s.refused.reason ? s.refused.reason : s.refused.kept || s.refused.why?.[0] === "kept" ? keptWhy(s) : whyOne(s.refused.why));
-const refusedShort = (s) => keptWhy(s) || `“${screenLabel(s)}” can’t be saved: ${unchecked(s?.refused?.why) ? "Claudesign couldn’t check it" : "it holds code that could run when it’s opened again"}.`;
+const refusedWhy = (s) => (!s?.refused ? "" : s.refused.reason ? s.refused.reason : s.refused.kept || s.refused.why?.[0] === "kept" ? keptWhy(s) : s.refused.words ? WORDS_ONE : whyOne(s.refused.why)); // reason: the server's own, for a sentence that has named the screen
+const refusedShort = (s) => keptWhy(s) || `“${screenLabel(s)}” can’t be saved: ${s.refused?.words ? WORDS_WHY : unchecked(s?.refused?.why) ? "Claudesign couldn’t check it." : "it holds code that could run when it’s opened again."}`;
 /** The latest model answer in the chat that is about a screen: its step, a Fix all's screen, or a build's. */
 function answerAbout(screen) {
   if (!screen || !state.flow) return null;
@@ -9297,23 +10223,23 @@ function answerAbout(screen) {
 /** Whether the latest answer of all shows this screen's refusal: the designer is looking at the chat, so autosave says nothing (§4). */
 const shownInChat = (screen) => { const last = state.flow ? [...chat()].reverse().find((m) => m.role === "model" && !m.pending && m.kind !== "research") : null; /* a web search answers no screen */ return !!last && answerAbout(screen) === last; };
 /** The line an answer's row (or a prompt answer with no rows) shows while its screen is refused (§4), or "". */
-const refusedRow = (screen) => (screen?.refused && stillUnsaved(screen) ? keptWhy(screen) || [unchecked(screen.refused.why) ? "Not saved: Claudesign couldn’t check it." : "Not saved: it holds code that could run when it’s opened again.", reasonLine(screen.refused.why), KEEP_ONE].filter(Boolean).join(" ") : "");
+const refusedRow = (screen) => (screen?.refused && stillUnsaved(screen) ? keptWhy(screen) || [`Not saved: ${screen.refused.words ? WORDS_WHY : unchecked(screen.refused.why) ? "Claudesign couldn’t check it." : "it holds code that could run when it’s opened again."}`, reasonLine(screen.refused.why), KEEP_ONE].filter(Boolean).join(" ") : "");
 /** Several refused screens (ux, 2026-12-23): their names, three at most; and a tooltip's lines, one for each with its own reason, ten at most. */
 const namesOf = (screens, flow = null) => { const all = screens.map((s) => `“${flow ? labelIn(flow, s.file) : screenLabel(s)}”`), more = all.length - 3; return more > 0 ? `${all.slice(0, 3).join(", ")} and ${more} more` : all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all.at(-1)}` : all[0]; };
-const refusedLines = (screens, flow = null) => [...screens.slice(0, 10).map((s) => keptWhy(s) || `“${flow ? labelIn(flow, s.file) : screenLabel(s)}”: ${whyOne(s.refused?.why)}`), screens.length > 10 ? `and ${screens.length - 10} more` : "", KEEP_MANY].filter(Boolean).join("\n");
+const refusedLines = (screens, flow = null) => [...screens.slice(0, 10).map((s) => keptWhy(s) || `“${flow ? labelIn(flow, s.file) : screenLabel(s)}”: ${s.refused?.words ? WORDS_ONE : whyOne(s.refused?.why)}`), screens.length > 10 ? `and ${screens.length - 10} more` : "", KEEP_MANY].filter(Boolean).join("\n");
 /** Say a refusal (§1, §2): ⌘S every time; autosave once per screen per refusal, and not for a screen the latest answer shows. */
 function tellRefused(refused, auto, flow = state.flow, lost = null) { // lost: missingSaid's words, said in the same toast
   if (auto && !refused.some(({ screen }) => !screen.refused?.told && !shownInChat(screen))) { if (lost) autoSay(flow, () => notify(lost.text, null, null, lost.full !== lost.text ? lost.full : ""), {}); return; }
   for (const { screen } of refused) if (screen.refused) screen.refused.told = true;
   // One screen in its own words; several by name, with the reason when they share it, each one's own in the tooltip (ux, 2026-12-23).
-  // ⌘Z Undo is offered for code only: a copy not kept is saved by trying again.
-  const isKept = (x) => !!x.kept || x.why?.[0] === "kept", codes = refused.filter((x) => !isKept(x)), kepts = refused.filter(isKept), n = codes.length, k = kepts.length;
+  // ⌘Z Undo is offered for code, and for words no layer takes: a copy not kept is saved by trying again.
+  const isKept = (x) => !!x.kept || x.why?.[0] === "kept", codes = refused.filter((x) => !isKept(x)), kepts = refused.filter(isKept), n = codes.length, k = kepts.length, w = codes.filter((x) => x.words).length;
   const whyOf = (x) => x.why || x.screen?.refused?.why, nots = codes.filter((x) => unchecked(whyOf(x))).length, all = refused.map((x) => x.screen), away = flow !== state.flow && flowTitle(flow); // away: its file isn't in front any more, so it is named (and ⌘Z would be the other file's)
   const split = k > 1 && !n && kepts.every((x) => x.mixed?.name === kepts[0].mixed?.name) ? kepts[0].mixed : null; // several screens refused because one component's screens disagree: their one sentence (part 2 (a′))
-  const shared = k ? "" : !nots ? WHY_MANY : nots === n ? "Claudesign couldn’t check them." : "", apart = n + k > 1 && !split ? refusedLines(all, away && flow) : ""; // shared: the reason they have in common, in the words for several
+  const shared = k || w ? "" : !nots ? WHY_MANY : nots === n ? "Claudesign couldn’t check them." : "", apart = n + k > 1 && !split ? refusedLines(all, away && flow) : ""; // shared: the reason they have in common, in the words for several
   const names = namesOf(all, away && flow);
   let words = split ? MIXED_WORDS.many(k, split.name, split.other) : n + k > 1 ? `${names} ${auto ? "aren’t" : "weren’t"} saved. ${shared ? `${shared} ${KEEP_MANY}` : inEditorOf(flow) ? `Point at “${n + k} screens aren’t saved” at the top to see why.` : KEEP_MANY}`
-    : k ? kepts[0].said || keptWhy(kepts[0].screen) : `${names} ${auto ? "isn’t" : "wasn’t"} saved. ${whyOne(whyOf(codes[0]))} ${KEEP_ONE}`;
+    : k ? kepts[0].said || keptWhy(kepts[0].screen) : w ? WORDS_REFUSED(labelIn(flow, codes[0].screen.file)) : `${names} ${auto ? "isn’t" : "wasn’t"} saved. ${whyOne(whyOf(codes[0]))} ${KEEP_ONE}`;
   if (away && words.startsWith(names)) words = `${names} in “${away}”${words.slice(names.length)}`;
   const anyway = anywayOf(flow, all), say = () => notify(lost ? `${words} ${lost.text}` : words, n && !away ? ["⌘Z", "Undo"] : null, anyway, [lost && lost.full !== lost.text ? `${words} ${lost.full}` : "", apart].filter(Boolean).join("\n")), what = { about: [flow], lost };
   if (auto) autoSay(flow, say, what); else sayKept(say, what);
@@ -9343,7 +10269,7 @@ async function saveAnyway(flow, screens, over) {
 let hushed = 0, heldSays = [], autoToast = null, openRefused = null; // autoToast: { flow, el }, the autosave's toast; openRefused: saveOpenFiles' last refusal
 /** An autosave's refusal for `flow`: the front file's held while a folder change runs, else its toast, remembered as about that file. */
 function autoSay(flow, say, what = { about: [flow] }) {
-  if (hushed && flow === state.flow) { heldSays.push({ flow, say }); return; }
+  if (hushed && flow === state.flow) { heldSays.push({ flow, say, what }); return; }
   const holding = !!typedHold; // the toast up is another's: this one waits behind it
   sayKept(say, what); const waits = holding ? typedHold.waiting.at(-1) : null;
   autoToast = { flow, el: waits ? null : toastEl?.firstChild || null, waits };
@@ -9383,7 +10309,7 @@ export function hushRefusals() {
       if (--hushed) return;
       const late = heldSays;
       heldSays = [];
-      for (const x of late) if ((x.flow === state.flow ? state.screens : sessions.get(x.flow)?.screens || []).some(stillUnsaved)) autoSay(x.flow, x.say);
+      for (const x of late) if ((x.flow === state.flow ? state.screens : sessions.get(x.flow)?.screens || []).some(stillUnsaved)) autoSay(x.flow, x.say, x.what);
     },
   };
 }
@@ -9393,44 +10319,56 @@ addEventListener("visibilitychange", () => { if (document.hidden && autosaving()
 let session = null;
 const handSaved = new Map(); // `${flow}\n${file}` → ⌘S was pressed since this window last wrote that screen: on which of its versions, or "" when that isn't known (save, writeScreens). By name, so it stands when the file is closed and opened again
 let saving = null; // the save in flight: one at a time, so a slow one is never overtaken by an older copy
+const savesAsked = new Set(); // the saves that wait, each { flow }: a file moved meanwhile is saved at its new address (flowMoved)
 /** Resolves { failed: reason } when the save failed outright, with the reason its own toast gives (said as before, or not, as
  *  before); nothing otherwise. Create component and Add variant read it (their “couldn’t be saved. {reason}”, ux 2026-12-21). */
 async function save({ auto = false } = {}) {
   if (!auto) commitEdit(); // saved by hand (⌘S): what is being typed is saved too; along the way, the editing goes on
-  const only = arguments[0]?.flow || null; // autosave's timer names the file it was set for (canvas-savetry); read apart, so save's head stays as the checks read it
-  // Autosave has mostly written the text before ⌘S is pressed (1.2 s after a change), so there is nothing to save, and its next write went
-  // over the very version ⌘S was pressed on (found fault, 2026-12-24). Noted here, nothing written or sent: this window's next write of
-  // each screen is a version of its own, and says which one ⌘S was pressed on (s.wrote, none while the screen has something to save).
-  const atPress = auto ? [] : state.screens.map((s) => [`${state.flow}\n${s.file}`, s]), noteHand = () => { for (const [name, s] of atPress) handSaved.set(name, (!stillUnsaved(s) && s.wrote) || handSaved.get(name) || ""); };
   clearTimeout(saveTimer); saveTimer = 0;
+  const asked = { flow: state.flow }; savesAsked.add(asked); // the file asked for, noted before any wait: leaving it saves it, and another may be in front by then (found fault, 2026-12-22: its edits stayed unsaved)
   // A free drag's preview is never saved: the save waits for its release or Esc (CF1-c, D3).
   await moveSettled();
-  if (saving) { await saving; if (!unsaved().length) return noteHand(); }
-  noteHand(); // after the wait: what was on its way is the version ⌘S was pressed on, or one before it
-  if (only && state.flow !== only) return; // autosave's timer: another file came in front while it waited, so nothing
-  writeOutComponents(); // a component saved now reaches its instances in the same save
-  // What is saved is fixed now, before anything is waited for: the file and the screens as they are at this moment,
-  // even if another tab is in front by the time the server answers.
-  const flow = state.flow, work = unsaved().map((screen) => ({ screen, html: serialize(screen) }));
+  let waited = false; while (saving) { waited = true; await saving.catch(() => {}); } // it goes on whatever became of the one ahead; one at a time, also when two waited for the same one
+  savesAsked.delete(asked);
+  const flow = asked.flow; // where it is now: moved meanwhile, flowMoved gave it its new address
+  const front = state.flow === flow, screens = front ? state.screens : sessions.get(flow)?.screens;
+  // Autosave has mostly written the text before ⌘S is pressed (1.2 s after a change), so there is nothing to save, and its next write went
+  // over the very version ⌘S was pressed on (found fault, 2026-12-24). Noted here, after the wait (what was on its way is that version, or one
+  // before it), nothing written or sent: this window's next write of each screen is a version of its own, and says which one ⌘S was pressed
+  // on (s.wrote, none while the screen has something to save).
+  if (!auto) for (const s of screens || []) { const name = `${flow}\n${s.file}`; handSaved.set(name, (!stillUnsaved(s) && s.wrote) || handSaved.get(name) || ""); }
+  if (!screens || (waited && !screens.some(stillUnsaved))) return;
+  const after = front ? void writeOutComponents() : recordBehind(flow, screens); // a component saved now reaches its instances in the same save; behind another tab, at the next one in front
+  const mends = typeof mendScreens === "function" ? mendScreens(flow, screens) : null; // after it, so ⌘Z takes back the repair alone first; the checks run save on its own
+  const left = front && sessions.get(flow); if (left && left.history === state.history) left.done = state.done; // the file was left as this save began (stash): it comes back with what was written out done
+  // What is saved is fixed now, before the server is waited for: the screens as they are at this moment, even if another tab is in front by
+  // the time it answers.
+  const work = screens.filter((s) => stillUnsaved(s) && !givesWay(s, flow)).map((screen) => ({ screen, html: serialize(screen) }));
   for (const x of work) x.over = arguments[0]?.over?.get(x.screen.file); // by saveAnyway alone: a ⌘S, an autosave, a quit, a × or a delete names none
   if (!flow || !work.length) {
-    // ⌘S with nothing to save says so, as a save does (F6), and writes nothing. Not while a save runs, nor after one of this file that
+    // ⌘S with nothing to save says so, as a save does (F6), and writes nothing. Not after another save it waited for, nor after one of this file that
     // failed (what the disk has then isn't known: save.told, until one goes through; saveFailed, one that wasn't said), nor with a held
     // screen in the file; a refusal keeps the line itself (renderEdits).
-    if (flow && !auto && !saving && !saveFailed && !save.told?.has(flow) && !state.held?.size && state.view === "editor") renderEdits("Saved", false);
-    return;
+    if (front && flow && !auto && !waited && !screens.some(stillUnsaved) && !saveFailed && !save.told?.has(flow) && !state.held?.size && state.view === "editor") renderEdits("Saved", false);
+    return void (await readBuilt(flow));
   }
+  tellBuiltOver(flow, work.map((x) => x.screen));
+  // Which file is in front is asked again once the server has answered: another may be by then, or this one back. The save goes on being
+  // noted through the write, so a file moved meanwhile is still known as this one.
+  savesAsked.add(asked);
+  const inFront = () => state.flow === asked.flow;
   saving = (async () => {
     try {
       const refused = await writeScreens(flow, work, auto);
       if (!refused.unkept?.length) save.unkept?.delete(flow); // its History took it too: the next one it can't take is said
-      saveFailed = false; // a refusal is not a failure: no back-off, no "trying again" (#39 §2)
+      if (inFront()) saveFailed = false; // a refusal is not a failure: no back-off, no "trying again" (#39 §2)
       save.replaced?.delete(flow); save.told?.delete(flow); // a save went through: the next failure of this file is said
+      if (mends) refused.missing.mended = mends(work, refused); // one toast: missingSaid says it first
       const lost = missingSaid(flow, refused.missing);
       if (refused.length) tellRefused(refused, auto, flow, lost);
       else if (lost) { const say = () => notify(lost.text, null, null, lost.full !== lost.text ? lost.full : ""); if (auto) autoSay(flow, say, {}); else sayKept(say); }
       else if (refused.unkept?.length) tellUnkept(flow, refused.unkept, auto);
-      renderEdits("Saved", false); savedInPlace(); // never the panels: a field being typed in is left as it is (2026-12-13). A refused screen holds the line instead of "Saved"
+      if (inFront()) { renderEdits("Saved", false); savedInPlace(); } else renderTabs(); // never the panels: a field being typed in is left as it is (2026-12-13). A refused screen holds the line instead of "Saved"
       return null;
     } catch (e) {
       // A save made by hand says at once that it failed. One made along the way says so once and tries again. The file is
@@ -9450,15 +10388,14 @@ async function save({ auto = false } = {}) {
         const what = { about: [flow], hard: true };
         if (auto) autoSay(flow, say, what); else sayKept(say, what);
       }
-      saveFailed = (auto || autosaving()) && e.res?.headers.get("x-baker-reason") !== "held"; // the server held it (422): the same markup would be held again, so no "trying again" (#39 §2). A ⌘S that failed with autosave on backs off as an autosave does (canvas-savetry)
-      renderEdits("", false);
+      if (inFront()) saveFailed = (auto || autosaving()) && e.res?.headers.get("x-baker-reason") !== "held"; // the server held it (422): the same markup would be held again, so no "trying again" (#39 §2). A ⌘S that failed with autosave on backs off as an autosave does (canvas-savetry)
+      if (inFront()) renderEdits("", false); else renderTabs();
       return why;
     }
   })();
   let failed = null;
-  try { failed = await saving; } finally { saving = null; }
-  if (typeof replacedUnder !== "undefined" && replacedUnder.has(flow) && inEditorOf(flow) && !unsaved().length) { replacedUnder.delete(flow); staleOnDisk.add(flow); } // a file another took the address of, come back to with unsaved edits (backAfresh), read as one written meanwhile; the checks run save on its own
-  if (staleOnDisk.has(flow) && inEditorOf(flow) && !unsaved().length) await openFlow(flow, true, true); // written meanwhile and kept off while edits were unsaved (staleIfAway): read now, the view and the selection kept (C6)
+  try { failed = await saving; } finally { saving = null; savesAsked.delete(asked); after?.(); }
+  await readBuilt(flow);
   return failed ? { failed } : undefined;
 }
 // The take at save asks with the per-run token, and names a screen and the file's system as the designer reads them.
@@ -9492,6 +10429,40 @@ const MISSING_WORDS = {
   unchecked: "Exported, but Claudesign couldn’t check whether all its pictures are in it.", // ⌘E, when its left-out list can't be read (ux, 2026-12-21); wired with be's contract
   exported: (n, list) => `Exported. ${picturesSaid(n, list)}`, // the sentence is missing-words.mjs's, shared with the ChatGPT Site's line (ux, 2026-12-21)
 };
+// ── The repair of what an earlier save damaged (mend.mjs; the coordinator's ruling and ux's words, 2026-12-23) ──
+// Only a screen being saved, of the file in front (never a design system's component, D5), and once per open of it: after a ⌘Z of the
+// repair it is left alone. One step for the save, over the designer's edit: ⌘Z takes back every repair, the next one the edit (V8). It
+// waits for a later save while a text on the screen is edited, or while a redo waits, which a step would clear. screen.mend, on the
+// screen for as long as its file is open: { group, mended, left }, the last two gone once said; once: nothing was repaired now, only said.
+function mendScreens(flow, screens) {
+  const held = flow === state.flow ? state : sessions.get(flow), steps = held?.history?.slice(0, held.done) || [];
+  for (const { mend } of screens) if (mend?.mended?.length && !steps.some((s) => s.group === mend.group)) mend.mended = []; // taken back before a save went through: not said as done; `before` has no step to take back, so it waits for the save that writes it
+  const group = Date.now() + Math.random(); // one for the save: ⌘Z takes back every screen's repair at once
+  if (held === state) for (const screen of screens) {
+    if (screen.mend || screen.host || !stillUnsaved(screen) || givesWay(screen, flow) || typing?.screen === screen || state.done < state.history.length) continue;
+    const x = mendOf(screen.doc, serialize(screen)), before = screen.unsaid || []; // before: repaired already, its step gone with no save to say it (keepHistory)
+    if (!x && !before.length) continue;
+    const named = (p) => ({ kind: p.kind, again: p.again, name: layerNameOf(screen, p.el) }), mended = (x?.mended || []).map(named);
+    screen.mend = { group, before: before.filter((b) => !mended.some((m) => m.kind === b.kind && m.name === b.name)), mended, left: (x?.left || []).map(named), ...(!x && { once: true }) };
+    delete screen.unsaid;
+    if (!x?.steps.length) continue;
+    for (const { el, write } of x.steps) {
+      const before = snapshot(screen, el);
+      write();
+      state.history.push({ screen, id: idOf(screen, el), before, after: snapshot(screen, el), label: "Repair", group, quiet: true, repair: true });
+      state.done++;
+    }
+    screen.layers = null; screen.touched = true;
+    refresh(screen, null, false, true); // the selection and the view stay (C6)
+  }
+  /** What to say once this save went through, of its screens that were written: { text, full } or null. */
+  return (work, refused) => {
+    const went = work.map((w) => w.screen).filter((s) => s.mend?.left && !refused.some((r) => r.screen === s));
+    const words = mendWords(went.map((s) => ({ screen: labelIn(flow, s.file), mended: [...(s.mend.before || []), ...s.mend.mended], left: s.mend.left })));
+    for (const s of went) if (s.mend.once) delete s.mend; else s.mend = { group: s.mend.group };
+    return words;
+  };
+}
 const missingTold = new Map(); // a file's ref → the `${screen}\n${src}` already said since it was opened
 /** A screen's name as the designer reads it in `ref`, from that file's own frames, titles and plan: the file in front reads its
  *  own (nameOf); a tab behind, from its session. Unresolved: the screen's own name, its stem made readable, never empty (W3). */
@@ -9513,7 +10484,8 @@ function missingSaid(flow, missing, file = "") {
   const told = missingTold.get(flow) || new Set(), fresh = [];
   for (const m of missing || []) { const key = `${m.screen}\n${m.src}`; if (!told.has(key)) { told.add(key); fresh.push(m); } }
   missingTold.set(flow, told);
-  if (!fresh.length) return null;
+  const first = missing?.mended || null; // what the save repaired (mendScreens), said before them
+  if (!fresh.length) return first;
   const screens = [...new Set(fresh.map((m) => m.screen))], label = (f) => labelIn(flow, f); // the saved file's own names, front or behind
   const say = (cut) => {
     const one = (v) => cut28(v, cut), f = file ? one(file) : "", W = file ? MISSING_WORDS.away : null;
@@ -9523,7 +10495,7 @@ function missingSaid(flow, missing, file = "") {
     const list = nameList(named, { cut }); // a picture on two screens is named once, counted twice
     return W ? W.several(name, f, fresh.length, list) : MISSING_WORDS.several(name, fresh.length, list);
   };
-  return { text: say(true), full: say(false) };
+  return first ? { text: `${first.text} ${say(true)}`, full: `${first.full} ${say(false)}` } : { text: say(true), full: say(false) };
 }
 /** A save other than ⌘S and the autosave (before a page or frame goes, a change of folder, a tab behind): its missing pictures said
  *  at once, wherever the designer is, in the “in “{File}”” forms unless the file is the one in front; the same once-per record. */
@@ -9560,6 +10532,17 @@ function exportMissingOf(header) {
   if (!list || count < list.length || list.some((m) => !m || (m.kind != null ? !kindEntryOk(m) : typeof m.src !== "string" || typeof m.screen !== "string" || (m.shown != null && typeof m.shown !== "string")))) return unchecked;
   return exportMissingSaid(list, count);
 }
+/** Written on disk meanwhile and kept off while edits were unsaved (staleIfAway, builtUnder): read once nothing of the designer's own is
+ *  unsaved, the view and the selection kept (C6). What follows its component there is saved at once, as the save that led here would. */
+let builtTimer = 0;
+async function readBuilt(flow) {
+  if (typeof replacedUnder !== "undefined" && replacedUnder.has(flow) && inEditorOf(flow) && !unsaved().length) { replacedUnder.delete(flow); markStale(flow); } // a file another took the address of, come back to with unsaved edits (backAfresh): read as one written meanwhile, all of it; the checks run save on its own
+  if (!flow || !staleOnDisk.has(flow) || !inEditorOf(flow) || unsaved().some(ownUnsaved)) return;
+  clearTimeout(builtTimer); // one wait, however many builds end meanwhile
+  if (textBusy() || liveMove) return void (builtTimer = setTimeout(() => readBuilt(flow), 1200)); // a text being edited, or pressed and about to open (its keys are held), or a drag is never ended by a model's work (C6): after, as an autosave waits
+  await openFlow(flow, true, true, { built: [] });
+  if (inEditorOf(flow) && !staleOnDisk.has(flow) && unsaved().length) await save({ auto: true });
+}
 /** Screens a save wrote whose History couldn't take the version (a history folder Baker may not change, a disk that filled up): they are
  *  saved, so it is never “wasn’t saved” (ux, 2026-12-24). Autosave says it once per file until a save of it is kept; ⌘S each time. */
 function tellUnkept(flow, list, auto) {
@@ -9589,9 +10572,9 @@ function tellOthers(flow, others, auto, kinds) {
   }
 }
 async function writeScreens(flow, work, auto) {
-  session ||= (await getJson("/api/session")).token;
   const refused = [];
   const untaken = await takeSystemCopies(flow, work); // the file's copies of system components taken first (canvas-ds-library-contract.md §5); a screen holding one not kept is refused below, screen by screen (V12, F6)
+  const kindOf = (r) => (r.kept ? r.said : r.words ? "words" : "code"), toldOf = (screen, now) => !!screen.refused?.told && kindOf(screen.refused) === kindOf(now); // told holds while the reason said is the same: another one is said anew
   refused.unkept = []; // what was saved, and its History couldn't take it (tellUnkept)
   const missing = (refused.missing = []); // what was saved with pictures this file doesn't keep (missingSaid)
   const others = []; // what was saved over a version this window hadn't read (tellOthers)
@@ -9599,13 +10582,19 @@ async function writeScreens(flow, work, auto) {
   try {
     for (const { screen, html: was, over } of work) { // over: the version the designer said to save over (saveAnyway)
       if (heldOf(screen.file) || !screen.doc) continue; // a held screen is never written (shell-39-spec.md §5)
-      if (untaken.has(screen)) { const said = untaken.get(screen), mixed = untaken.mixed?.get(screen); screen.refused = { why: ["kept"], kept: true, said, html: was, told: !!screen.refused?.told, ...(mixed && { mixed }) }; refused.push({ screen, why: ["kept"], kept: true, said, ...(mixed && { mixed }) }); continue; } // the gate's shape, the sentence in `said`
+      if (untaken.has(screen)) { const said = untaken.get(screen), mixed = untaken.mixed?.get(screen); screen.refused = { why: ["kept"], kept: true, said, html: was, told: toldOf(screen, { kept: true, said }), ...(mixed && { mixed }) }; refused.push({ screen, why: ["kept"], kept: true, said, ...(mixed && { mixed }) }); continue; } // the gate's shape, the sentence in `said`
       const gate = gateScreen(screen.doc, was, () => serialize(screen), { join: typing?.screen !== screen });
       if (gate.later) continue;
-      if (gate.why) { screen.refused = { why: gate.why, html: was, told: !!screen.refused?.told }; refused.push({ screen, why: gate.why }); continue; }
+      if (gate.why) {
+        const words = gate.why.join() === "words"; // words alone, no code: its own reason (WORDS_WHY), the same ways out
+        screen.refused = { why: gate.why, words, html: was, told: toldOf(screen, { words }) }; refused.push({ screen, why: gate.why, words }); continue;
+      }
       const html = gate.html, name = `${flow}\n${screen.file}`, read = screen.diskId, newer = () => diskNewer.get(flow)?.has(screen.file);
       screen.diskId = screen.refused?.notKept ? read : null; // with no answer it may be written or not: which version is there isn't known. After a refusal over a version not read, that one still counts as not read
-      const res = await fetch("/api/save", { method: "POST", headers: { "content-type": "application/json", "x-baker-token": session, "x-baker-window": WINDOW, ...((screen.openedAs || handSaved.has(name)) && { "x-baker-new-version": "1" }), ...(handSaved.get(name) && { "x-baker-pressed": handSaved.get(name) }), ...(read && { "x-baker-disk": read }), ...(newer() && { "x-baker-told": "1" }), ...(over && { "x-baker-over": over }) }, body: JSON.stringify({ flow, file: screen.file, html, auto, mark: screen.mark }) }); // the first save after an open that changed it, or after a ⌘S, is a version of its own in its history, never over the one before it. A header, not a field of the body: an older server still running refuses a body with a field it doesn't know, and leaves a header alone
+      // The first save after an open that changed it, or after a ⌘S, is a version of its own in its history, never over the one before it. A header, not
+      // a field of the body: an older server still running refuses a body with a field it doesn't know, and leaves a header alone.
+      const own = { "x-baker-window": WINDOW, ...((screen.openedAs || handSaved.has(name)) && { "x-baker-new-version": "1" }), ...(handSaved.get(name) && { "x-baker-pressed": handSaved.get(name) }), ...(read && { "x-baker-disk": read }), ...(newer() && { "x-baker-told": "1" }), ...(over && { "x-baker-over": over }) };
+      const body = JSON.stringify({ flow, file: screen.file, html, auto, mark: screen.mark }), res = await sendOwn("/api/save", (token) => fetch("/api/save", { method: "POST", headers: { "content-type": "application/json", "x-baker-token": token, ...own }, body })); // a token from before a restart: read again, sent once more (sendOwn)
       // Held by the server: refused for this screen alone, in the server's own words, and the screens after it are saved. Its answer hangs on
       // the file's components as they are on disk too, so the same text is asked again at the next save (why: for a caller with words of its own).
       // Over its size the same, with the server's words for one screen (x-baker-screen); file: its answer, for words that name the file.
@@ -9614,7 +10603,7 @@ async function writeScreens(flow, work, auto) {
       if (!res.ok && (one || res.headers.get("x-baker-reason") === "held")) {
         const answer = screen.refused?.said ? (await res.text()).slice(0, 600).trim() : await refusal(res), reason = one || answer, said = `“${labelIn(flow, screen.file)}” wasn’t saved. ${reason}`; // refusal() logs it, and a page logs 40 lines in all: once while it stands
         if (!stillUnsaved(screen)) continue; // taken back (⌘Z) while the answer was on its way
-        screen.refused = { why: ["unread"], kept: true, said, reason, html, told: !!screen.refused?.told, ...(one && { file: answer }), ...(res.headers.get("x-baker-reason") === "not-kept" && { notKept: true, over: res.headers.get("x-baker-over") }) }; refused.push({ screen, ...screen.refused }); continue; // notKept: another version is on the disk, and History can't take it; over: that version, when the designer may save over it (anywayOf)
+        screen.refused = { why: ["unread"], kept: true, said, reason, html, told: toldOf(screen, { kept: true, said }), ...(one && { file: answer }), ...(res.headers.get("x-baker-reason") === "not-kept" && { notKept: true, over: res.headers.get("x-baker-over") }) }; refused.push({ screen, ...screen.refused }); continue; // notKept: another version is on the disk, and History can't take it; over: that version, when the designer may save over it (anywayOf)
       }
       if (!res.ok) throw Object.assign(new Error(`${screen.file}: ${res.status}`), { res });
       none = false;
@@ -9625,9 +10614,12 @@ async function writeScreens(flow, work, auto) {
       // Not said: one a build or a pull of this window wrote, already told (diskNewer), and one lost that this screen was made from (seen).
       screen.diskId = typeof answer?.diskId === "string" ? answer.diskId : null; const { other, seen } = answer || {};
       if (other === "lost" ? !seen || newer() : other === "disk" ? !seen : other === "history" && !seen && !newer()) others.push({ screen, kind: other === "lost" ? "many" : "kept" });
-      screen.saved = html; screen.source = "baker"; delete screen.refused; delete screen.openedAs;
+      if (typeof keepOlder === "function") keepOlder(flow, screen, html); // the checks run this on its own
+      screen.saved = html; screen.source = "baker"; delete screen.refused; delete screen.openedAs; delete screen.storedAs; delete screen.followed;
+      if (screen.writtenFrom === html) screen.writtenFrom = null; // on disk as its instances show it
       screen.revisions = null; // there is a new one: list them again when asked
       diskNewer.get(flow)?.delete(screen.file); screen.pulledOver = false; // the designer's version is on disk now: nothing more is said (C7, “A”)
+      writtenFiles.get(flow)?.delete(screen.file); // and no build's stands over it (givesWay)
     }
   } catch (e) { if (!(e.res?.status < 500)) none = false; throw Object.assign(e, { refused }); } // no answer, or a fault on the way: it may be written
   // Nothing written: what this save took along (writeOutComponents) is as the open left it again, nothing to save, so with the edits undone the
@@ -9667,6 +10659,20 @@ const KEPT_MINE = {
 const NO_ANSWER = "Claudesign isn’t answering. Wait a moment, then try again.";
 /** A model is at work on this open file: a request, a build or a fix that may still change its screens. */
 const modelAt = (ref) => (chats.get(ref) || []).some((m) => m.pending) || (fixing && (ref === state.flow ? state.screens : sessions.get(ref)?.screens || []).some((s) => s.fixLog?.some((e) => e.status === "fixing")));
+/** A file behind another tab before its save (save, saveOpenFiles): what was typed on its instances is stored on them, against the version of their
+ *  component each shows (writeOutComponents, recordOnly). Without it that word was saved with nothing storing it, and the next open wrote the
+ *  component's back over it, without a word (found fault, 2026-12-22). Its own state and its system's layer rule stand in for the front one's
+ *  while it runs, in one go. A component changed there isn't written out into its instances: they show it as it was until the next save with the
+ *  file in front, or its next open. → once the save has ended, whatever became of it: a component saved now isn't what they show (writtenFrom);
+ *  one that wasn't saved is left as it was. */
+function recordBehind(ref, screens) {
+  const s = sessions.get(ref), front = Object.fromEntries(["flow", "host", "ds", "screens", "pages"].map((k) => [k, state[k]]));
+  Object.assign(state, { flow: ref, host: null, ds: s.ds, screens, pages: s.pages });
+  useLayerRule(s.ds?.layers, s.ds?.standIn);
+  try { writeOutComponents({ recordOnly: true }); } finally { Object.assign(state, front); useLayerRule(front.ds?.layers, front.ds?.standIn); }
+  const shown = screens.map((x) => [x, x.saved, mainText(x)]);
+  return () => { for (const [x, was, then] of shown) if (then && then !== x.saved && x.saved !== was) x.writtenFrom ??= then; };
+}
 /** Save every open file with unsaved edits, before what needs them on disk (Shell's change of files folder: owner, 2026-12-08,
  *  "Change… saves any unsaved edits first"). The file in front first, then the others in tab order, each as it is now.
  *  Nothing is said here: the caller says why. Resolves null when all are saved, or { title, why } for the first that is not;
@@ -9682,24 +10688,19 @@ export async function saveOpenFiles() {
   for (const ref of [state.flow, ...files.filter((r) => r !== state.flow)]) {
     const front = ref === state.flow, screens = front ? state.screens : sessions.get(ref)?.screens;
     if (!ref || !screens) continue;
-    if (front) writeOutComponents(); // as ⌘S does: a component saved now reaches its instances in the same save
-    else { // a tab behind: its own screens and components are read, never those in front, and nothing is waited for meanwhile
-      const shown = { flow: state.flow, screens: state.screens, pages: state.pages };
-      Object.assign(state, { flow: ref, screens, pages: sessions.get(ref).pages });
-      let failed = null;
-      try { writeOutComponents({ recordOnly: true }); } catch (e) { failed = e; } finally { Object.assign(state, shown); }
-      if (failed) { logToBaker("a tab behind not read", failed.message); return { title: flowTitle(ref), why: "Something went wrong in Claudesign. Go back to its tab, press ⌘S, then try again." }; }
+    let after = null;
+    try { after = front ? void writeOutComponents() : recordBehind(ref, screens); } catch (e) { // as ⌘S does; a tab behind: nothing is waited for meanwhile
+      if (front) throw e;
+      logToBaker("a tab behind not read", e.message); return { title: flowTitle(ref), why: "Something went wrong in Claudesign. Go back to its tab, press ⌘S, then try again." };
     }
-    const work = screens.filter((x) => x.touched && ![x.saved, x.openedAs].includes(serialize(x))).map((screen) => ({ screen, html: serialize(screen) }));
+    const work = screens.filter((x) => stillUnsaved(x) && !givesWay(x, ref)).map((screen) => ({ screen, html: serialize(screen) }));
     if (!work.length) continue;
-    // Behind, a component's instances aren't written out with it: they show it as it was until the next save in front (writtenFrom).
-    const shown = front ? [] : work.map(({ screen: x }) => [x, x.saved, x.openedAs?.text ?? x.openedAs ?? x.saved]);
     let why = "", out = null; // out: what the caller's telling counts as told (hushRefusals)
     saving = writeScreens(ref, work, true).then((refused) => { tellMissing(ref, refused.missing); if (refused.length) { why = refused[0].screen.refused?.file || refusedShort(refused[0].screen); out = { flow: ref, hard: false, screens: refused.map((x) => x.screen) }; } }, async (e) => {
       why = e.res ? await refusal(e.res) : NO_ANSWER; out = { flow: ref, hard: e.res?.headers.get("x-baker-reason") !== "held", kind: e.res ? `${e.res.status}|${e.res.headers.get("x-baker-reason") || ""}` : "none", screens: (e.refused || []).map((x) => x.screen) };
     }); // a refused screen: the short form (#39 §1)
     try { await saving; } finally { saving = null; }
-    for (const [x, was, then] of shown) if (then && x.saved !== was) x.writtenFrom ??= then;
+    after?.();
     if (front) { if (!why) saveFailed = false; renderEdits(why ? "" : "Saved", false); savedInPlace(); } else renderTabs();
     if (why) { openRefused = out; return { title: flowTitle(ref), why, ...((await flushChats()) && { chatToo: true }) }; } // the bare reason: Shell's folder row writes the lead; chatToo: the quit's last sentence names the chat too
   }
@@ -10549,7 +11550,8 @@ async function shareDialog(ref = state.flow, at = null) {
     } }, "Get comments");
     const STATUS = { canvas: "edited on the canvas", both: "edited on the canvas and in Claudesign: the canvas’s version replaces Claudesign’s, which stays in the screen’s history", unsaved: KEPT_MINE.row };
     // A screen with unsaved changes here keeps them at Apply (C7, “A”): its row says so before (F14), in place of canvas or both.
-    const unsavedHere = (file) => stillUnsaved((ref === state.flow ? state.screens : sessions.get(ref)?.screens || []).find((s) => s.file === file)); // in front, or as its tab holds it
+    // The designer's own edits alone: a screen that only followed its component is brought back, and follows again when it is read (the coordinator, 2026-12-24).
+    const unsavedHere = (file) => ownUnsaved((ref === state.flow ? state.screens : sessions.get(ref)?.screens || []).find((s) => s.file === file)); // in front, or as its tab holds it
     const pullReview = (pull) => {
       const rows = pull.items.filter((x) => x.status !== "same");
       // Each screen by its name, as everywhere in Baker (names.mjs); a file not open here, by its file name made readable.
@@ -10566,14 +11568,19 @@ async function shareDialog(ref = state.flow, at = null) {
         // The screens on the canvas are now the ones on disk; the view stays (C6). One with unsaved edits is kept as the designer has
         // it, by the same rule as a build's (C7, “A”): its save writes their version, the canvas's stays a revision in its history.
         // This line says it, and no toast (ux ruling §1).
-        let read = out.applied && state.flow === ref ? await openFlow(ref, true, true, { pull: true, mine }) : null;
+        // unwritten: the screens the server left as they were, each with why; not brought back, so not said as such.
+        const unwritten = Array.isArray(out.left) ? out.left.filter((x) => x && typeof x.why === "string") : [], wrote = files.filter((f) => !unwritten.some((x) => x.file === f));
+        let read = out.applied && state.flow === ref ? await openFlow(ref, true, true, { pull: true, mine, applied: wrote }) : null;
         if (out.applied && !read) { // not in front: its next open reads the disk, as after a build, not what its tab held (found fault, lost work, 2026-12-24)
-          staleIfAway(ref); read = { kept: keptAway(ref, [...mine].filter((f) => !out.left?.some((x) => x?.file === f)), alive()) };
+          staleIfAway(ref); read = { kept: keptAway(ref, [...mine].filter((f) => wrote.includes(f)), alive()) };
         }
-        const left = Array.isArray(out.left) ? out.left.filter((x) => x && typeof x.why === "string") : [], keptNow = (read?.kept || []).filter((f) => files.includes(f) && !left.some((x) => x.file === f)), brought = out.applied - keptNow.length;
+        const keptNow = (read?.kept || []).filter((f) => wrote.includes(f)), brought = out.applied - keptNow.length;
+        // An instance the canvas gave layers of its own is left as the canvas had it (D4): this line says it, or the toast when Share was closed meanwhile (F6).
+        const left = (read?.left || []).filter((p) => !keptNow.includes(p.file)), says = left.length ? OPEN_WORDS.held(left) : "";
         const unkept = Array.isArray(out.unkept) ? out.unkept.filter((x) => x && typeof x.why === "string") : []; // brought back, and its History couldn't take that version
-        told.set(CANVAS, drop && pull.changed ? pull.changed : [drop || !out.applied ? "Nothing was changed." : "", brought > 0 && KEPT_MINE.brought(brought), keptNow.length && (keptNow.some((f) => unkept.some((x) => x.file === f)) ? KEPT_MINE.pulledOnly(keptNow.map(named)) : KEPT_MINE.pulled(keptNow.map(named))), left.length && KEPT_MINE.left(left), unkept.length && KEPT_MINE.unkept(unkept.map((x) => named(x.file)), unkept[0].why)].filter(Boolean).join(" "));
-        leftWhy = left.length > 1 ? { text: told.get(CANVAS), why: left.map((x) => x.why).join("\n") } : null;
+        told.set(CANVAS, drop && pull.changed ? pull.changed : [drop || !out.applied ? "Nothing was changed." : "", brought > 0 && KEPT_MINE.brought(brought), keptNow.length && (keptNow.some((f) => unkept.some((x) => x.file === f)) ? KEPT_MINE.pulledOnly(keptNow.map(named)) : KEPT_MINE.pulled(keptNow.map(named))), unwritten.length && KEPT_MINE.left(unwritten), unkept.length && KEPT_MINE.unkept(unkept.map((x) => named(x.file)), unkept[0].why), says].filter(Boolean).join(" "));
+        leftWhy = unwritten.length > 1 ? { text: told.get(CANVAS), why: unwritten.map((x) => x.why).join("\n") } : null;
+        if (says && !alive()) notify(says, null, null, OPEN_WORDS.heldTip(left));
         paint(await loadComments(ref));
       };
       return h("div", { class: "pull-review", id: "pull-review" },
@@ -10666,7 +11673,7 @@ async function exportFlow() {
     const held = [...(state.held?.keys() || [])].filter((f) => heldOf(f));
     if (held.length) { notify(whileHeld("The flow can’t be exported", held, "in it")); return; }
     const refused = refusedIn(state.screens);
-    if (refused.length) { notify(`“${screenLabel(refused[0])}” isn’t saved, so the flow wasn’t exported. ${whyHere(refused[0])}`, ["⌘Z", "Undo"]); return; } // #39 §2: nothing done (words, ux review 2026-12-15)
+    if (refused.length) { notify(`“${screenLabel(refused[0])}” isn’t saved, so the flow wasn’t exported. ${refusedWhy(refused[0])}`, ["⌘Z", "Undo"]); return; } // #39 §2: nothing done (words, ux review 2026-12-15)
     const n = unsaved().length;
     if (n) { notify(`Save first: ${n} ${n === 1 ? "screen has" : "screens have"} edits the export would leave out.`); return; }
     if (!state.screens.length) { notify("This flow has no built screens to export."); return; }
@@ -10720,6 +11727,7 @@ addEventListener("beforeunload", (e) => {
   for (const [flow, t] of chatTimers) { clearTimeout(t); chatTimers.delete(flow); if (!looking() && chats.has(flow)) chatPut(flow); }
   for (const editor of systemEditors.values()) editor.keepChatAgain?.(false);
   if (chatSaver.waitingAny() && !chatSaver.fits()) e.preventDefault();
+  if (chatSaver.stoppedAny()) e.preventDefault(); // a stopped chat with messages waiting: no send will take them, a reload loses them
 });
 addEventListener("beforeunload", (e) => { if ([...systemEditors.values()].some((x) => x.dirty()) || unsavedNow().length || [...sessions].some(([ref, s]) => ref !== state.flow && dirtyIn(s))) e.preventDefault(); });
 /** The Mac app started Baker's server again under this page, kept with its unsaved edits (Shell, shell-keep-edits-spec.md §3;
@@ -10745,7 +11753,7 @@ function serverRestarted() {
   if (settled && state.view === "editor") renderChat();
   // Each chat's save that failed while the server was down was swallowed and never queued again: sent again now, only what
   // differs from what was saved (F16; Canvas's review). A design system's chat the same, in its editor.
-  getJson("/api/session").then((r) => { session ||= r.token; }, () => {}); // the token at once: a keepalive as the page goes can't wait for it
+  readToken().catch(() => {}); // the token at once, from the Baker this page was loaded from only: a keepalive as the page goes can't wait for it
   chatSaver.restarted(); // the toast's rule starts fresh (canvas-chat-save-words.md)
   for (const ref of chats.keys()) queueChatSave(ref, 0);
   for (const editor of systemEditors.values()) editor.keepChatAgain?.();
@@ -11022,7 +12030,7 @@ function selectInside() {
   if (!sel.el && unloadedHere(sel.item)) { tellUnloaded(sel.item); return false; } // not loaded: no layer to go into (§1)
   if (sel.item.bitmap && state.ui !== "comments") { enterLive(sel.item); return true; } // a screen shown as its picture: drawn live, then Enter (§3.1)
   if (sel.el) {
-    if (editable(sel.item, sel.el) === sel.el) return startEdit(sel.item, sel.el, null);
+    if (editable(sel.item, sel.el) === sel.el || (textOf(sel.el) === sel.el && !isDrawn(sel.el) && textKept(sel.el))) return startEdit(sel.item, sel.el, null); // one that can't be edited says why
     return chooseLayers(childrenOf(sel.item.frame.screen, sel.el).map((el) => ({ item: sel.item, el })));
   }
   if (state.ui === "comments") return false; // Comments selects no layer
@@ -11543,6 +12551,8 @@ let typing = null; // { item, screen, el, nodes, nbsp }
 // its own (onPick): what is typed after it is never given to an editing opened before it. Keys that reached a frame with no
 // editing were typed before any the page holds since (Chrome runs each frame in a process of its own and sends it keys until it
 // learns that a press took the keyboard back): they go first (strayKeys; qa, 2026-12-08, "BC" as "CB").
+/** A text is being edited, or a press or a double-click is opening one: keys typed meanwhile are held for it. */
+const textBusy = () => !!typing || !!held;
 let held = null; // the latest hold, { keys: [{ k, c, s, a, n, t }], frame, edit, stray } from what starts an editing; with frame, until that editing ends
 const holdKeys = (at = null) => (held = { keys: [], frame: null, edit: null, stray: 0, at }); // at: the time of the press that opened it
 // The time of the latest press, on the clock every document shares (the probe stamps its keys on it): a key that reaches the page
@@ -11694,13 +12704,21 @@ function keptIn(t) {
   walk(t);
   return out;
 }
+/** Why a text can't take words of its own where it is, or "": in an instance inside another (C17); in an instance, one that holds a layer
+ *  or formatting beside its words, which no override can say (D2). A design system's: its component may not be the designer's to change (ux). */
+function textKept(t, wrap = t.closest(`[${INSTANCE}]`)) {
+  if (!wrap || onlyText(t)) return "";
+  const name = wrap.getAttribute(INSTANCE), around = partOf(wrap); // around: this instance is the outer one's part, so it has no Detach of its own
+  if (around) { let top = around; while (partOf(top)) top = partOf(top); return PART_OF(top.getAttribute(INSTANCE)); }
+  return wrap.hasAttribute(SRC) ? `An instance can’t keep a change to this text. Detach this ${name} to change it here.` : `This text has formatting inside. Change it on ${name}.`;
+}
 /** The text el is (or is in) that can be edited here, or null. A text in an instance with formatting inside is the
  *  component's (D2): refused, and said so when asked by the designer (say). */
 function editable(item, el, say = false) {
   const screen = item.frame.screen, t = el && screen.doc.contains(el) ? textOf(el) : null;
   if (!t || (t.hasAttribute(INSTANCE) && formOf(t) !== "layer") || layerEl(screen, t) !== t) return null; // an instance that is one text, in the layer form, edits its words: its own text override
-  const wrap = t.closest(`[${INSTANCE}]`);
-  if (wrap && !onlyText(t)) { if (say) notify(`This text has formatting inside. Change it on ${wrap.getAttribute(INSTANCE)}.`); return null; }
+  const wrap = t.closest(`[${INSTANCE}]`), why = textKept(t, wrap);
+  if (why) { if (say) notify(why); return null; }
   return t;
 }
 /** A press or hover on a drawn part inside a text (C15): the text that holds it, else null. Such a press edits that text, as one
@@ -11791,21 +12809,22 @@ function commitEdit(answered = false, drop = false) { // answered: by the frame'
   // a new element. Page memory only (D3). The same text in the other states, which followed, isn't marked: named.
   const key = redraw && t.words && !allWords(t.el) ? emptiedKey(t.el) : null;
   if (key) (t.screen.emptied ||= new Set()).add(key);
-  const left = keysLeft(t, answered, gone || !t.nodes);
-  if (gone || !t.nodes) lostText(t, gone, left);
+  const over = builtOver(state.flow, [t.screen]), left = keysLeft(t, answered, gone || !t.nodes, { hold: over.length > 0 });
+  if (gone || !t.nodes) lostText(t, gone, left, { hold: over.length > 0 });
+  tellBuiltOver(state.flow, [t.screen]); // built while its text was edited: the designer's version is kept, and said, after the letters that reached nothing (held)
   t.finished?.({ redraw });
   return redraw;
 }
 /** Keys kept for a text that ended: handed to its frame and not taken, then never handed. With the frame's last word (answered),
  *  what it didn't take (after an Esc among them) goes into the press's hold, as before. Without it, nothing confirms what the
  *  frame typed, so they go into neither text and are said, with Copy (ux's ruling (b), canvas-unconfirmed-keys-ruling.md, F6). */
-function keysLeft(t, answered, lost = false) { // lost: lostText says them, with its own (returned)
+function keysLeft(t, answered, lost = false, how = {}) { // lost: lostText says them, with its own (returned)
   const left = [...(t.handed?.splice(0) || []), ...(t.late?.splice(0) || [])];
   if (!left.length) return [];
   // The press that ended it, not a newer one's; ahead of all its hold has: they were typed before that press (“zMW”, not “MWz”).
   const hold = t.next || held;
   // With no hold to take them (a press in the prompt or on Send keeps none), they are said with Copy, never dropped (F6).
-  if (answered && hold && !hold.frame) { hold.keys.unshift(...left); hold.stray += left.length; } else if (answered && hold) strayInto(left, hold); else if (lost) return left; else missedKeys(t, left);
+  if (answered && hold && !hold.frame) { hold.keys.unshift(...left); hold.stray += left.length; } else if (answered && hold) strayInto(left, hold); else if (lost) return left; else missedKeys(t, left, how);
   return [];
 }
 const MISSED = {
@@ -11827,7 +12846,7 @@ function missedKeys(t, keys, how = {}) { // how: held, as other typed text not k
   const whole = allWords(t.el) || findLayer(layersOf(t.screen), t.el)?.name || "Text";
   const typed = typedIn(keys);
   const words = cut(whole, 24);
-  if (!typed) { const say = how.unopened ? MISSED.unopened : MISSED.none, full = say(whole), said = say(words); return notify(said, null, null, said === full ? "" : full); }
+  if (!typed) { const say = how.unopened ? MISSED.unopened : MISSED.none, full = say(whole), said = say(words); return notify(said, null, null, said === full ? "" : full, how); }
   const full = MISSED.typed(whole, typed), said = MISSED.typed(words, cut(typed, 40));
   notify(said, null, { label: "Copy", run: async () => { notify((await copyText(typed)) ? MISSED.copied : MISSED.notCopied); keepTyping(); } }, said === full ? "" : full, how);
 }
@@ -11842,18 +12861,18 @@ const TEXT_LOST = {
  *  rulings on b3ec699, C7, F6). {words}: its words as editing began, 24 characters, or its layer name. Gone: said only when its
  *  frame reported words other than those, and Copy gives them. Never reported: Copy when the keys the page gave it type
  *  something. */
-function lostText(t, gone, extra = []) { // extra: keys never confirmed (keysLeft), offered after what was typed in it
+function lostText(t, gone, extra = [], how = {}) { // extra: keys never confirmed (keysLeft), offered after what was typed in it
   const cut = (v, n) => { const ch = [...v]; return ch.length > n ? `${ch.slice(0, n).join("")}…` : v; };
   const flat = (list) => (Array.isArray(list) ? list : []).map((n) => (typeof n === "string" ? n : n && "b" in n ? " " : n && Array.isArray(n.c) ? flat(n.c) : "")).join("");
   const whole = t.words || findLayer(layersOf(t.screen), t.el)?.name || "Text", words = cut(whole, 24);
   const typed = gone ? flat(t.nodes).replace(/\s+/g, " ").trim()
     : (t.given || []).map((k) => (k.k === "text" ? (typeof k.t === "string" ? k.t : "") : k.k !== "cmd" && [...k.k].length === 1 ? k.k : "")).join("");
-  if (gone && typed === (t.words || "")) { if (extra.length) missedKeys(t, extra); return; } // nothing typed in it: only (b)'s keys
+  if (gone && typed === (t.words || "")) { if (extra.length) missedKeys(t, extra, how); return; } // nothing typed in it: only (b)'s keys
   // Copy gives everything not kept, in typing order: what was typed in it, then the keys never confirmed (one toast, not two).
   const all = typed + extra.map((k) => (k.k === "text" ? (typeof k.t === "string" ? k.t : "") : k.k !== "cmd" && [...k.k].length === 1 ? k.k : "")).join("");
   t.lost = true;
   const full = (gone ? TEXT_LOST.gone : TEXT_LOST.none)(whole), said = (gone ? TEXT_LOST.gone : TEXT_LOST.none)(words);
-  notify(said, null, all ? { label: "Copy", run: async () => { notify((await copyText(all)) ? TEXT_LOST.copied : TEXT_LOST.notCopied); keepTyping(); } } : null, said === full ? "" : full);
+  notify(said, null, all ? { label: "Copy", run: async () => { notify((await copyText(all)) ? TEXT_LOST.copied : TEXT_LOST.notCopied); keepTyping(); } } : null, said === full ? "" : full, how);
 }
 /** The keyboard back to the text being edited, if a Copy took it (copyText's stand-in field, when the clipboard is refused). */
 function keepTyping() {
@@ -12655,12 +13674,12 @@ async function placeAsFrames(kept, point, label) {
   if (!page?.sections?.length) return;
   pageBusy = true;
   const free = holdSwitches(), was = state.multi?.length > 1 ? state.multi : state.sel ? [{ item: state.sel.item, el: state.sel.el }] : [];
-  const keep = was.map((m) => ({ file: m.item.frame.screen.file, theme: m.item.frame.theme, id: m.el ? idOf(m.item.frame.screen, m.el) : null }));
+  const keep = was.map((m) => ({ file: m.item.frame.screen.file, theme: m.item.frame.theme, id: m.el ? idOf(m.item.frame.screen, m.el) : null, el: m.el }));
   try {
     const st = $("stage").getBoundingClientRect(), wx = (point.x - st.left - canvas.view.x) / canvas.view.z, wy = (point.y - st.top - canvas.view.y) / canvas.view.z;
     let { section, after } = sectionAt(page, wx, wy);
     if (unsaved().length) await save({ auto: true }); // the file is read again below: what is unsaved is saved first, as Add frame does
-    if (refusedIn(state.screens).length) return void notify(`“${screenLabel(refusedIn(state.screens)[0])}” isn’t saved, so nothing was changed. ${whyHere(refusedIn(state.screens)[0])}`);
+    if (refusedIn(state.screens).length) return void notify(`“${screenLabel(refusedIn(state.screens)[0])}” isn’t saved, so nothing was changed. ${refusedWhy(refusedIn(state.screens)[0])}`);
     const made = [], files = new Map();
     for (const p of kept) {
       const s = pictureFrame(p.natural.w, p.natural.h);
@@ -12712,7 +13731,7 @@ async function picturesSet(step, forward) {
     const picks = step.keep.map((k) => {
       const item = canvas.items.find((it) => it.frame.screen.file === k.file && it.frame.theme === k.theme);
       if (!item) return null;
-      const el = k.id ? [...item.frame.screen.doc.querySelectorAll("*")].find((n) => item.frame.screen.ids.get(n) === k.id) : null;
+      const el = k.id ? [...item.frame.screen.doc.querySelectorAll("*")].find((n) => item.frame.screen.ids.get(n) === k.id) || nowOn(item.frame.screen, k.el) : null; // a part of an instance written out since too
       return k.id && !el ? null : { item, el: el || null };
     }).filter(Boolean);
     if (picks.length) setMany(picks);
@@ -13124,6 +14143,8 @@ function chooseProp(screen, el, node, p, value) {
   if (!master) return edit(screen, el, `${node.name} ${p.name}`, () => state.engine.write(el, node, p.name, value));
   if (state.engine.read(el, node)[p.name] === value) return;
   if (structural(state.engine, el, node, p, value)) return void notify(INSTANCE_SHAPE(name));
+  const at = p.type === "text" && !state.engine.stashed(el, node, p) ? state.engine.textTarget(el, node, p) : null, kept = at && at.localName !== "input" ? textKept(at) : "";
+  if (kept) return void notify(kept);
   const before = overridesOf(el, resetBaseOf(screen, el, master));
   edit(screen, el, `${name} ${p.name}`, () => state.engine.write(el, node, p.name, value));
   if (p.type === "text") return; // the words typed are the change, not a variant over it
@@ -13138,7 +14159,9 @@ function sayReplaced(n, value, turned) {
 /** One property of a schema node: a control when it can be edited, plain text when it can't. off: why every control is off
  *  (an instance inside another, C17; an instance in the older form), the values still read. */
 function propControl(screen, el, node, p, value, off = "") {
-  const why = state.engine.locked(el, node, p);
+  const at = !off && p.type === "text" && el.hasAttribute?.(INSTANCE) && !state.engine.stashed(el, node, p) ? state.engine.textTarget(el, node, p) : null;
+  if (at && at.localName !== "input") off = textKept(at); // words beside a layer: an instance can't keep them
+  const why = off ? "" : state.engine.locked(el, node, p);
   if (why || p.type === "slot") return figRow(p.name, figField(p.name, h("input", { type: "text", "aria-label": p.name, value: value === "" || value == null ? "—" : String(value), disabled: true }), why || undefined, { off: true }));
   const set = (v) => chooseProp(screen, el, node, p, v);
   if (p.type === "enum") {
@@ -13284,7 +14307,7 @@ function manyParts(list) {
   // An instance's rows are its chooser's, as for one (spec §3B); a part of another instance is off with C17's words, so the
   // shared row is off with them (F7).
   const props = (i) => { const { screen, el } = layers[i], node = schema ? found[i].node : null, values = node ? state.engine.read(el, node) : {}, part = partOfInstance(el), off = part ? PART_OF(part.getAttribute(INSTANCE)) : "";
-    return figSection("Properties", [...(bset ? variantControl(screen, el, bset, off) : []), ...(!schema ? [] : (el.hasAttribute(INSTANCE) ? chooserProps(node) : node.props).flatMap((p) => propControl(screen, el, node, p, values[p.name], off)))]); };
+    return figSection("Properties", [...(bset ? variantControl(screen, el, bset, off || (layers.some(({ el: x }) => hasOwnContent(x, bodyOfComponent(one, x))) ? OPEN_WORDS.variantOff(one) : "")) : []), ...(!schema ? [] : (el.hasAttribute(INSTANCE) ? chooserProps(node) : node.props).flatMap((p) => propControl(screen, el, node, p, values[p.name], off)))]); };
   const panel = (i, opts) => [...(schema || bset ? [props(i)] : []), ...designParts(layers[i].screen, layers[i].el, layers[i].layer, layers[i].m.computed, layers[i].m.look, layers[i].m.faces, layers[i].m.named, opts)];
   const twins = layers.map((_, i) => panel(i, { limits, details, twin: true }));
   const shown = panel(0, { limits, details, selection });
@@ -13761,7 +14784,7 @@ function drawRight(right) {
         fromSystem ? h("button", { type: "button", id: "go-to-main", disabled: !!mainWhy, title: mainWhy || null, onclick: (e) => goToMain(name, e.currentTarget) }, "Go to main") // in Edit component's place (F11)
           : master && h("button", { type: "button", id: "edit-component", onclick: () => openComponent(master) }, "Edit component"),
         h("button", { type: "button", class: "quiet", id: "detach-instance", disabled: !!outer, title: outer ? PART_OF(outer.getAttribute(INSTANCE)) : null, onclick: () => edit(screen, wrap, `Detach ${name}`, () => detach(wrap, bodyOfComponent)) }, "Detach"),
-        master && !own && resetButton(screen, wrap, name, master, outer, gone ? SYSTEM_MISSING.off(goneSaid()) : removedHere(wrap) ? REMOVED_WORDS.reset(systemSaid()) : "")))); // !own: Reset would write the component over its own layers
+        master && resetButton(screen, wrap, name, master, outer, gone ? SYSTEM_MISSING.off(goneSaid()) : removedHere(wrap) ? REMOVED_WORDS.reset(systemSaid()) : own ? OPEN_WORDS.resetOff(name) : "")))); // own: shown off, with its reason; it would write the component over its own layers
   }
   // A system component's properties (its props file): for an instance, its variant chooser, right under the Component section
   // (spec §3B), its rows enums and booleans first, then texts; off with C17's words inside another instance, and with the older
@@ -13773,7 +14796,7 @@ function drawRight(right) {
   const propsOff = !hasProps || !layer.instance ? "" : part ? PART_OF(part.getAttribute(INSTANCE)) : goneHere(wrap) ? SYSTEM_MISSING.off(goneSaid()) : removedHere(wrap) ? REMOVED_WORDS.props(wrap.getAttribute(INSTANCE), systemSaid()) : propsEl !== el ? OLDER_FORM(wrap.getAttribute(INSTANCE)) : ""; // part 2 §5.1: shown, off
   // A Baker-made component's set (§4.5): its Variant row first in the same section, off as the props file's rows are.
   const bset = layer.instance && !isDrawn(el) ? bakerVariants(wrap.getAttribute(INSTANCE), wrap) : null;
-  const bOff = !bset ? "" : part ? PART_OF(part.getAttribute(INSTANCE)) : ofMain && formOf(wrap, fromBodyIn(screen, ofMain)) === "wrap" ? OLDER_FORM(wrap.getAttribute(INSTANCE)) : "";
+  const bOff = !bset ? "" : part ? PART_OF(part.getAttribute(INSTANCE)) : ofMain && formOf(wrap, fromBodyIn(screen, ofMain)) === "wrap" ? OLDER_FORM(wrap.getAttribute(INSTANCE)) : hasOwnContent(wrap, bodyOfComponent(wrap.getAttribute(INSTANCE), wrap)) ? OPEN_WORDS.variantOff(wrap.getAttribute(INSTANCE)) : "";
   const propsSection = (hasProps || bset) && (() => { const values = hasProps ? state.engine.read(propsEl, found.node) : {}; return figSection("Properties", [...(bset ? variantControl(screen, wrap, bset, bOff) : []), ...(!hasProps ? [] : (layer.instance ? chooserProps(found.node) : found.node.props).flatMap((p) => propControl(screen, propsEl, found.node, p, values[p.name], propsOff)))]); })();
   if (propsSection && layer.instance) out.push(propsSection);
   if (isDrawn(el) && !sel.unread) out.push(h("section", { id: "drawn-note" }, h("p", { class: "note" }, DRAWN))); // the reason at the top, not only on a hover (C15 §5)
@@ -13794,8 +14817,9 @@ function drawRight(right) {
       seen.set(kind, count);
       // A text with line breaks or formatting inside is edited on the canvas, where they are kept (owner, 2026-12-05): here it
       // is read, all its words. In an instance, one with formatting is the component's (D2).
-      if (!onlyText(part) || part.querySelector("br")) {
-        const wrap = !onlyText(part) && part.parentElement?.closest(`[${INSTANCE}]`), says = wrap ? `This text has formatting inside. Change it on ${wrap.getAttribute(INSTANCE)}.` : "Double-click it on the canvas to edit";
+      const kept = textKept(part);
+      if (kept || !onlyText(part) || part.querySelector("br")) {
+        const says = kept || "Double-click it on the canvas to edit";
         const input = textInput(allWords(part), () => {}); input.readOnly = true; input.tabIndex = -1; input.title = says;
         return figRow(name, figField(name, input, says, { off: true }));
       }

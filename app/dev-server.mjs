@@ -9,7 +9,7 @@
 //   <whatever a profile resolves>  e.g. a folder profile's /_blob/
 //   /api/session                   the token a write must carry
 //   /api/flows                     projects and their flows, with what a dashboard card shows
-//   /api/thumb?flow=               a flow's first built screen, for its thumbnail
+//   /api/thumb?flow=               page 1's first frame (firstFrameOf), for a file's card
 //   /api/flow?name=                one flow: its screens (Baker's copy where one exists) and its profile
 //   /api/profile?id=               a profile's viewer data, release and components
 //   /api/assets?profile=           the icons and images a profile offers
@@ -73,27 +73,31 @@ import os from "node:os";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
-import { existsSync, realpathSync, watch } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, watch } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
 import { BAKE, BAKE_WAS, PLAN, PAGE_ID, cleanPages, flowName, projectId, pagesStateAt, fileStateAt } from "./file-lists.mjs"; // a file's lists, by the rules count-file-lists.mjs shares
 import { loadFolderProfiles, readSystem, PROPS, RULES, bakerOf } from "./profiles/folder.mjs";
+import { jobFailure, refusalStatus } from "./model-job-failure.mjs"; // what a model request's job threw: the model's, or Baker's own
 import { tokensFromCss, readTokens } from "./profiles/tokens.mjs";
 import { plainProfile } from "./profiles/plain.mjs";
 import { DESIGN_TYPE, toCanvas, namespaceOf, bodyHash, textHash, fromArtboard, artboardTitle, fileOf, layerAtPath } from "./design-canvas.mjs";
 import { leftOutPictures } from "./pictures-left-out.mjs";
+import { headStylesAround } from "./head-styles.mjs"; // the styles a screen keeps in its <head>
+import { leftOutStyles } from "./styles-left-out.mjs";
 import { locked as frameLocked } from "./renderer/src/frame-lock.mjs"; // the frame lock, the page's own
 import { isBaker } from "./renderer/src/own-address.mjs"; // the page's own rule, for /go
 import { screenNames, readable, titleIn } from "./renderer/src/names.mjs"; // one rule, the page's own file
 import { pictureName, checkPicture, pictureRefs, replacePictureRefs, pictureSrc, pictureShown, PICTURE_NAME, PICTURE_TYPES, PICTURE_MAX, PICTURE_PATH } from "./pictures.mjs"; // a file's own pictures (C9 step 1): one rule for the store, the export and the zip's import
-import { drawInstances, wordsInside, ownLayersIn, withInsideRecorded, untakenIn, mainOf, versionOf, systemCopies } from "./instance-fill.mjs"; // what Baker draws for instances, for the HTML export (the page's own rule); a system component's main, its version and the file's checked copies (canvas-ds-library-contract.md)
+import { drawInstances, wordsInside, ownLayersIn, withInsideRecorded, untakenIn, mainOf, versionOf, systemCopies, copyMarkup, onlyCopyChanges } from "./instance-fill.mjs"; // what Baker draws for instances, for the HTML export (the page's own rule); a system component's main, its version and the file's checked copies (canvas-ds-library-contract.md)
 import { neutralRoles } from "./profiles/neutral.mjs";
 import { loadProviders, describe, canAddKey, needsKey, forgetKey, keyScript, runModel, PRESETS, allowedHosts, locked, hasFile, addProvider, removeProvider, makeDefault, startSignIn, CLAUDE_MODELS, CLAUDE_EFFORTS, ANTHROPIC_MODELS, CLAUDE_SIGNED_OUT, CLAUDE_LIMIT, CLAUDE_OLD, CLAUDE_OFFLINE, CLAUDE_TLS, limitUntil,
   modelState, PROGRAM_IDS, checkNow, forceCheck, refreshIfStale, recheckProvider, forgetClaude, setBusy, refusalOf, offlineGate, claudeIdentity, programGate, failureReason, learnClaudeCode, claudeUpdated, watchClaudeCode,
   programOff, providerOff, terminalOff, modelSpawn, accountMismatch, accountNow, accountOfRecord, fingerprintOf, trustThisMac, familyOf, runResearch } from "./models.mjs"; // MS-7: real model calls are off unless Baker is told
 import { MODEL_WORDS, REFUSED_SAID, sayFor } from "./renderer/src/model-words.mjs"; // the words for every refusal and failure of a model (MS-3 §4)
 import { stripCode, runsCode, heldByText, onlyRecords, wordsInText, joinRuns, quietCode, quietReference } from "./strip-code.mjs"; // what a model may not put in a screen: code that runs (one rule with Shell's import gate); heldByText, #39's text rule (one rule with the page's round check); quietCode, what a model is told of a hand edit (D12, one rule with the page)
+import { mendText } from "./renderer/src/mend.mjs"; // what a save damaged until 2026-12-23 (a picture, a font), put back in what leaves a file; the disk is as it was (C8)
 import { heldPreviews, markedPreviews, heldComponentsSaid, markedComponentsSaid, heldPages, heldPagesSaid } from "./system-held.mjs"; // what a system's save takes into a component (S1, S2)
 import { systemAskInput } from "./system-ask.mjs";
 import { readPage, webAddress, readPages, pagesText, chatPages } from "./web-read.mjs"; // a web page the designer added to a request, read as text (web access, phase 1; M4)
@@ -109,9 +113,24 @@ const RENDERER = path.join(HERE, "renderer");
 const FONTS = path.join(HERE, "fonts");
 const FILES = path.resolve(process.env.BAKER_FILES || path.join(HERE, "../files"));
 const TOKEN = crypto.randomBytes(32).toString("hex"); // per run; only this origin can read it
+// Which Baker answers: the first 16 hex of a sha256 over the server's own code (app/*.mjs by name, the checks left out), read once at start.
+// /api/session gives it, so a page that re-reads its token after a restart can tell another Baker version from the same one.
+// The checks (check*.mjs, about 11 MB in a checkout, none in the app) aren't what runs: an edited check is not another Baker.
+// A file that can't be read (gone between the list and the read) never stops the start: no build is given, and the page reads a
+// missing build as not another version (Shell, 2026-12-23).
+const BUILD = (() => {
+  try {
+    const hash = crypto.createHash("sha256");
+    for (const name of readdirSync(HERE).filter((n) => n.endsWith(".mjs") && !n.startsWith("check")).sort()) hash.update(name).update("\0").update(readFileSync(path.join(HERE, name))).update("\0");
+    return hash.digest("hex").slice(0, 16);
+  } catch { return null; }
+})();
 const MAX_SAVE = 2 * 1024 * 1024;
 const MODELS = path.resolve(process.env.BAKER_MODELS || path.join(HERE, "../models.json")); // model providers, if the file exists
-const PROMPT_LIMITS = { instruction: 2000, html: 200 * 1024, seconds: 180, usd: "1" };
+// request: what a designer types in a file's chat, to a layer, a screen, a part or a group, and a screen's instructions in a plan,
+// joined; whole up to 4,000, as FILE_ASK.request and the page's REQUEST_MAX (owner, 2026-12-23, “you decide”; coordinator, yes to
+// every group). instruction: what else still takes 2,000 (a kept note).
+const PROMPT_LIMITS = { request: 4000, instruction: 2000, html: 200 * 1024, seconds: 180, usd: "1" };
 const LIMITS = { request: 4000, answers: 4000, brief: 60000, states: 40, fileStates: 200, components: 8 }; // states: on a page, and in one plan; fileStates: in a whole file (pages, 2026-12-02)
 
 const TYPES = {
@@ -168,6 +187,15 @@ async function reloadSystemsNow() {
   for (const id of Object.keys(PROFILES)) if (!BUILT_IN.has(id)) delete PROFILES[id];
   Object.assign(PROFILES, read);
   for (const [id, p] of Object.entries(was)) if (!BUILT_IN.has(id) && !Object.hasOwn(PROFILES, id) && sigs.has(id)) { PROFILES[id] = p; notes.set(id, [...(notes.get(id) || []), READ_FAILED]); }
+  // Its folder gone from outside for less than GONE_AFTER_MS: kept as it was, as its own watcher keeps it (a replace under way).
+  for (const [id, p] of Object.entries(was)) if (!BUILT_IN.has(id) && !Object.hasOwn(PROFILES, id) && goneSince.has(id) && Date.now() - goneSince.get(id) < GONE_AFTER_MS) { PROFILES[id] = p; if (systemNotes.has(id)) notes.set(id, systemNotes.get(id)); }
+  // A system dropped here, or whose folder was read, is no longer “gone a moment”: its own timer may never run (found fault,
+  // 2026-12-23, two systems put back together). One that is back is watched afresh, in its new folder, below.
+  for (const id of [...goneSince.keys()]) {
+    if (Object.hasOwn(PROFILES, id) && !sigs.has(id)) continue;
+    goneSince.delete(id);
+    if (sigs.has(id)) { watchers.get(id)?.close(); watchers.delete(id); }
+  }
   systemNotes.clear();
   for (const [id, n] of notes) systemNotes.set(id, n);
   signatures.clear();
@@ -191,6 +219,13 @@ const watchers = new Map(); // id → its watcher
 const unwatched = new Set(), toldUnwatched = new Set(); // systems whose watcher couldn't start; the ones the log already named
 const reloadTimers = new Map(), reloadQueued = new Set();
 let watching = false;
+// A system's folder found gone from outside is dropped only once it has stayed gone GONE_AFTER_MS: a folder replaced (removed,
+// then copied or moved back) keeps its place in the list meanwhile. And the design systems folder itself is watched, so a
+// folder that comes back, or comes in, is found again without a restart (found fault, 2026-12-23, the dropped system).
+const GONE_AFTER_MS = 2000;
+const goneSince = new Map(); // id → when its folder was first found gone
+let rootWatcher = null, rootTold = false;
+const rootTimers = new Map();
 /** What a system's folder holds, as a hash: every file outside dot paths, by path, size and modification time. */
 async function signatureOf(dir) {
   const out = [];
@@ -211,6 +246,13 @@ async function signatureOf(dir) {
  *  watchers never keep the process alive. */
 function watchSystems() {
   watching = true;
+  if (!rootWatcher) {
+    try {
+      rootWatcher = watch(PROFILE_DIR, { recursive: true }, (type, name) => folderChanged(name));
+      rootWatcher.on("error", (e) => { rootWatcher?.close(); rootWatcher = null; rootNotWatched(e); });
+      rootWatcher.unref();
+    } catch (e) { rootNotWatched(e); }
+  }
   for (const [id, w] of watchers) if (!Object.hasOwn(PROFILES, id)) { w.close(); watchers.delete(id); }
   for (const id of [...unwatched]) if (!Object.hasOwn(PROFILES, id)) unwatched.delete(id);
   for (const id of Object.keys(PROFILES)) {
@@ -229,9 +271,30 @@ function notWatched(id, e) {
   if (!(systemNotes.get(id) || []).includes(NOT_WATCHED)) systemNotes.set(id, [...(systemNotes.get(id) || []), NOT_WATCHED]);
   if (!toldUnwatched.has(id)) { toldUnwatched.add(id); console.warn(`[baker] design system "${id}": changes made outside Claudesign aren't watched (${e?.code || e?.message || e}); they show after a restart`); }
 }
+function rootNotWatched(e) {
+  if (!rootTold) { rootTold = true; console.warn(`[baker] the design systems folder isn't watched (${e?.code || e?.message || e}): a system added or put back outside Claudesign shows after a restart`); }
+}
+/** An event in the design systems folder: a top folder that isn't a listed system (one put back, or added, outside Baker) reads
+ *  the list again, about 200 ms after its last event, in its turn. A listed system's own watcher tells its changes; dot folders
+ *  (.removed, .incoming-…) are Baker's own. */
+function folderChanged(name) {
+  const seg = name == null ? "" : String(name).split(/[\\/]/)[0];
+  if (!seg || seg.startsWith(".") || BUILT_IN.has(seg) || Object.hasOwn(PROFILES, seg)) return;
+  clearTimeout(rootTimers.get(seg));
+  const t = setTimeout(() => {
+    rootTimers.delete(seg);
+    systemTurn(async () => { if (watching && !Object.hasOwn(PROFILES, seg) && existsSync(path.join(PROFILE_DIR, seg))) await reloadSystems(); })
+      .catch((e) => console.warn(`[baker] the design systems couldn’t be read again (${e?.message || e})`));
+  }, RELOAD_AFTER_MS);
+  t.unref();
+  rootTimers.set(seg, t);
+}
 /** Stop watching (the last server closed, or the drain). */
 function unwatchSystems() {
   watching = false;
+  rootWatcher?.close(); rootWatcher = null;
+  for (const t of rootTimers.values()) clearTimeout(t);
+  rootTimers.clear();
   for (const w of watchers.values()) w.close();
   watchers.clear();
   for (const t of reloadTimers.values()) clearTimeout(t);
@@ -255,7 +318,14 @@ async function reloadSystem(id) {
   if (BUILT_IN.has(id) || !watching) return;
   const dir = path.join(PROFILE_DIR, id);
   if (!Object.hasOwn(PROFILES, id)) return; // removed by Baker meanwhile: the list was read then
-  if (!existsSync(dir)) return reloadSystems();
+  if (!existsSync(dir)) {
+    // Gone: dropped once it has stayed gone GONE_AFTER_MS (a replace puts it back first); looked at again then, in its turn.
+    if (!goneSince.has(id)) goneSince.set(id, Date.now());
+    if (Date.now() - goneSince.get(id) < GONE_AFTER_MS) { const t = setTimeout(() => changedOutside(id, null), GONE_AFTER_MS - (Date.now() - goneSince.get(id)) + 20); t.unref(); return; }
+    goneSince.delete(id);
+    return reloadSystems();
+  }
+  if (goneSince.delete(id)) { const w = watchers.get(id); if (w) { w.close(); watchers.delete(id); } watchSystems(); } // back: watched afresh, in its new folder
   const sig = await signatureOf(dir);
   if (sig === signatures.get(id)) return; // as Baker last read it: its own write, already read, or nothing it reads changed
   signatures.set(id, sig);
@@ -379,19 +449,64 @@ async function profileOfFlow(flow) {
   const project = flow.split("/")[0], meta = await flowMeta(flow);
   // An imported file finds its system once it is added (Shell S1). A file whose own system is gone (removed, or never on this
   // Baker) opens as plain, as a folder with no system does: never as its folder's system, whose stylesheets and scripts
-  // followShell would add to every screen and every save (D2).
-  return fileProfile(meta.profile) || (await importedSystem(flow)) || (goneSystem(meta) ? PROFILES[DEFAULT_PROFILE] : null) || profileOf(project);
+  // followShell would add to every screen and every save (D2). An older file in a folder that names no system (or plain) is
+  // drawn with the system its record names, when that is here: never plain over it (found fault, 2026-12-23; the
+  // coordinator's order, where the record counts when the folder names none). A record of plain stays plain.
+  return fileProfile(meta.profile) || (await importedSystem(flow)) || ((await goneSystemOf(flow, meta)) ? PROFILES[DEFAULT_PROFILE] : null) || (await recordedSystem(project, meta)) || profileOf(project);
+}
+/** An older file's recorded system (no `profile`, its record naming a system other than plain that is here), when its folder
+ *  names no system or plain; else null. Read only. */
+async function recordedSystem(project, meta) {
+  const rec = typeof meta.profile === "string" || !isObj(meta.designSystem) || BUILT_IN.has(meta.designSystem.id) ? null : fileProfile(meta.designSystem.id);
+  if (!rec) return null;
+  const info = await projectInfo(project), folder = info?.profile;
+  return !info || (typeof folder === "string" && Object.hasOwn(PROFILES, folder) && !BUILT_IN.has(folder)) ? null : rec; // no folder record: as before
 }
 /** The design system a file's design.bake names that this Baker doesn't have: { id, name? }, the name only as the file recorded
  *  it (its designSystem, saved with that system); never the id in its place, a folder's slug the designer doesn't know (W1).
- *  Null when the file names none (an older file: its folder's) or names one that is here. Read only. */
-function goneSystem(meta) {
-  const id = typeof meta?.profile === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(meta.profile) && !Object.hasOwn(PROFILES, meta.profile) ? meta.profile : null;
+ *  An older file names none (no `profile`): its folder's system decides (`folder`, goneSystemOf), as it is drawn with it; its
+ *  recorded system counts only when the folder names none (or plain), so a file saved while its system was away is still told
+ *  missing (found fault, 2026-12-23; the coordinator's order). Null when the system it is written with is here. Read only. */
+const SYSTEM_SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
+function goneSystem(meta, folder = null) {
+  const own = typeof folder === "string" && SYSTEM_SLUG.test(folder) && !BUILT_IN.has(folder) ? folder : null;
+  const want = typeof meta?.profile === "string" ? meta.profile : own || (isObj(meta?.designSystem) ? meta.designSystem.id : null);
+  const id = typeof want === "string" && SYSTEM_SLUG.test(want) && !Object.hasOwn(PROFILES, want) ? want : null;
   if (!id) return null;
   const rec = meta.designSystem && typeof meta.designSystem === "object" && meta.designSystem.id === id ? meta.designSystem : {};
   const name = typeof rec.name === "string" ? rec.name.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim().slice(0, 80) : "";
   return { id, ...(name ? { name } : {}) };
 }
+/** An older file (no `profile`) drawn with its folder's system (`drawn`, a profile) whose record names another system: that
+ *  record, { id, name? }, else null. Most often the same system added again under a new id. Its save keeps the record and each
+ *  screen's release, as for a gone system, so nothing of it is lost before the designer is asked (coordinator, 2026-12-23);
+ *  a record of plain is what a save wrote while the folder's system was away, and is no other system. Read only. */
+function recordedOther(meta, drawn) {
+  const rec = isObj(meta?.designSystem) ? meta.designSystem : null;
+  if (typeof meta?.profile === "string" || !rec || typeof rec.id !== "string" || !SYSTEM_SLUG.test(rec.id) || BUILT_IN.has(rec.id)) return null;
+  if (!drawn || BUILT_IN.has(drawn.id) || rec.id === drawn.id) return null;
+  const name = typeof rec.name === "string" ? rec.name.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim().slice(0, 80) : "";
+  return { id: rec.id, ...(name ? { name } : {}) };
+}
+/** goneSystem, with an older file's folder system read when the file names none. */
+async function goneSystemOf(flow, meta) {
+  return goneSystem(meta, typeof meta?.profile === "string" ? null : ((await projectInfo(flow.split("/")[0]))?.profile ?? null));
+}
+/** The design system a file is written with that can't be found here, whatever the reason (removed in Baker, never added, its
+ *  folder gone from outside): { id?, name? }, as the zip names it (an import's request first, else goneSystem), or null. While
+ *  it is missing nothing of the file leaves unstyled without a word: the export says so, the syncs refuse (found fault,
+ *  2026-12-23, the dropped system). */
+async function systemMissing(flow) {
+  const meta = await flowMeta(flow);
+  // Its folder gone from outside and not dropped yet (goneSince, a replace's first 2 s): missing all the same, as it is drawn.
+  const here = fileProfile(meta.profile) || (typeof meta.profile === "string" ? null : await profileOfFlow(flow));
+  if (here && !BUILT_IN.has(here.id) && goneSince.has(here.id)) return { id: here.id, ...(here.name ? { name: here.name } : {}) };
+  return fileProfile(meta.profile) ? null : (await wantedSystem(flow)) || (await goneSystemOf(flow, meta));
+}
+// A sync refused while the file's system is missing (ux, shell-train-words.md, 2026-12-23).
+const systemMissingSaid = (s) => (s?.name
+  ? `This file wasn’t synced: ${s.name} isn’t in Claudesign, so the file would go out without its look. Add ${s.name} from Design systems, then sync again.`
+  : "This file wasn’t synced: its design system isn’t in Claudesign, so the file would go out without its look. Add the system from Design systems, then sync again.");
 
 // ── Screen size ─────────────────────────────────────────────────────────────
 // A profile offers devices (screen sizes); a flow is designed for one of them, kept in the flow's
@@ -770,6 +885,14 @@ async function ownFlow(ref) {
   } catch { return null; }
 }
 
+/** The frame a file's card pictures: page 1's first frame in section order, a screen or a drawn frame alike (PLAN.md, “Pages in a
+ *  file”, “Elsewhere”; “Shell: a file’s thumbnail”). The rule is here only, so it can change (free frame places, a chosen
+ *  thumbnail) without touching /api/thumb. Null when page 1 has none. */
+/** Why a card's first frame has no markup to draw, after its read failed with `e`: "unbuilt" only for a state planned and not built
+ *  yet (in the plan, no file); anything else ("unreadable": a drawn frame's file missing, a read refused) is never said as not built (F6). */
+const thumbMissing = (e, file, plan) => (e?.code === "ENOENT" && STATE_FILE.test(file) && plan.some((x) => x.file === file) ? "unbuilt" : "unreadable");
+const firstFrameOf = (pages) => (pages[0]?.sections || []).flatMap((s) => s.frames || []).find((x) => x && typeof x.file === "string" && (STATE_FILE.test(x.file) || FRAME_FILE.test(x.file))) || null;
+
 /** The screen files a flow is meant to have: its planned states and its pages' frames. Throws if no such flow. */
 async function screenFiles(ref) {
   const own = await ownFlow(ref);
@@ -807,9 +930,9 @@ function keptOpen(res) {
   res.writeHead(200, served("application/x-baker-wait"));
   res.write(" ");
   const beat = setInterval(() => res.write(" "), 5000);
-  res.on("close", () => { clearInterval(beat); if (!out.writableEnded) out.emit("close"); });
+  res.on("close", () => { clearInterval(beat); out.destroyed = true; if (!out.writableEnded) out.emit("close"); });
   return Object.assign(out, {
-    writableEnded: false, headersSent: false,
+    writableEnded: false, headersSent: false, destroyed: false, // destroyed: the page has gone, as a real response says it
     writeHead(code, h = {}) { status = code; headers = { ...headers, ...h }; out.headersSent = true; return out; },
     setHeader(name, value) { headers[name.toLowerCase()] = value; }, getHeader(name) { return headers[name.toLowerCase()]; },
     progress(o) { if (!out.writableEnded) { try { res.write("\n\u001e" + JSON.stringify(o) + "\n"); } catch {} } },
@@ -845,7 +968,9 @@ const ANY_FIELDS = Symbol("any fields");
 async function ownRequest(req, res, origin, fields, limit, optional = [], tooLarge = "Too large") {
   const token = String(req.headers["x-baker-token"] || "");
   const tokenOk = token.length === TOKEN.length && crypto.timingSafeEqual(Buffer.from(token), Buffer.from(TOKEN));
-  if (req.headers.origin !== origin || !tokenOk) return send(res, 403, "Forbidden"), null;
+  if (req.headers.origin !== origin) return send(res, 403, "Forbidden"), null;
+  // Only a token refusal says so (the origin and host refusals don't): after a restart the page's token is the old run's, and it re-reads /api/session and sends once more.
+  if (!tokenOk) return send(res, 403, "Forbidden", undefined, { "x-baker-reason": "token" }), null;
   if (!/^application\/json\b/.test(req.headers["content-type"] || "")) return send(res, 415, "Expected application/json"), null;
   let body;
   try { body = JSON.parse(await readBody(req, limit)); } catch (e) { return (e.tooLarge ? send(res, 413, ...[tooLarge].flat()) : send(res, 400, "Bad request")), null; }
@@ -876,6 +1001,8 @@ async function card(ref) {
 }
 
 // ── Save and revisions ──────────────────────────────────────────────────────
+/** Whether a <link> is one of the system's own stylesheets (under /profiles/<id>/project/), as followShell reads and writes them. */
+const systemSheet = (profile) => { const base = `/profiles/${profile.id}/project/`; return (tag) => (/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="([^"]+)"[^>]*>/i.exec(tag)?.[1] || "").startsWith(base); };
 /** A screen loads its design system's files as the system has them now, not as it had them when the screen was made. A
  *  screen keeps the head it was made with, so one made before its system had a stylesheet for its components (a system
  *  begun as tokens, its components added later) never loaded it: every component on it was unstyled (seen 2026-12-02: a
@@ -992,14 +1119,17 @@ async function keepDisk(flow, page, file, target, previous, ids, every = false) 
 // written by Baker on every save; the screens' HTML stays what is rendered, exported and synced. With it a file says
 // by itself which design system it follows and how far behind a release it is.
 async function noteSaved(flow, file, html) {
-  const profile = await profileOfFlow(flow), info = await profile.info().catch(() => ({}));
+  const profile = await profileOfFlow(flow), info = await profile.info().catch(() => ({})), folder = (await projectInfo(flow.split("/")[0]))?.profile ?? null;
   const release = typeof info.release === "string" ? info.release : "";
   const entry = { savedAt: new Date().toISOString(), release, layers: (html.match(/\sdata-layer="/g) || []).length };
   // `screens` is read inside the queue, from what the write before this one left, so two saves at once keep both entries.
   await writeMeta(flow, (meta) => {
     const screens = meta.screens && typeof meta.screens === "object" && !Array.isArray(meta.screens) ? meta.screens : {};
-    // A file whose own system is gone keeps its record of it: it was opened as plain, not written with another system.
-    return { v: 1, ...(goneSystem(meta) ? {} : { designSystem: { id: profile.id, name: profile.name, release } }), screens: { ...screens, [file]: entry } };
+    // A file whose own system is gone keeps its record of it: it was opened as plain, not written with another system. The
+    // screen's own release stays the one it was last saved with in that system, never plain's (found fault, 2026-12-23). So
+    // does an older file whose record names another system than its folder's (recordedOther).
+    const gone = goneSystem(meta, folder) || recordedOther(meta, profile), had = screens[file]?.release;
+    return { v: 1, ...(gone ? {} : { designSystem: { id: profile.id, name: profile.name, release } }), screens: { ...screens, [file]: gone ? { ...entry, release: typeof had === "string" ? had : "" } : entry } };
   });
 }
 
@@ -1295,6 +1425,7 @@ function cleanChat(messages) {
     if (m.role === "you" && Array.isArray(m.pages)) { const pages = chatPages(m.pages); if (pages.length) kept.pages = pages; } // its web pages: address, title, read (spec-add-a-page.md §8); never their text
     if (m.role === "you" && Array.isArray(m.research)) { const research = chatResearch(m.research); if (research.length) kept.research = research; } // the answers it carried: question and source titles only, never the answer (spec-web-research.md §4.5, D7)
     if (m.role === "model") Object.assign(kept, cleanTrail(m), warningOf(m));
+    if (m.role === "model" && typeof m.left === "string" && m.left) kept.left = m.left.slice(0, 600); // the instances it left not following their component (canvas-model-change-in-instance-spec.md §4.2)
     if (Array.isArray(m.notes)) kept.notes = m.notes.slice(0, 40).filter((n) => typeof n === "string").map((n) => n.slice(0, 1000));
     // A request's notes that a full brief didn't take (the page's `kept`): each screen's note whole, as its build was sent it, and
     // whether that screen was built, so the chat keeps them after a reload with nothing cut. Bounded by what a request can have: at
@@ -1701,7 +1832,7 @@ async function systemLibrary(flow) {
   // A file whose design.bake names a system this Baker doesn't have opens as plain (profileOfFlow), but its system is gone, not
   // plain: the same rule as the open's notice and the zip (goneSystem), its name only as the file recorded it (W1). Without this
   // the answer named plain as present, and the page said plain's words where the system's are meant (part 2 §5.2).
-  const gone = goneSystem(meta);
+  const gone = await goneSystemOf(flow, meta);
   if (gone) return { system: { id: gone.id, name: gone.name || null, present: false }, components: [], copies, updates: [], missing: [] };
   const profile = await profileOfFlow(flow), info = await profile.info().catch(() => ({})), schemas = new Set(profile.client?.schemas || []);
   const components = [];
@@ -1777,7 +1908,7 @@ async function exportFlow(flow) {
   // What it couldn't carry, per screen: { screen (its file), src, shown (a picture's alt, else null) }.
   const miss = (screen, src, shown = null) => { const key = `${screen}\0${src}`; if (!missed.has(key)) { missed.add(key); missing.push({ screen, src, shown }); } };
   const screens = [], wrong = [], saved = new Map();
-  for (const file of await screenFiles(flow)) saved.set(file, await read(await screenPath(flow, file)));
+  for (const file of await screenFiles(flow)) saved.set(file, mendText(await read(await screenPath(flow, file)), heldByText));
   // Its instances as Baker draws them (instance-fill.mjs: the page's own rule), in what leaves only: nothing is written (C8).
   // A system instance from the file's copy of its main, checked (systemCopies), never from the system now: what the file shows (contract §6).
   const rule = { layers: profile.client.layers, standIn: profile.client.standIn }, framesNow = [...frameSizes.values()], copies = systemCopies(await flowMeta(flow));
@@ -1794,13 +1925,19 @@ async function exportFlow(flow) {
     const tag = html.slice(open, open + html.slice(open).indexOf(">") + 1);
     let body = html.slice(open + tag.length, close), bodyAttrs = /^<body\s/i.test(tag) ? tag.slice(5, -1).replace(/\/$/, "") : "";
     if (kit.strip) body = body.replace(kit.strip, "");
+    // The styles its own <head> holds go with it, into the head of the document the export draws it in (D2), reaching no other
+    // screen: each is a document of its own. Those before the system's first stylesheet go before it (headFirst), the rest after
+    // it, where the canvas has them: a screen that names none is given it at its head's end (followShell).
+    const ownHead = html.slice(0, open), placed = /<style/i.test(ownHead) ? followShell(html, profile) : "";
+    let [headFirst, head] = placed ? headStylesAround(placed.slice(0, placed.search(/<body[^>]*>/i)), systemSheet(profile)) : ["", ""];
     // The drawn screen as it leaves, read by the text rule after the tag it follows, before its pictures go in (D11). Words a
     // component's own part makes the rule read as a name ("online = yes" beside a textarea) are joined, as a save joins them.
     if (heldByText(`>${body}`)) body = joinRuns(`>${body}`).slice(1);
     if (heldByText(`>${body}`)) throw heldError([(await screenLabels(flow)).get(file) || file]);
-    for (const url of new Set(profile.assetUrl ? (body + bodyAttrs).match(profile.assetUrl) || [] : [])) {
+    for (const url of new Set(profile.assetUrl ? (headFirst + head + body + bodyAttrs).match(profile.assetUrl) || [] : [])) {
       if (!uris.has(url)) uris.set(url, await profile.inlineAsset(url));
-      if (uris.get(url)) { body = body.split(url).join(uris.get(url)); bodyAttrs = bodyAttrs.split(url).join(uris.get(url)); } else miss(file, url);
+      const by = uris.get(url);
+      if (by) [headFirst, head, body, bodyAttrs] = [headFirst, head, body, bodyAttrs].map((t) => t.split(url).join(by)); else miss(file, url);
     }
     // The pictures it names (/_asset/<name>, pictures.mjs), carried inline as /_blob/'s are: the export is one file and draws
     // under img-src data:. The file's own copy first, else wherever Baker keeps it; one kept nowhere keeps its address and is
@@ -1808,13 +1945,13 @@ async function exportFlow(flow) {
     // A bare assets/<name> (or ./assets/<name>) is the file's own folder named relative: read the same way (pictures.mjs, bare),
     // and said by its /_asset/ address, so one picture named both ways is said once.
     const BARE = { bare: true };
-    for (const name of pictureRefs(body + bodyAttrs, BARE)) if (!pictures.has(name)) pictures.set(name, await pictureUri(flow, name));
+    for (const name of pictureRefs(headFirst + head + body + bodyAttrs, BARE)) if (!pictures.has(name)) pictures.set(name, await pictureUri(flow, name));
     const inline = (text) => replacePictureRefs(text, (name) => pictures.get(name), BARE);
-    body = inline(body); bodyAttrs = inline(bodyAttrs);
-    for (const name of pictureRefs(body + bodyAttrs, BARE)) miss(file, pictureSrc(name), pictureShown(body, name, BARE));
+    headFirst = inline(headFirst); head = inline(head); body = inline(body); bodyAttrs = inline(bodyAttrs);
+    for (const name of pictureRefs(headFirst + head + body + bodyAttrs, BARE)) miss(file, pictureSrc(name), pictureShown(body, name, BARE));
     const own = frameSizes.get(file); // a page's frame keeps its own size (pages, 2026-12-02)
     noteDrawn(file, drawn); // only a screen the export carries
-    screens.push({ file, title: (html.match(/<title>([^<]*)<\/title>/i) || [])[1] || file, body, ...(bodyAttrs.trim() ? { bodyAttrs } : {}), ...(own ? { width: own.width, height: own.height } : {}) });
+    screens.push({ file, title: (html.match(/<title>([^<]*)<\/title>/i) || [])[1] || file, ...(headFirst ? { headFirst } : {}), ...(head ? { head } : {}), body, ...(bodyAttrs.trim() ? { bodyAttrs } : {}), ...(own ? { width: own.width, height: own.height } : {}) });
   }
   if (wrong.length) {
     logEvent("an export came out wrong", { check: "around the instances", files: wrong.slice(0, 40) });
@@ -1837,8 +1974,12 @@ async function exportFlow(flow) {
   // What it left out, for the download's x-baker-missing and for a caller in the process (the ChatGPT Site): the pictures, then
   // the changes, then the held placeholders, cut as the header cuts them; missingCount counts all. The export data's own
   // `missing` above stays the pictures alone, so the page the export writes is unchanged.
-  const left = [...missing, ...changed.values(), ...heldHere.values()];
-  return { html: (await fs.readFile(path.join(HERE, "export-page.html"), "utf8")).split("__BAKER_DATA__").join(text), states: screens.length, missing: missingCut(left), missingCount: left.length };
+  // A file whose design system is missing is exported without its look: said first, so no cut drops it (kind "system").
+  const lost = await systemMissing(flow);
+  const left = [...(lost ? [{ kind: "system", ...(lost.name ? { system: lost.name } : {}) }] : []), ...missing, ...changed.values(), ...heldHere.values()];
+  // The page writes a screen's head only in an export that has one: without, it is byte for byte what it was.
+  const page = (await fs.readFile(path.join(HERE, "export-page.html"), "utf8")).split("__BAKER_HEAD_FIRST__").join(screens.some((s) => s.headFirst) ? '${screen.headFirst || ""}' : "").split("__BAKER_HEAD__").join(screens.some((s) => s.head) ? '${screen.head || ""}' : "");
+  return { html: page.split("__BAKER_DATA__").join(text), states: screens.length, missing: missingCut(left), missingCount: left.length };
 }
 
 /** What a ⌘E download couldn't carry, on the download's own answer for the page's words (ux's toast), in one pass:
@@ -1994,7 +2135,7 @@ async function canvasOfFlow(flow, { pulling = false } = {}) {
   const extra = [...((await exists(path.join(project, "tokens.json"))) ? ["tokens.json"] : []), ...(await fs.readdir(path.join(project, "fonts")).catch(() => [])).filter((f) => /^[A-Za-z0-9_][A-Za-z0-9._-]*\.(woff2|woff|ttf|otf)$/.test(f)).map((f) => `fonts/${f}`)];
   const own = await ownFlow(flow), pages = own ? await pagesOf(flow) : [], sizes = new Map(framesOf(pages).map((x) => [x.file, x]));
   const screens = [];
-  for (const file of await screenFiles(flow)) { const html = await fs.readFile(await screenPath(flow, file), "utf8").catch(() => null); if (html != null) screens.push({ file, html: followShell(html, profile) }); }
+  for (const file of await screenFiles(flow)) { const html = await fs.readFile(await screenPath(flow, file), "utf8").catch(() => null); if (html != null) screens.push({ file, html: followShell(pulling ? html : mendText(html, heldByText), profile) }); }
   if (!screens.length) throw refusal("this file has no screens to publish yet");
   const laid = exportPages(pages, screens).map((p) => ({ ...p, id: p.id || "p1", sections: p.sections.map((x, i) => ({ ...x, id: (pages.find((q) => q.id === p.id)?.sections[i]?.id) || `s${i + 1}`, frames: x.frames.map((f) => ({ ...f, ...(sizes.get(f.file) ? { width: sizes.get(f.file).width, height: sizes.get(f.file).height, ...frameOwn(sizes.get(f.file)) } : {}) })) })) })); // frameOwn: its component and variant set (design-canvas.mjs imports a variant's board)
   const readme = await fs.readFile(path.join(project, "README.md"), "utf8").catch(() => "");
@@ -2061,8 +2202,10 @@ async function canvasSync(flow) {
   const nameOf = (f) => frames.find((x) => x.file === f)?.name || file.names.get(f)?.label || "";
   const words = file.screens.flatMap((s) => wordsInside(s.html, { file: s.file, frames, htmlOf: (f) => saved.get(f) ?? null, rule: { layers: file.ds.layers, standIn: file.ds.standIn }, copies }).map((w) => ({ ...w, screen: nameOf(s.file) })));
   const pictures = { ...leftOutPictures(file.screens.map((s) => s.html)), words };
+  // The frames whose own styles, kept in their heads, the canvas doesn't get either, by name as Layers shows them (styles-left-out.mjs).
+  const unstyled = leftOutStyles(file.screens), labels = unstyled.length ? await screenLabels(flow) : NO_LABELS, styles = unstyled.map((f) => shownScreen(labels, f));
   const over = (paths) => [...new Set([...(left?.boards || []), ...(twoWay ? addedThere(kept) : [])])].filter((b) => paths.includes(`project/${b}`)), replaces = over(changed), removes = over(remove);
-  return { title: file.title, files: out.files, changed, remove, publish, lean, local, dsFiles: dsChanged ? dsFiles : {}, record, ds: file.ds, twoWay, existing: kept, pictures, replaces, removes };
+  return { title: file.title, files: out.files, changed, remove, publish, lean, local, dsFiles: dsChanged ? dsFiles : {}, record, ds: file.ds, twoWay, existing: kept, pictures, styles, replaces, removes };
 }
 /** The boards added on the canvas, by its index as the record has it: a screen made in Baker since with the name of one would replace it (F14). */
 const addedThere = (a) => Object.keys(a?.canvas?.boards || {}).filter((b) => /^[^/]+\.dc\.html$/.test(b) && !(`project/${b}` in a.files) && !(a.canvas.baker?.boards || []).includes(b));
@@ -2410,6 +2553,9 @@ async function syncCanvas(flow, rawLabel, who, origin, replace = []) {
   // A held screen (D11): refused before the gate, so nothing is checked, written or started, and the answer is the same offline.
   const held = await heldNamesOf(flow);
   if (held) return { code: 409, text: heldSaid(held), reason: "held" };
+  // Its design system missing: the canvas would be overwritten without its look, so it is refused before anything starts (F6).
+  const lost = await systemMissing(flow);
+  if (lost) return { code: 409, text: systemMissingSaid(lost), reason: "system-missing" };
   // The gate (MS-3 §5): Claude Code's state for artifacts, and the network when offline is learned, before anything is written.
   const gate = await programGate("artifacts", { terminal: !process.env.CLAUDE_CODE_DESKTOP_APP_VERSION }); // outside the Claude desktop app, a Terminal window (MS-7)
   if (gate) return { code: gate.code, text: sayFor(gate.reason, { name: "Claude Code" }), reason: gate.reason };
@@ -2421,7 +2567,7 @@ async function syncCanvas(flow, rawLabel, who, origin, replace = []) {
   // Inside the Claude desktop app Claude Code can publish unattended; anywhere else, it is asked in a window of its own.
   if (!process.env.CLAUDE_CODE_DESKTOP_APP_VERSION) {
     const done = await syncInTerminal(flow, sync, label, origin);
-    return done.refuse ? { code: done.refuse[0], text: done.refuse[1], ...(done.refuse[2] ? { reason: done.refuse[2] } : {}) } : { data: { flow, ...done }, pictures: sync.pictures }; // pictures: for Share's result line only, never the route's answer
+    return done.refuse ? { code: done.refuse[0], text: done.refuse[1], ...(done.refuse[2] ? { reason: done.refuse[2] } : {}) } : { data: { flow, ...done }, pictures: sync.pictures, styles: sync.styles }; // pictures, styles: for Share's result line only, never the route's answer
   }
   if (syncing) return { code: 409, text: "Another file is being synced: try again in a moment" };
   syncing = true;
@@ -2433,7 +2579,7 @@ async function syncCanvas(flow, rawLabel, who, origin, replace = []) {
     // Only an artifact's address is kept, and a file's canvas does not change under it.
     if (!ARTIFACT_URL.test(done.url) || (sync.existing && done.url !== sync.existing.url)) return { code: 502, text: `It was not published: ${canvasFailed("sync", "wrong-address", null, done.url).why}` };
     await keepArtifact(flow, done.url, done.version, label, "", carryLeftOut(sync.record, done.version), (await accountNow()) || sync.existing?.account || null); // MS-2
-    return { data: { flow, artifact: publicArtifact(await artifactOf(flow), who), first: !sync.existing, sent: sync.changed.length, costUsd: done.costUsd }, pictures: sync.pictures };
+    return { data: { flow, artifact: publicArtifact(await artifactOf(flow), who), first: !sync.existing, sent: sync.changed.length, costUsd: done.costUsd }, pictures: sync.pictures, styles: sync.styles };
   } finally {
     syncing = false;
     fs.rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -2554,15 +2700,16 @@ async function pullReview(flow, dir, version, listed = null) {
     if (dc == null) { const n = nameOf(board), c = cut28(n); const why = missing(board); if (why === "unfound") { unread.push(board); note(PULL_NOT_FOUND(c), c === n ? "" : n); } else if (why === "gone twice") { const asks = !!kept.leftOut?.boards.includes(board); if (asks && !current.has(fileOf(board))) { noScreen(board); continue; } gone.push(board); if (asks) heldBoards.push(board); note((asks ? PULL_NOT_FOUND_ASKS : PULL_NOT_FOUND_TWICE)(c), c === n ? "" : n); } else if (why === "unread") { unread.push(board); note(`The edits to ${n} are not brought back: they could not be read from the canvas. Pull again.`); } else { gone.push(board); note(`${n} was deleted on the canvas: it stays in Claudesign. ${PULL_GONE_BACK(c)}`, c === n ? "" : n); } continue; }
     const hash = textHash(dc);
     if (hash === kept.files[`project/${board}`]) continue; // not edited on the canvas
-    const screenFile = fileOf(board), html = current.get(screenFile);
+    const screenFile = fileOf(board), onDisk = current.get(screenFile), html = mendText(onDisk, heldByText); // as a sync sends it, and as it is brought back: whole
     if (html == null) { noScreen(board, dc); continue; }
     const back = fromArtboard(dc, html, file.ds, kept.assets, { components: kept.components, board, screens: current });
     if (back.why) { held(board, back.why, dc); continue; }
+    back.html = mendText(back.html, heldByText); // a canvas synced while the screen was damaged
     if (back.html === html) { items.push({ file: screenFile, board, status: "same", html, hash }); continue; } // only spacing differed
     // A canvas edit that holds code is not brought back (D11, #39 decision 3): a row says why, never an item, and the disk keeps
     // the last good screen. Its hash is not recorded, so the next pull shows it again until it is mended on the canvas.
     if ((await heldAmong(flow, [[screenFile, back.html]])).length) { held(board, heldForRecord(back.html) ? "a change of a component in them can’t be read. Make the change in Claudesign." : "they hold code. Take it out on the canvas and pull again, or make the change in Claudesign.", dc); continue; } // spec-39-held-words.md §3.2
-    items.push({ file: screenFile, board, status: file.bodyOfScreen(screenFile, html) === kept.bodies[screenFile] ? "canvas" : "both", missing: back.missing.length ? back.missing : undefined, html: back.html, body: file.bodyOfScreen(screenFile, back.html), hash });
+    items.push({ file: screenFile, board, status: [onDisk, html].some((x) => file.bodyOfScreen(screenFile, x) === kept.bodies[screenFile]) ? "canvas" : "both", missing: back.missing.length ? back.missing : undefined, html: back.html, body: file.bodyOfScreen(screenFile, back.html), hash });
   }
   // What Close or Apply lets the next sync replace is said before either is pressed (F6, F14): Baker's own boards changed there in a
   // way that can't be brought back (a style, a script, a font: kept as "same"), and boards added there, which the next sync keeps
@@ -2940,6 +3087,9 @@ async function destinationSync(req, res, origin) {
   // same offline), and before the other-account question, which would only lead to this refusal.
   const held = await heldNamesOf(d.flow);
   if (held) return send(res, 409, JSON.stringify({ reason: "held", message: heldSaid(held) }), TYPES[".json"], { "x-baker-reason": "held" });
+  // Its design system missing: what is there would be overwritten without its look, so every destination refuses first (F6).
+  const lost = await systemMissing(d.flow);
+  if (lost) return send(res, 409, JSON.stringify({ reason: "system-missing", message: systemMissingSaid(lost) }), TYPES[".json"], { "x-baker-reason": "system-missing" });
   // MS-2: a destination that declares otherAccount(flow) is asked, before its gate and before a job starts.
   if (typeof d.dest.otherAccount === "function" && (await refuseOtherAccountWhen(res, () => d.dest.otherAccount(d.flow), body, req.who, { kind: "write", json: true }))) return;
   // A destination that says what its sync would replace (asks) is answered 409 with the question, until the body names it (F14).
@@ -3075,7 +3225,7 @@ async function flowPayload(flow) {
     // Its pages, every screen on one: a screen planned but not placed yet is on the first.
     const pages = own ? await pagesOf(flow) : [], placed = new Set(pages.flatMap((p) => p.sections.flatMap((s) => s.frames.map((x) => x.file))));
     if (pages.length) (pages[0].sections[0] ||= { id: "s1", title: "", frames: [] }).frames.push(...all.filter((s) => !placed.has(s.file)).map((s) => ({ file: s.file, kind: "screen" })));
-    const gone = profile.id === DEFAULT_PROFILE ? goneSystem(meta) : null; // its own system isn't here: the page says why it shows unstyled
+    const gone = profile.id === DEFAULT_PROFILE ? await goneSystemOf(flow, meta) : null; // its own system isn't here: the page says why it shows unstyled
     return { flow, ...(mark ? { mark } : {}), profile: profile.id, device: device.id, own: !!own, pages, ...(gone ? { goneSystem: gone.name ? { name: gone.name } : {} } : {}), saved: savedThere(meta, all), screens: all.filter((s) => s.html != null),
       systemCopies: systemCopies(meta), // the copies of the system's mains the file took: its system instances are drawn from these, offline too (M2)
       pending: all.filter((s) => s.html == null).map((s) => s.file), plan: own || null, brief: own ? await fs.readFile(inFiles(flow, "brief.md"), "utf8").catch(() => "") : null };
@@ -3363,9 +3513,27 @@ ${process.env.BAKER_LOG ? await tail(process.env.BAKER_LOG.replace(/\.log$/, ".p
 /** Run `job(run)` with the provider the request names. One model job at a time; an empty working
  *  folder each time (nothing to read). `run(system, input, schema, seconds?)` resolves with
  *  { output, costUsd, ms, model }. `use.kind`: what kind of request this is, for the model state's busy note and Try it's
- *  words. Its `screens` is no longer read (the record of runs was removed, 2026-12-16). */
+ *  words. Its `screens` is no longer read (the record of runs was removed, 2026-12-16). `use.flow`: the file the request is about;
+ *  one put in the Trash (or moved) while it ran is said as that, and the model's answer isn't used (fileGoneSaid). */
 let modelBusy = false;
+/** Why a request's file is no longer there, or null when it is: in the Trash, in Shell's own words (its delete toast), with the
+ *  name the Trash keeps; the file's folder in the Trash, the same words with the folder's name; else moved or removed by any
+ *  other way (a move to another folder, Finder), said without guessing which (F6: only what Baker recorded). */
+async function fileGoneSaid(flow, name) {
+  if (await exists(inFiles(flow))) return null;
+  const project = flow.split("/")[0], hit = (await trashList()).find((t) => (t.kind === "flow" && t.from === flow) || (t.kind === "project" && t.from === project));
+  if (hit) return `“${hit.title}” is in the Trash. It can be restored from there.`;
+  return FILE_GONE_WORDS.replace("{name}", name || flow.split("/")[1]);
+}
+// ux’s words (2026-12-23): a file moved or removed, not by the Trash, while a request ran.
+const FILE_GONE_WORDS = "“{name}” was moved or removed while this request ran, so its answer wasn’t used.";
 async function withModel(res, id, job, use) {
+  // The page gave up (Stop, Review's included): every call running is stopped, and a call asked for after that is never
+  // started (C14): the job ends at once, nothing is written, and the lock is freed. Listened for before anything here is waited
+  // on (the connection check, the file's name), and a page gone before this began is seen too: a Stop in those moments counts.
+  const stops = [];
+  let closed = !!res.destroyed, answered = false; // answered: a model call of this job came back (jobFailure)
+  res.on("close", () => { if (!res.writableEnded) { closed = true; for (const stop of stops.splice(0)) stop(); } });
   // The model may be named with a choice made for this request: "id|model|effort" (either may be empty). Only Claude (Claude
   // Code, the Anthropic API) takes them, and only from its own short lists; anything else is not a model Baker knows.
   const [base, variant = "", effort = ""] = typeof id === "string" ? id.split("|") : [];
@@ -3386,32 +3554,40 @@ async function withModel(res, id, job, use) {
   const off = await offlineGate(provider).catch(() => null);
   if (off) { modelBusy = false; setBusy(null); return refuse(res, off.code, off.reason, said); }
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "baker-model-"));
-  // The page gave up (Stop, Review's included): every call running is stopped, and a call asked for after that is never
-  // started (C14): the job ends at once, nothing is written, and the lock is freed.
-  const stops = [];
-  let closed = false;
-  res.on("close", () => { if (!res.writableEnded) { closed = true; for (const stop of stops.splice(0)) stop(); } });
+  const flow = use?.flow || null, fileName = flow ? await listedName(flow) : ""; // the name now, while the file is there to be read
   try {
     const asked = { type: provider.type, model: provider.model || null, effort: provider.effort || null };
     await job((system, input, schema, seconds = PROMPT_LIMITS.seconds, images = [], readDir = null, usd = PROMPT_LIMITS.usd) => {
       const started = Date.now();
-      if (closed) return Promise.reject(Object.assign(new Error("stopped"), { reason: "stopped" }));
+      if (closed) return Promise.reject(Object.assign(new Error("stopped"), { reason: "stopped", fromModel: true }));
       // Q4 (owner, 2026-12-16, "all except test"; P6): a call that reads the design system's folder (Claude Code only) on Opus
       // may spend twice its cap, so a heavy read is not cut off with nothing returned. Every other call keeps its own cap.
       usd = readDir && provider.type === "claude-cli" && familyOf(provider.model) === "Opus" ? String(Number(usd) * 2) : usd;
       return runModel(provider, { system, input, schema, cwd, seconds, usd, onAbort: (fn) => (closed ? fn() : stops.push(fn)), images, readDir, onStep: (p) => res.progress?.(p) }).then(
-        (r) => {
+        async (r) => {
+          answered = true;
+          // The file was put in the Trash (or moved) while the model worked: its answer isn't used, and nothing more is read or written.
+          if (flow && !(await exists(inFiles(flow)))) throw Object.assign(new Error("file gone"), { fileGone: true });
           logEvent("model answered", { ...asked, ms: r.ms, costUsd: r.costUsd, turns: r.turns ?? null, pictures: images.length, reads: !!readDir, ...(r.cut ? { cut: r.cut } : {}) });
           // A warning about this answer (M-1: the model may have read only part of the request) is told as it comes, and
           // again with the answer (usage), for the chat to keep beside it (F6).
           if (typeof r.note === "string" && r.note) res.progress?.({ warning: r.note });
           return r;
         },
-        (e) => { logEvent("model failed", { ...asked, ms: Date.now() - started, reason: e.message, key: e.reason || null, detail: e.detail || null, ...(e.log || {}), pictures: images.length, reads: !!readDir, limit: seconds }); if (e && typeof e === "object") e.usd = usd; throw e; });
+        (e) => { logEvent("model failed", { ...asked, ms: Date.now() - started, reason: e.message, key: e.reason || null, detail: e.detail || null, ...(e.log || {}), pictures: images.length, reads: !!readDir, limit: seconds }); if (e && typeof e === "object") { e.usd = usd; e.fromModel = true; } throw e; });
     }, provider.type === "claude-cli");
   } catch (e) {
     if (!e?.reason) logEvent("model job failed", { message: String(e?.message).slice(0, 300), stack: String(e?.stack || "").slice(0, 1500) });
-    if (!res.writableEnded) { const [code, reason, opts] = whyModel(e, provider, said.where); refuse(res, code, reason, opts); }
+    if (!res.writableEnded) {
+      // Only the model's own failure is said as the model's (found fault, 2026-12-23): what Baker's own work threw keeps its words.
+      const kind = jobFailure(e, { answered }), gone = flow && !e?.fromModel ? await fileGoneSaid(flow, fileName) : null;
+      if (gone) send(res, 404, gone, "text/plain; charset=utf-8", { "x-baker-reason": "gone" });
+      else if (kind === "model") { const [code, reason, opts] = whyModel(e, provider, said.where); refuse(res, code, reason, opts); }
+      else if (kind === "pages") send(res, ...e.pagesRefused);
+      else if (kind === "held") sendHeld(res, 409, e.held);
+      else if (kind === "refusal") send(res, refusalStatus(e), e.message, "text/plain; charset=utf-8", typeof e.reason === "string" && e.reason ? { "x-baker-reason": e.reason } : undefined);
+      else send(res, 500, kind === "disk" ? await diskWhy(e, null, "write") : WHY.other, "text/plain; charset=utf-8", kind === "disk" ? { "x-baker-reason": "write" } : undefined);
+    }
   } finally {
     modelBusy = false;
     setBusy(null);
@@ -3452,7 +3628,7 @@ const RULE = {
   facts: `- Never invent facts the designer would have to stand behind: prices, fees, limits, rates, dates, legal wording. Use what the instruction or the fragment gives you.`,
   noScript: `- No <script>, <link>, <iframe> or event-handler attributes.`,
   fileComponents: `- <file-components>, when given, are components made in this design file, each with its markup. To use one, write an empty <div data-bk-instance="Name"></div> where it goes, and nothing inside it: Claudesign fills it with the component and keeps it linked. To change a few things on that one use, add data-bk-overrides with JSON keyed by the data-bk-of values in the component's markup: {"k2x9qa":{"text":"50.000 đ"}} for an element that holds only text, {"k2x9qa":{"lines":["Phí","miễn phí"]}} for one of several lines (a <br> between each), {"k2x9qa.0":{"attrs":{"class":"…"}}} for its attributes. Never copy a file component's markup yourself.`,
-  instance: `- An element with data-bk-instance and content is a placed instance: keep it and its data-bk-* attributes; to change it there, edit inside it as anywhere else. The element carrying data-bk-instance is the component's top element: change its own attributes on this use only through data-bk-overrides, never in place. Keep each <br> in its texts, and the lines in its data-bk-overrides, unless the instruction changes those lines.`,
+  instance: `- An element with data-bk-instance and content is a placed instance: keep it, its data-bk-* attributes and the elements inside it. To change it there, change the words, classes, styles and other attributes of the elements inside it; do not add, remove, move, split or retag them unless the instruction asks for that on this use. The element carrying data-bk-instance is the component's top element: change its own attributes on this use only through data-bk-overrides, never in place. Keep each <br> in its texts, and the lines in its data-bk-overrides, unless the instruction changes those lines.`,
 };
 const EDIT_SYSTEM = `You edit screens written in HTML. You receive reference material (possibly none), possibly the conversation so far, one HTML fragment of a screen, and an instruction from a designer. Return the complete edited fragment.
 
@@ -3520,7 +3696,7 @@ function talkOf(list, kind) {
   if (list === undefined) return "";
   const size = TALK[kind], B = TALK_BOUND, str = (v, n) => typeof v === "string" && v.length <= n;
   const isStep = (x) => x && typeof x === "object" && !Array.isArray(x) && Object.keys(x).every((k) => ["label", "status", "reason"].includes(k)) && str(x.label, B.label) && STEP_STATUS.includes(x.status) && (x.reason === undefined || str(x.reason, B.reason));
-  if (!Array.isArray(list) || list.length > B.messages || list.some((m) => !m || typeof m !== "object" || Array.isArray(m) || !Object.keys(m).every((k) => ["role", "text", "detail", "about", "notes", "steps"].includes(k))
+  if (!Array.isArray(list) || list.length > B.messages || list.some((m) => !m || typeof m !== "object" || Array.isArray(m) || !Object.keys(m).every((k) => ["role", "open", "text", "detail", "about", "notes", "steps"].includes(k))
     || !["you", "model", "edit"].includes(m.role) || !str(m.text, B.text) || (m.detail !== undefined && (m.role !== "edit" || !str(m.detail, B.detail))) || (m.about !== undefined && !str(m.about, B.about))
     || (m.notes !== undefined && (!Array.isArray(m.notes) || m.notes.length > B.notes || m.notes.some((n) => !str(n, B.note))))
     || (m.steps !== undefined && (!Array.isArray(m.steps) || m.steps.length > B.steps || !m.steps.every(isStep))))) return null;
@@ -3528,6 +3704,10 @@ function talkOf(list, kind) {
   const safe = (v) => v.replace(/<\/(conversation|you|model|edit|fragment|instruction|hand-edits|screen|screens|step|plan|request)/gi, "<\\/$1");
   const attr = (v) => v.replace(/[\u0000-\u001f]/g, " ").replace(/[<>"&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", '"': "&quot;", "&": "&amp;" })[c]);
   const usable = list.map((m) => (m.role === "edit" && m.detail?.trim() ? { ...m, text: m.detail } : m)).filter((m) => size.roles.includes(m.role) && (m.text.trim() || (size.steps && m.steps?.length)));
+  // The request an open question is about (the page's `open`) goes whole, up to a request's 4,000, in the calls that answer it,
+  // where a turn takes 3,000 (coordinator, 2026-12-23). Only one is trusted: two marks, a mark over 4,000, or a mark on anything
+  // but the designer's own turn, and every turn is cut as any other. The call is never refused for it.
+  const marks = list.filter((m) => m.open !== undefined), open = marks.length === 1 && marks[0].open === true && marks[0].role === "you" && marks[0].text.length <= PROMPT_LIMITS.request && size.chars >= 3000 && usable.includes(marks[0]) ? marks[0] : null;
   const kept = usable.slice(-size.count), left = usable.length > kept.length; // M-2: older messages beyond the kind's count are dropped, and said
   if (!kept.length) return "";
   // D12: a hand edit's value that would run code is named without it ("onclick changed"), in every part of what was said, as
@@ -3536,8 +3716,9 @@ function talkOf(list, kind) {
     const steps = size.steps && m.role === "model" ? (m.steps || []).map((x) => `- ${quietCode(x.label).replace(/\s+/g, " ").trim()}: ${x.status}${x.reason?.trim() ? `: ${quietCode(x.reason).replace(/\s+/g, " ").trim()}` : ""}`) : [];
     const notes = size.notes === "none" ? [] : (m.notes || []).map((n) => quietCode(size.notes === "first line" ? n.trim().split("\n")[0] : n.trim())).filter(Boolean).map((n) => `- ${n}`);
     const outcome = [...(steps.length ? ["Steps:", ...steps] : []), ...(notes.length ? ["Notes:", ...notes] : [])].join("\n");
-    const words = cut(quietCode(m.text).trim(), Math.max(size.chars - (outcome ? outcome.length + 1 : 0), outcome ? Math.floor(size.chars / 2) : size.chars));
-    const rest = outcome ? cut(outcome, size.chars - words.length - 1) : "";
+    const chars = m === open ? Math.max(size.chars, PROMPT_LIMITS.request) : size.chars;
+    const words = cut(quietCode(m.text).trim(), Math.max(chars - (outcome ? outcome.length + 1 : 0), outcome ? Math.floor(chars / 2) : chars));
+    const rest = outcome ? cut(outcome, chars - words.length - 1) : "";
     return `<${m.role}${m.about?.trim() ? ` about="${attr(quietCode(m.about).trim())}"` : ""}>\n${safe([words, rest].filter(Boolean).join("\n"))}\n</${m.role}>`;
   });
   return `<conversation>\n${left ? "[earlier messages left out]\n" : ""}${said.join("\n")}\n</conversation>\n`; // M-2: the drop is said (RULE.cut says what it means)
@@ -3712,6 +3893,11 @@ function researchRefused(res, reason, extra = {}, { ready = false } = {}) {
  *  limit's sentence (spec §1.1 row 5). */
 const tooManyWebItems = (res) => send(res, 422, "Up to 3 web pages and answers can go with a request. Remove one to add another.", "text/plain; charset=utf-8", { "x-baker-reason": "web-items" });
 async function searchWeb(req, res, origin) {
+  // The page gave up (Stop): listened for from the first moment, and a page gone before this began is seen too, so a Stop while
+  // the question is read or the connection is checked means the paid search never starts (as withModel, 870b9e45).
+  const stops = [];
+  let closed = !!res.destroyed;
+  res.on("close", () => { if (!res.writableEnded) { closed = true; for (const stop of stops.splice(0)) stop(); } });
   const body = await ownRequest(req, res, origin, ANY_FIELDS, 16 * 1024);
   if (!body) return;
   if (Object.keys(body).join() !== "question") return researchRefused(res, "fields");
@@ -3723,6 +3909,7 @@ async function searchWeb(req, res, origin) {
   const refusedFirst = refusalOf(provider);
   if (refusedFirst?.reason === "models-off") return researchRefused(res, "models-off"); // ranked as the row's reasons are (spec §1.1)
   const off = await offlineGate(provider).catch(() => null);
+  if (closed) { logEvent("web search", { ok: false, reason: "stopped", before: "start" }); return; } // stopped before it started: nothing asked, nothing paid, nobody to answer
   if (off) return researchRefused(res, off.reason === "offline" ? "offline" : off.reason);
   if (refusedFirst) return researchRefused(res, refusedFirst.reason, {}, { ready: true });
   if (modelBusy) return researchRefused(res, "busy");
@@ -3730,10 +3917,8 @@ async function searchWeb(req, res, origin) {
   setBusy({ kind: "research" });
   res.progress?.({ accepted: true }); // every gate passed: the page closes the question field and draws the block (spec §2.2); never saved
   const started = Date.now();
-  let cwd = null, closed = false;
-  const stops = [];
+  let cwd = null;
   const removeFolder = async () => { if (cwd) { const dir = cwd; cwd = null; await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); } }; // before the answer, even on failure
-  res.on("close", () => { if (!res.writableEnded) { closed = true; for (const stop of stops.splice(0)) stop(); } });
   try {
     // The call's own folder: new, empty, in the system's temporary folder, and never inside the files, the design systems or the app (M5).
     cwd = await fs.mkdtemp(path.join(os.tmpdir(), "baker-research-"));
@@ -3802,7 +3987,8 @@ async function prompt(req, res, origin) {
   const flow = flowRef(body.flow);
   const { file, scope, html, instruction } = body;
   if (!flow || typeof file !== "string" || !["layer", "screen"].includes(scope) || typeof html !== "string" || typeof instruction !== "string"
-    || !instruction.trim() || instruction.length > PROMPT_LIMITS.instruction || !html.trim() || html.length > PROMPT_LIMITS.html) return send(res, 400, "Bad request");
+    || !instruction.trim() || instruction.length > PROMPT_LIMITS.request || !html.trim() || html.length > PROMPT_LIMITS.html) return send(res, 400, "Bad request");
+  if (await refuseBrokenFile(res, flow)) return; // a file whose lists can't be used: its own refusal, before any model call (not “the model didn’t answer”)
   if (!(await screenFiles(flow).catch(() => [])).includes(file)) return send(res, 404, "No such screen");
   if (body.components !== undefined && (!Array.isArray(body.components) || body.components.length > FILE_COMPONENTS.count
     || body.components.some((c) => !c || typeof c !== "object" || Array.isArray(c) || Object.keys(c).sort().join() !== "html,name" || typeof c.name !== "string" || typeof c.html !== "string" || c.html.length > FILE_COMPONENTS.chars))) return send(res, 400, "Bad request");
@@ -3841,7 +4027,7 @@ async function prompt(req, res, origin) {
     else if (whole.trim()) { const s = withoutCode(whole, who, scope === "screen" ? "the whole screen" : "the layer"); said(s, ""); whole = s.html ?? ""; }
     if (left.length) logEvent("code taken out", { route: "/api/prompt", left: left.slice(0, 40) });
     json(res, { action: o.action, html: whole, changes: kept, summary: o.summary.slice(0, 1000), components: refs.components, ...(left.length ? { left: left.slice(0, 40), dropped: dropped.slice(0, 40) } : {}), ...usage(result) });
-  }, { kind: scope === "screen" ? "screen-edit" : "layer-edit", screens: 1 });
+  }, { kind: scope === "screen" ? "screen-edit" : "layer-edit", screens: 1, flow });
 }
 
 /** Several screens changed in one model call (MANY above). kind "file": a plan's steps, each screen with the planner's
@@ -3859,17 +4045,18 @@ async function promptMany(req, res, origin) {
   if (webPages.length + research.length > RESEARCH.items) return tooManyWebItems(res);
   const flow = flowRef(body.flow), { kind, request, screens } = body;
   const str = (v, n) => typeof v === "string" && v.length <= n;
-  if (!flow || !["file", "screens"].includes(kind) || !str(request, PROMPT_LIMITS.instruction) || !request.trim()
+  if (!flow || !["file", "screens"].includes(kind) || !str(request, PROMPT_LIMITS.request) || !request.trim()
     || (body.reply !== undefined && (kind !== "file" || !str(body.reply, MANY.reply))) // a reply is the planner's: only with a plan
     || !Array.isArray(screens) || !screens.length || screens.length > 40
     || screens.some((x) => !x || typeof x !== "object" || Array.isArray(x) || !Object.keys(x).every((k) => ["file", "html", "instruction", "edits"].includes(k))
       || typeof x.file !== "string" || typeof x.html !== "string" || !x.html.trim()
-      || (x.instruction !== undefined && (kind !== "file" || !str(x.instruction, PROMPT_LIMITS.instruction))) // a step is the planner's too
+      || (x.instruction !== undefined && (kind !== "file" || !str(x.instruction, PROMPT_LIMITS.request))) // a step is the planner's too
       || (x.edits !== undefined && !str(x.edits, 20000)))
     || new Set(screens.map((x) => x.file)).size !== screens.length) return send(res, 400, "Bad request");
   // One call holds what fits one model's attention and one answer: the page sends a plan in groups of this size, in its order.
   if (screens.length > MANY.screens || screens.reduce((n, x) => n + Buffer.byteLength(x.html), 0) > MANY.bytes)
     return send(res, 413, `Too much for one request: at most ${MANY.screens} screens and ${MANY.bytes / 1024} KB of their markup. Send them in groups`);
+  if (await refuseBrokenFile(res, flow)) return; // a file whose lists can't be used: its own refusal, before any model call (not “the model didn’t answer”)
   const onDisk = await screenFiles(flow).catch(() => []);
   if (screens.some((x) => !onDisk.includes(x.file))) return send(res, 404, "No such screen");
   if (body.components !== undefined && (!Array.isArray(body.components) || body.components.length > FILE_COMPONENTS.count
@@ -3950,7 +4137,7 @@ async function promptMany(req, res, origin) {
     });
     if (codeLines.length) logEvent("code taken out", { route: "/api/prompt/many", left: codeLines.slice(0, 40) });
     json(res, { action: "edit", summary: o.summary.slice(0, 1000), screens: out, left: left.slice(0, 40), dropped: dropped.slice(0, 40), components: refs.components, ...usage(result) });
-  }, { kind: "grouped-edit", screens: screens.length });
+  }, { kind: "grouped-edit", screens: screens.length, flow });
 }
 
 // ── Fix all: one repair of the check's findings (item 7 D; contract-item7-repair.md §3–§5) ───────────────────
@@ -4087,6 +4274,7 @@ async function repair(req, res, origin) {
   // findings is two presses).
   if (screens.length > REPAIR.screens || screens.reduce((n, x) => n + Buffer.byteLength(x.html), 0) > REPAIR.bytes || screens.some((x) => x.findings.length > REPAIR.findings))
     return send(res, 413, `Too much for one request: at most ${REPAIR.screens} screens, ${REPAIR.bytes / 1024} KB of their markup and ${REPAIR.findings} findings on a screen. Fix some by hand first, or fewer screens at a time`);
+  if (await refuseBrokenFile(res, flow)) return; // a file whose lists can't be used: its own refusal, before any model call (not “the model didn’t answer”)
   const onDisk = await screenFiles(flow).catch(() => null);
   if (!onDisk) return send(res, 404, "No such flow");
   if (screens.some((x) => !onDisk.includes(x.file))) return send(res, 404, "No such screen");
@@ -4168,7 +4356,7 @@ async function repair(req, res, origin) {
       return { file: x.file, status: "changed", answered: true, why: "", html: whole, changes, note: said };
     });
     json(res, { summary: o.summary.slice(0, 1000), screens: out, left: left.slice(0, 40), dropped: dropped.slice(0, 40), ...usage(result) });
-  }, { kind: "repair", screens: screens.length });
+  }, { kind: "repair", screens: screens.length, flow });
 }
 
 // ── Review ──────────────────────────────────────────────────────────────────
@@ -4198,6 +4386,7 @@ async function critique(req, res, origin) {
   if (!flow || typeof file !== "string" || typeof critic !== "string" || typeof html !== "string" || !html.trim() || html.length > 2 * PROMPT_LIMITS.html
     || !measurements || typeof measurements !== "object" || Array.isArray(measurements) || JSON.stringify(measurements).length > 30000) return send(res, 400, "Bad request");
   if (!profile || !Object.hasOwn(rolesOf(profile).critics, critic)) return send(res, 400, "This project has no such reviewer");
+  if (await refuseBrokenFile(res, flow)) return; // a file whose lists can't be used: its own refusal, before any model call (not “the model didn’t answer”)
   if (!(await screenFiles(flow).catch(() => [])).includes(file)) return send(res, 404, "No such screen");
   if (await refuseHeldInput(res, flow, [{ html, file }])) return; // D12
   await withModel(res, body.model, async (run, canRead) => {
@@ -4217,7 +4406,7 @@ async function critique(req, res, origin) {
       praise: (Array.isArray(o.praise) ? o.praise : []).slice(0, 3).map((g) => text(g, 300)),
       components: job.components || [], ...usage(result),
     });
-  }, { kind: "review", screens: 1 });
+  }, { kind: "review", screens: 1, flow });
 }
 
 // ── Projects and flows ──────────────────────────────────────────────────────
@@ -4723,7 +4912,23 @@ async function updatePage(req, res, origin) {
   } catch (e) { return answerRefusal(res, e); }
   json(res, answer);
 }
-/** A copy of a page: its screens copied under new names (a name is unique in the file), as they are saved now. */
+/** A copy's component name, by the page's rule for a new one (componentNameFrom, app.js): the name itself when free, else the name
+ *  with the first number from 2 that is free, kept within 40 characters (TabBar → TabBar2). */
+function componentCopyName(name, taken) {
+  if (!taken.has(name)) return name;
+  for (let n = 2; ; n++) { const next = `${name.slice(0, 40 - String(n).length)}${n}`; if (!taken.has(next)) return next; }
+}
+/** A copy of a page: every screen and frame on it copied under a new name (a name is unique in the file), as saved now, with its
+ *  place, its section and what design.bake keeps on it (D6). A frame's file gets "-copy" (home-dark-copy.html, then -copy-2…).
+ *  Its components (ux's ruling, accepted 2026-12-24): each main copied is a new component, named by the page's rule, unique in the
+ *  file (TabBar2), its variant frames following it; the copy's instances of a main copied with it name the copy. Its links (the
+ *  coordinator, 2026-12-24) to a screen or frame copied with it go to the copy: a data-go, an href a tap follows, a link kept in an
+ *  instance's overrides, a component layer's own (in its main's markup). Only those values change (copyMarkup), checked against
+ *  the original (onlyCopyChanges). An instance whose main is elsewhere, a design system's, and a link to another page or outside
+ *  keep theirs. A held screen is copied as written, and named in the answer. As a screen's copy did, a copy carries its markup
+ *  only: not its history, its comments or its saved-screen entry.
+ *  A state not built yet has nothing to copy. Any other copy that fails, and a plan or page write refused, refuse the whole:
+ *  the screen named, no folder, plan entry or page left (F6). → { page, name, components: the copies' names, held: screens' names } */
 async function duplicatePage(req, res, origin) {
   const body = await ownRequest(req, res, origin, "flow,page", 4096);
   if (!body) return;
@@ -4731,41 +4936,91 @@ async function duplicatePage(req, res, origin) {
   if (at.refuse) return send(res, ...at.refuse);
   const page = at.pages.find((p) => p.id === body.page);
   if (!page) return send(res, 404, "No such page");
-  const files = page.sections.flatMap((s) => s.frames.map((x) => x.file));
-  if (at.plan.length + files.length > LIMITS.fileStates) return send(res, 409, `A file can have up to ${LIMITS.fileStates} states`);
+  const entries = page.sections.flatMap((s) => s.frames), frames = framesOf(at.pages);
+  if (at.plan.length + frames.length + entries.length > LIMITS.fileStates) return send(res, 409, `A file can have up to ${LIMITS.fileStates} states`);
   if (at.pages.length >= 40) return send(res, 409, "A file can have up to 40 pages");
-  const taken = new Set(at.plan.map((e) => e.file)), renamed = new Map();
-  for (const file of files) {
-    const [, screen, state] = file.match(/^(\d{2}-[a-z0-9-]+?)--([a-z0-9-]+)\.html$/) || [];
-    if (!screen) continue;
-    let n = 1, name;
-    do name = `${screen}-copy${n > 1 ? "-" + n : ""}--${state}.html`; while (taken.has(name) && ++n);
-    if (!STATE_FILE.test(name)) continue;
+  let labels = null;
+  const nameOf = async (x) => (x.kind === "frame" && shownName(x.name)) || (labels ||= await screenLabels(at.flow)).get(x.file) || readable(String(x.file).replace(/\.html$/, ""));
+  const refuse = async (x, why, status = 409) => send(res, status, `“${await nameOf(x)}” ${why}`);
+  // New names: a screen's state as before (01-home-copy--default), a frame's from its own (home-copy.html); none taken in the file.
+  const taken = new Set([...at.plan.map((e) => e.file), ...frames.map((x) => x.file)]), renamed = new Map();
+  for (const x of entries) {
+    const file = x.file, [, screen, state] = (typeof file === "string" && STATE_FILE.test(file) && file.match(/^(\d{2}-[a-z0-9-]+?)--([a-z0-9-]+)\.html$/)) || [];
+    let name = null;
+    if (screen) { let n = 1; do name = `${screen}-copy${n > 1 ? "-" + n : ""}--${state}.html`; while (taken.has(name) && ++n); }
+    else if (typeof file === "string" && FRAME_FILE.test(file)) { const base = `${file.slice(0, -5)}-copy`; name = `${base}.html`; for (let n = 2; taken.has(name); n++) name = `${base}-${n}.html`; }
+    if (!name || renamed.has(file)) return refuse(x, "isn’t one of Claudesign’s screens or frames, so the page wasn’t copied.");
     taken.add(name); renamed.set(file, name);
   }
-  const id = "p" + crypto.randomBytes(3).toString("hex"), dir = inFiles(at.flow, "pages", id);
+  // Its components: each main a new one, named by the page's rule, counting the names given here; a variant frame follows its main.
+  const names = new Map(), usedNames = new Set(frames.map((x) => x.component).filter(Boolean));
+  for (const x of entries) if (x.kind === "frame" && typeof x.component === "string" && FILE_COMPONENT.test(x.component)) { const to = componentCopyName(x.component, usedNames); usedNames.add(to); names.set(x.component, to); }
+  for (const x of entries) if (isObj(x.variant) && !renamed.has(x.variant.of)) return refuse(x, "is a variant of a component on another page, so the page wasn’t copied.");
+  // Its links' targets, as linkOf names them: a file without .html, and a screen's name (01-home) when every state of it in the
+  // file was copied here, all to one name.
+  const links = new Map([...renamed].map(([from, to]) => [from.slice(0, -5), to.slice(0, -5)])), screenOf = (f) => (STATE_FILE.test(f) ? f.split("--")[0] : null), each = new Map();
+  for (const [from, to] of renamed) if (screenOf(from)) (each.get(screenOf(from)) || each.set(screenOf(from), new Set()).get(screenOf(from))).add(screenOf(to));
+  for (const [screen, tos] of each) if (tos.size === 1 && ![...at.plan.map((e) => e.file), ...frames.map((x) => x.file)].some((f) => screenOf(f) === screen && !renamed.has(f))) links.set(screen, [...tos][0]);
+  // Each file read whole first; a planned state not built yet (in the plan, no file) has nothing to copy.
+  const data = new Map(), held = [];
+  for (const x of entries) {
+    const from = x.file;
+    let buf;
+    try { buf = await fs.readFile(inFiles(at.flow, "pages", page.id, from)); }
+    catch (e) {
+      if (e?.code === "ENOENT" && STATE_FILE.test(from)) continue; // a state the page lists, not built yet
+      return refuse(x, `couldn’t be copied, so the page wasn’t copied. ${e?.code === "ENOENT" ? WHY.movedSave : e?.code === "EACCES" || e?.code === "EPERM" ? "Claudesign isn’t allowed to read it." : await diskWhy(e, at.flow)}`, e?.code === "ENOENT" ? 404 : 500);
+    }
+    const text = buf.toString("utf8"), r = Buffer.from(text, "utf8").equals(buf) ? copyMarkup(text, { names, links }) : { unread: true };
+    if (!r.unread && !r.changed) { data.set(from, buf); continue; }
+    // A held screen (#39's rule, the page's and the server's) is copied as written: its instances and links still use the originals.
+    if (r.unread || (await heldAmong(at.flow, [[from, text]])).length) { data.set(from, buf); held.push(await nameOf(x)); continue; }
+    if (!onlyCopyChanges(text, r.html, { names, links }) || heldByText(r.html)) return refuse(x, "couldn’t be copied exactly, so the page wasn’t copied.", 500);
+    data.set(from, Buffer.from(r.html, "utf8"));
+  }
+  const id = "p" + crypto.randomBytes(3).toString("hex"), dir = inFiles(at.flow, "pages", id), copies = new Set(renamed.values());
+  const undo = async () => { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); };
   await fs.mkdir(dir, { recursive: true });
-  for (const [from, to] of renamed) await fs.copyFile(inFiles(at.flow, "pages", page.id, from), path.join(dir, to)).catch(() => {}); // a planned state not built yet has nothing to copy
+  for (const x of entries) {
+    if (!data.has(x.file)) continue;
+    const to = path.join(dir, renamed.get(x.file)), want = data.get(x.file);
+    const failed = await fs.writeFile(to, want, { flag: "wx" }).then(() => fs.readFile(to)).then((got) => (got.equals(want) ? null : { code: "changed" }), (e) => e);
+    if (failed) { await undo(); return refuse(x, `couldn’t be copied, so the page wasn’t copied. ${await diskWhy(failed, at.flow)}`, 500); }
+  }
   // The copies join the plan as it is when the write runs (writePlan), each from its state's entry there, so a state added
   // meanwhile stays. A name taken meanwhile, or no room left, refuses, and the copied folder goes.
+  let planned = false;
   try {
     await writePlan(at.flow, (plan) => {
-      if (plan.some((e) => [...renamed.values()].includes(e.file))) throw pagesRefused(409, "A screen was just added with that name. Try again.");
-      const more = plan.filter((e) => renamed.has(e.file)).map((e) => ({ ...e, file: renamed.get(e.file), screen: renamed.get(e.file).split("--")[0] }));
+      if (plan.some((e) => copies.has(e.file))) throw pagesRefused(409, "A screen was just added with that name. Try again.");
+      const more = plan.filter((e) => renamed.has(e.file) && STATE_FILE.test(e.file)).map((e) => ({ ...e, file: renamed.get(e.file), screen: renamed.get(e.file).split("--")[0] }));
       if (plan.length + more.length > LIMITS.fileStates) throw pagesRefused(409, `A file can have up to ${LIMITS.fileStates} states`);
+      planned = more.length > 0;
       return more.length ? [...plan, ...more] : null;
     });
-  } catch (e) { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); return answerRefusal(res, e); }
+  } catch (e) { await undo(); return answerRefusal(res, e); }
   // The copy keeps what the page keeps beside its screens (its preview device, keys Baker does not know yet); its start is
   // the copy of the page's start, and with no copy of that screen it has none. It is made from the page as it is when the
-  // write runs (as read above if it was deleted meanwhile, since its screens are copied already).
+  // write runs (as read above if it was deleted meanwhile, since its screens are copied already). A frame or component name
+  // taken meanwhile refuses, and the plan's copies and the folder go.
   try { json(res, await changePages(at.flow, (pages) => {
-    const now = pages.find((p) => p.id === page.id) || page;
-    const copy = { ...now, id, name: pageName(pages, `${now.name} copy`), sections: now.sections.map((s) => ({ ...s, frames: s.frames.filter((x) => renamed.has(x.file)).map((x) => ({ ...x, file: renamed.get(x.file) })) })) };
+    const now = pages.find((p) => p.id === page.id) || page, all = framesOf(pages);
+    if (all.some((x) => copies.has(x.file))) throw pagesRefused(409, "A frame was just added with that name. Try again.");
+    if (all.some((x) => x.component && [...names.values()].includes(x.component))) throw pagesRefused(409, "A component was just named like one of the copies. Try again.");
+    const copyOf = (x) => {
+      const c = { ...x, file: renamed.get(x.file) };
+      if (names.has(x.component)) c.component = names.get(x.component);
+      if (isObj(x.variant)) c.variant = { ...x.variant, of: renamed.get(x.variant.of) };
+      return c;
+    };
+    const copy = { ...now, id, name: pageName(pages, `${now.name} copy`), sections: now.sections.map((s) => ({ ...s, frames: s.frames.filter((x) => renamed.has(x.file)).map(copyOf) })) };
     if (renamed.has(now.start)) copy.start = renamed.get(now.start); else delete copy.start;
     pages.push(copy);
-    return { page: id, name: copy.name };
-  })); } catch (e) { answerRefusal(res, e); }
+    return { page: id, name: copy.name, components: [...names.values()], held };
+  })); } catch (e) {
+    if (planned) await writePlan(at.flow, (plan) => (plan.some((e) => copies.has(e.file)) ? plan.filter((e) => !copies.has(e.file)) : null)).catch(() => {});
+    await undo(); answerRefusal(res, e);
+  }
 }
 /** A page leaves the file into the file's own history (owner, 2026-12-02: not the Trash; a step undone and redone in the
  *  editor), with its screens, their history, its place among the pages and its screens' place in the plan. The last page stays.
@@ -5142,7 +5397,7 @@ async function moveFlow(req, res, origin) {
   if (to.refuse) return send(res, ...to.refuse);
   if (to.project === at.project) return send(res, 400, "The file is already in this folder");
   // A file is written for one design system (its kit, its file shell, its screen sizes) and takes it along: any folder will do.
-  const mine = await profileOfFlow(at.flow), gone = goneSystem(await flowMeta(at.flow)); // a gone system's id stays: the file still names it
+  const mine = await profileOfFlow(at.flow), gone = await goneSystemOf(at.flow, await flowMeta(at.flow)); // a gone system's id stays: the file still names it
   const moved = `${to.project}/${at.name}`, dest = under(FILES, moved);
   if (!dest || (await exists(dest))) return send(res, 409, "That folder already has a file with this address");
   await fs.rename(inFiles(at.flow), dest);
@@ -6365,6 +6620,7 @@ async function build(req, res, origin) {
   if (!research) return send(res, 400, "Bad request");
   if (webPages.length + research.length > RESEARCH.items) return tooManyWebItems(res);
   const flow = flowRef(body.flow), { file, starters } = body;
+  if (flow && (await refuseBrokenFile(res, flow))) return; // a file whose lists can't be used: its own refusal, before any model call (not “the model didn’t answer”)
   const plan = flow && (await ownFlow(flow));
   const entry = plan && plan.find((e) => e.file === file);
   if (!flow || typeof file !== "string" || !starters || typeof starters !== "object" || Array.isArray(starters)) return send(res, 400, "Bad request");
@@ -6388,7 +6644,7 @@ async function build(req, res, origin) {
     json(res, { file: entry.file, html: s.html ?? "", title: text(o.title, 200), notes: text(o.notes, 2000),
       protos: (Array.isArray(o.protos) ? o.protos : []).slice(0, 30).map((p) => text(p, 300)), components: job.components || [], ...(s.line ? { left: [s.line], dropped: [{ file: entry.file, layer: "", why: s.why }] } : {}),
       ...(held.length ? { held } : {}), ...usage(result) }); // held: the screens not given as reference because they are held (D12), only when there were
-  }, { kind: "screen-build", screens: 1 });
+  }, { kind: "screen-build", screens: 1, flow });
 }
 
 // Several states of a flow in one model call, for a model that can read the design system (Claude Code, a folder design
@@ -6410,7 +6666,9 @@ async function buildFlow(req, res, origin) {
   const research = readResearch(body.research); // web research added to this request (web-research.mjs)
   if (!research) return send(res, 400, "Bad request");
   if (webPages.length + research.length > RESEARCH.items) return tooManyWebItems(res);
-  const flow = flowRef(body.flow), plan = flow && (await ownFlow(flow));
+  const flow = flowRef(body.flow);
+  if (flow && (await refuseBrokenFile(res, flow))) return; // a file whose lists can't be used: its own refusal, before any model call (not “the model didn’t answer”)
+  const plan = flow && (await ownFlow(flow));
   if (!flow || !Array.isArray(body.files) || !body.files.length || body.files.length > FLOW_BUILD.states || body.files.some((f) => typeof f !== "string") || new Set(body.files).size !== body.files.length) return send(res, 400, "Bad request");
   // notes: { file: text }, the notes the brief had no room for, of files built now (briefForBuild).
   if (body.notes !== undefined && (!body.notes || typeof body.notes !== "object" || Array.isArray(body.notes) || Object.entries(body.notes).some(([f, t]) => !body.files.includes(f) || typeof t !== "string"))) return send(res, 400, "Bad request");
@@ -6447,7 +6705,7 @@ async function buildFlow(req, res, origin) {
     if (held.length) logEvent("held screens skipped", { route: "/api/build/flow", files: held });
     if (!screens.length && !dropped.length) return send(res, 502, "The model returned no usable screen");
     json(res, { screens, ...(left.length ? { left, dropped } : {}), ...(held.length ? { held } : {}), ...usage(result) }); // held: as /api/build's
-  }, { kind: "flow-build", screens: body.files.length });
+  }, { kind: "flow-build", screens: body.files.length, flow });
 }
 
 // ── The whole file ──────────────────────────────────────────────────────────
@@ -6460,7 +6718,7 @@ async function buildFlow(req, res, origin) {
 // actions: as many as a file may hold states. It was 12 when every step was a model call of its own; screens are now built together.
 // text: a screen's short outline (its tappable layers first); focus: a screen in focus, as a tree of its layers (the screens on
 // the page shown, and those the request or the selection names); total: all of them (owner, 2026-12-03).
-const FILE_ASK = { outline: 80, text: 1600, focus: 4000, total: 48000, actions: 40, request: 2000 };
+const FILE_ASK = { outline: 80, text: 1600, focus: 4000, total: 48000, actions: 40, request: 4000 }; // request: as LIMITS.request and the page's REQUEST_MAX (owner, 2026-12-23, “Yes, send it whole”)
 const FILE_SCHEMA = {
   type: "object", additionalProperties: false, required: ["language", "reply", "actions"],
   properties: {
@@ -6532,6 +6790,7 @@ async function askFile(req, res, origin) {
   if (!research) return send(res, 400, "Bad request");
   if (webPages.length + research.length > RESEARCH.items) return tooManyWebItems(res);
   const flow = flowRef(body.flow), request = typeof body.request === "string" ? body.request.trim() : "";
+  if (flow && (await refuseBrokenFile(res, flow))) return; // a file whose lists can't be used: its own refusal, before any model call (not “the model didn’t answer”)
   const files = flow && (await screenFiles(flow).catch(() => null));
   if (!files) return send(res, 404, "No such file");
   if (!request || request.length > FILE_ASK.request || !Array.isArray(body.outline) || body.outline.length > FILE_ASK.outline
@@ -6611,7 +6870,7 @@ async function askFile(req, res, origin) {
         section: kind === "edit" || kind === "link" ? "" : text(a.section, 120).trim(), ...(kind === "frame" ? { name: frameName, width: w, height: hgt } : {}), ...(kind === "link" ? { layer, to } : {}) });
     }
     json(res, { reply: o.reply.slice(0, 4000), actions, dropped: dropped + Math.max(0, o.actions.length - FILE_ASK.actions), droppedWhy: droppedWhy.slice(0, 12), ...usage(result) });
-  }, { kind: "planner", screens: body.outline.length });
+  }, { kind: "planner", screens: body.outline.length, flow });
 }
 /** A note as the brief holds it, and the notes added under one heading after the brief (extendFlow writes them; a build call
  *  gets the same text beside a full brief, briefForBuild). */
@@ -6634,7 +6893,9 @@ const BRIEF_WORDS = {
 async function extendFlow(req, res, origin) {
   const body = await ownRequest(req, res, origin, ["flow,notes,screens", "flow,notes,page,screens"], MAX_SAVE);
   if (!body) return;
-  const flow = flowRef(body.flow), plan = flow && (await ownFlow(flow));
+  const flow = flowRef(body.flow);
+  if (flow && (await refuseBrokenFile(res, flow))) return; // a damaged list is said as one, never “only to a file made in Baker”
+  const plan = flow && (await ownFlow(flow));
   if (!plan) return send(res, 404, "Screens can be added only to a file made in Claudesign");
   const profile = await profileOfFlow(flow), more = await cleanPlan(body.screens, profile);
   // The section a request named for a screen, by its title (a new title makes a section).
@@ -7517,7 +7778,7 @@ async function missingSystem(flow) {
   const want = fileProfile(meta.profile) ? null : await wantedSystem(flow);
   const name = want && (want.name || want.id);
   if (name) return { name, ...(want.release ? { release: want.release } : {}) };
-  const gone = goneSystem(meta);
+  const gone = await goneSystemOf(flow, meta);
   if (!gone?.name) return null;
   const release = typeof meta.designSystem.release === "string" ? meta.designSystem.release.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim().slice(0, 30) : "";
   return { name: gone.name, ...(release ? { release } : {}) };
@@ -7569,7 +7830,7 @@ async function fileZip(flow) {
   const screens = [...new Set([...files, ...listed])].filter((f) => STATE_FILE.test(f) || FRAME_FILE.test(f));
   // Each screen read once, for the held check, its pictures and the zip. Planned but not built: nothing to carry.
   const onDisk = new Map();
-  for (const file of screens) { const data = await fs.readFile(await screenPath(flow, file)).catch(() => null); if (data != null) onDisk.set(file, data); }
+  for (const file of screens) { const data = await fs.readFile(await screenPath(flow, file)).catch(() => null); if (data != null) { const text = data.toString("utf8"), out = mendText(text, heldByText); onDisk.set(file, out === text ? data : Buffer.from(out)); } }
   // Nothing held leaves Baker (D11, #39 decision 2): a Baker without the round check would draw it live. Refused before anything is read into the zip.
   const held = await heldAmong(flow, [...onDisk].map(([file, data]) => [file, data.toString("utf8")]));
   if (held.length) { const labels = await screenLabels(flow); return { refuse: [409, heldSaid(held.map((f) => heldAs(labels.get(f) || readable(f.replace(/\.html$/, "")), onDisk.get(f).toString("utf8")))), "text/plain; charset=utf-8", { "x-baker-reason": "held" }] }; }
@@ -7578,7 +7839,7 @@ async function fileZip(flow) {
   // folder's system it falls back to here.
   // Its release is the one its screens were last saved with (the screen panel's "Last saved with"), else the system's now.
   // A system that is gone and was never an import's request is named as the file recorded it, never as plain (goneSystem).
-  const rec = isObj(meta.designSystem) ? meta.designSystem : {}, gone = goneSystem(meta);
+  const rec = isObj(meta.designSystem) ? meta.designSystem : {}, gone = await goneSystemOf(flow, meta);
   const wanted = fileProfile(meta.profile) ? null : (await wantedSystem(flow)) || (gone && { ...gone, ...(rec.id === gone.id && typeof rec.release === "string" && rec.release ? { release: rec.release.slice(0, 30) } : {}) });
   const profile = wanted ? null : await profileOfFlow(flow), source = profile && !BUILT_IN.has(profile.id) ? await systemSource(profile.id) : null;
   const saved = typeof rec.release === "string" && rec.id === profile?.id ? rec.release : "";
@@ -8264,7 +8525,7 @@ async function handle(req, res, port, ctx) {
   if (req.method !== "GET") return send(res, 405, "Method not allowed");
   if (pathname === CALLBACK_PATH) { const out = await finishSignIn(url.searchParams); await recheckProvider(MODELS, null).catch(() => {}); return signedInPage(res, out); } // back from OpenAI's sign-in: the state decides whether it is ours; the sign-in is written into the model state at once
   if (pathname === "/go") return goPage(req, res);
-  if (pathname === "/api/session") return json(res, { token: TOKEN, place: PLACE }); // place: read once at the page's start (the chat's writes name it)
+  if (pathname === "/api/session") return json(res, { token: TOKEN, place: PLACE, build: BUILD }); // place: read once at the page's start (the chat's writes name it); build: which Baker version answers
   // Where this Baker keeps its files, for the person to see (the app is where it is chosen); and whose Claude account syncs.
   if (pathname === "/api/place") return json(res, Object.assign(who.local ? { files: FILES, chosen: !!process.env.BAKER_FILES, platform: process.platform, ...await readChecklist().then((checklist) => (checklist === undefined ? {} : { checklist })) } : { files: "", chosen: true, checklist: null }, await firstRunOf(who).then((firstRun) => (firstRun === null ? {} : { firstRun })))); // platform: Settings offers Show in Finder only on "darwin"; checklist: the first-run list's state for this folder (4b.2), own computer only; firstRun: Claudesign's first run (firstRunOf), left out where it is null
   if (pathname === "/api/claude") return json(res, who.local ? { ...await claudeAccount(url.searchParams.get("fresh") === "1"), install: await installOutcome(), update: await updateOutcome() } : { installed: false, signedIn: false });
@@ -8415,16 +8676,20 @@ async function handle(req, res, port, ctx) {
     const flow = flowRef(url.searchParams.get("flow"));
     if (!flow) return send(res, 400, "Bad flow name");
     try {
-      for (const file of await screenFiles(flow)) {
-        const html = await fs.readFile(await screenPath(flow, file), "utf8").catch(() => null);
-        if (html == null) continue;
-        const profile = await profileOfFlow(flow), device = (await deviceOf(flow, profile)).id;
-        // Its instances as their components are now, as the canvas shows them (drawnNow), in the picture only: nothing is written (C8). As
-        // the screen is saved where its components can't be read, or where drawn from them it is held.
-        const now = html.includes("data-bk-instance") ? await drawnNow(flow, file, html).catch(() => html) : html;
-        return json(res, { profile: profile.id, device, file, html: followShell(heldByText(now) ? html : now, profile) });
-      }
-      return json(res, { profile: null, device: null, file: null, html: null }); // nothing built yet
+      const plan = await ownFlow(flow);
+      if (!plan) throw new Error("no such flow");
+      const first = firstFrameOf(await pagesOf(flow));
+      if (!first) return json(res, { profile: null, device: null, file: null, html: null }); // page 1 has no frame
+      const { file } = first, profile = await profileOfFlow(flow), device = (await deviceOf(flow, profile)).id;
+      // A drawn frame at its own size, and the theme kept on it in design.bake (D6); a screen at the file's device size.
+      const own = { ...(first.kind === "frame" && FRAME_SIZE(first.width) && FRAME_SIZE(first.height) ? { width: first.width, height: first.height } : {}), ...(typeof first.theme === "string" ? { theme: first.theme } : {}) };
+      let html;
+      try { html = await fs.readFile(await screenPath(flow, file), "utf8"); }
+      catch (e) { return json(res, { profile: profile.id, device, file, html: null, [thumbMissing(e, file, plan)]: true, ...own }); } // planned and not built, or couldn't be read
+      // Its instances as their components are now, as the canvas shows them (drawnNow), in the picture only: nothing is written (C8). As
+      // the screen is saved where its components can't be read, or where drawn from them it is held.
+      const now = html.includes("data-bk-instance") ? await drawnNow(flow, file, html).catch(() => html) : html;
+      return json(res, { profile: profile.id, device, file, html: followShell(heldByText(now) ? html : now, profile), ...own });
     } catch {
       // A card can outlive its file by a moment (it was just moved or trashed): a thumbnail is a
       // picture when there is one, so a flow that is gone has none rather than being an error.

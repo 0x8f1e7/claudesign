@@ -718,6 +718,8 @@ export function webPages(deps) {
     readingWords: () => (pages.some((p) => p.state === "reading") ? READING_WORDS : null),
     note: () => said_, bindText,
     count: () => pages.length,
+    /** Anything in the composer a reload would lose: a page or an answer added, or a search question typed (Shell, 2026-12-23). */
+    held: () => pages.length > 0 || research.count() > 0 || research.typed(),
     menuOpen: () => !!menu,
   };
 }

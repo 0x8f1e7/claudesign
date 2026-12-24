@@ -292,6 +292,10 @@ export function makeChatSaver(deps) {
       return "other";
     },
     waitingAny: () => [...boxes.values()].some((b) => pending(b) && !b.dead),
+    // Messages that wait, stopped chats included (one that can't be written: another folder, its file gone): what a reload of
+    // the page would lose, so a refusal never advises one (Shell, 2026-12-23). stoppedAny: only those no send will take.
+    heldAny: () => [...boxes.values()].some((b) => pending(b)),
+    stoppedAny: () => [...boxes.values()].some((b) => pending(b) && b.dead),
     _boxes: boxes,
   };
 }

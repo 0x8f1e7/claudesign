@@ -5,6 +5,7 @@
 
 import { windowAlive } from "./index.mjs";
 import { withLeftOut } from "../pictures-left-out.mjs";
+import { withStylesLeftOut } from "../styles-left-out.mjs";
 
 let canvas = null; // what dev-server.mjs hands over: status, twoWay, available, sync, asks, pending
 
@@ -56,9 +57,11 @@ export default {
     // The file's own pictures the sync leaves out (pictures-left-out.mjs), counted at its start on the screens it sends; kept on the job,
     // so a sync finished in a Terminal window says them too. Said after the result's own sentence; a refusal says nothing of them.
     job.pictures = done.pictures || null;
+    job.styles = done.styles || null; // the frames whose own styles it leaves out: said after the pictures
     if (done.data.started === "terminal") return { waiting: "terminal", firstTime: !!done.data.first };
-    // The words Share said before it was a destination.
-    const costUsd = done.data.costUsd, said = (message) => ({ message: withLeftOut(message, job.pictures), costUsd });
+    // The words Share said before it was a destination. Where a sentence between the lead and the pictures' joins this (Model's resultLine),
+    // the pictures' is given 400 - stylesRoom(job.styles) characters, not 400, and withStylesLeftOut comes last: else its own is cut.
+    const costUsd = done.data.costUsd, said = (message) => ({ message: withStylesLeftOut(withLeftOut(message, job.pictures), job.styles), costUsd });
     if (done.data.first) return said("Published. The canvas is private until you share it from its own page.");
     if (!(await canvas.twoWay(flow))) return said("Synced: the canvas has a new version, the file as saved.");
     const n = done.data.sent - 1;
@@ -67,7 +70,7 @@ export default {
   /** A sync in Terminal ends when Baker's command has recorded it (artifact.json is newer than the press), or when the window's Claude Code is gone. */
   async settled(flow, job) {
     const a = await canvas.status(flow);
-    if (a && Date.parse(a.syncedAt) >= job.startedAt) return { message: withLeftOut(job.first ? "Published. The canvas is private until you share it from its own page." : "Synced: the canvas has a new version.", job.pictures) };
+    if (a && Date.parse(a.syncedAt) >= job.startedAt) return { message: withStylesLeftOut(withLeftOut(job.first ? "Published. The canvas is private until you share it from its own page." : "Synced: the canvas has a new version.", job.pictures), job.styles) };
     const dir = canvas.pending(flow);
     if (dir && (await windowAlive(dir)) === false) throw Object.assign(new Error("It was not published: Claude Code stopped before it finished. Nothing changed on the canvas."), { refusal: true, reason: "stopped" });
     return null;

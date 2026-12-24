@@ -397,6 +397,9 @@ export class Canvas {
           ctx.fillStyle = ctx.strokeStyle = this.iconHover?.item === it && this.iconHover.action === "play" ? css.getPropertyValue("--accent-hover") || accent : accent;
           ctx.lineWidth = 1.5; ctx.lineJoin = "round"; ctx.fill(Canvas.PLAY); ctx.stroke(Canvas.PLAY);
         }
+        // What the page has to say under a frame (item.below; a component that shows nothing in its preview): 6 px under its foot, as
+        // its name reads; not while a layer in it is selected, when Design says it and the size tag may need the place.
+        if (it.below && !(sel?.item === it && sel.rect) && !this.also.some((a) => a.item === it && a.rect)) { ctx.fillStyle = label; ctx.textBaseline = "top"; ctx.fillText(this.fitLabel(it.below, "", w), l, t + h + 6); ctx.textBaseline = "bottom"; }
         // Whether a screen keeps to its design system is said in its panel only, not on the canvas (owner, 2026-12-02).
         ctx.restore();
         for (const ic of icons) {
@@ -416,26 +419,28 @@ export class Canvas {
         }
       }
     }
+    // A component's frame on its system's canvas: a 1 px edge in --line just outside it, over nothing it draws, so a preview of the
+    // ground's own colour still shows where its frame ends (ux, 2026-12-24). A file's screens have none.
+    for (const it of this.items) {
+      if (!it.frame?.screen?.host || it.held || it.frame.stuck) continue; // held or covered: the dashed place above
+      const l = Math.round(x + it.x * z), t = Math.round(y + it.y * z), w = Math.round(it.w * z), h = Math.round(it.h * z);
+      if (l > vw || t > vh || l + w < 0 || t + h < 0) continue;
+      ctx.save();
+      ctx.strokeStyle = css.getPropertyValue("--line"); ctx.lineWidth = 1;
+      ctx.strokeRect(l - 0.5, t - 0.5, w + 1, h + 1);
+      ctx.restore();
+    }
     // A design system's main on its canvas (canvas-ds-edit-spec.md §2.1): outlined at rest in the component colour, 1 px, while its
-    // frame is in view, with the component icon (12 px) and its name at 11/16 4 px above it, as a file's mains read. The page
-    // measures its box (item.mainBox, frame px). Its label goes inside the box's top when above it would cross the frame's top.
+    // frame is in view. The page measures its box (item.mainBox, frame px). No name or icon at rest, at any zoom: the frame's title
+    // above already says it, and nothing of Baker's covers the component (the owner's report and ux, 2026-12-24).
     for (const it of this.items) {
       const m = it.mainBox;
       if (!m) continue;
       const l = x + (it.x + m.x) * z, t = y + (it.y + m.y) * z, w = m.width * z, h = m.height * z;
-      if (l > vw || t - 20 > vh || l + w < 0 || t + h < 0) continue;
+      if (l > vw || t > vh || l + w < 0 || t + h < 0) continue;
       ctx.save();
-      ctx.strokeStyle = ctx.fillStyle = component; ctx.lineWidth = 1;
+      ctx.strokeStyle = component; ctx.lineWidth = 1;
       ctx.strokeRect(Math.round(l) + 0.5, Math.round(t) + 0.5, Math.max(0, Math.round(w) - 1), Math.max(0, Math.round(h) - 1));
-      if (w >= 24) {
-        const mid = m.y * z >= 20 ? t - 12 : t + 12, gl = Canvas.#glyph("component"); // the line's middle: 4 px off the box, 16 px tall
-        ctx.beginPath(); ctx.rect(l, mid - 8, w, 16); ctx.clip();
-        ctx.save(); ctx.translate(Math.round(l), Math.round(mid) - 6); ctx.scale(gl.s, gl.s);
-        ctx.lineWidth = 1.5 / gl.s; ctx.lineCap = "round"; ctx.lineJoin = "round"; for (const p of gl.paths) ctx.stroke(p);
-        ctx.restore();
-        ctx.font = "500 11px Inter, -apple-system, system-ui, sans-serif"; ctx.textAlign = "start"; ctx.textBaseline = "middle";
-        ctx.fillText(this.fitLabel(m.name, "", w - 16), l + 16, mid + 0.5);
-      }
       ctx.restore();
     }
     ctx.font = "12.5px Inter, -apple-system, system-ui, sans-serif"; ctx.textBaseline = "bottom";
@@ -466,8 +471,8 @@ export class Canvas {
           else ctx.strokeRect(l + r.x * z, t + r.y * z, r.width * z, r.height * z);
           this.selectionBox = { x: l + r.x * z, y: t + r.y * z, width: r.width * z, height: r.height * z };
           // Its size, centred under it. While another layer is pointed at, that layer's name has
-          // the room: the two tags would sit on each other when the layers touch.
-          if (!hov?.rect && !typing) {
+          // the room: the two tags would sit on each other when the layers touch. None on what Baker selected at a first opening.
+          if (!hov?.rect && !typing && !sel.first) {
             const text = this.sizeLabel();
             ctx.save(); ctx.font = "600 10px Inter, -apple-system, system-ui, sans-serif";
             const tw = Math.ceil(ctx.measureText(text).width) + 8;

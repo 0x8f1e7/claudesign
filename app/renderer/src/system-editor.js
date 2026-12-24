@@ -21,6 +21,7 @@ import { newId } from "./chat-save.js"; // the chat kept message by message (the
 import { whileBusy, together, SHOW_AFTER, realPress } from "./busy.js";
 import { wordsFor, sayFor } from "./model-words.mjs";
 import { roundCheck } from "./round-check.mjs";
+import { keyedFonts } from "./rebase-css.mjs"; // the inline stylesheet's fonts at their keyed addresses (systemSheets)
 import { mainChanged, previewLine, filesStay, previewRefused, refusedSaid } from "./component-host.mjs"; // the canvas on a component (canvas-ds-edit-spec.md §6)
 
 const TABS = [["overview", "Overview"], ["guidelines", "Guidelines"], ["assets", "Assets"], ["colors", "Colours"], ["type", "Type"], ["spacing", "Spacing"], ["radius", "Radius"], ["other", "Other tokens"], ["components", "Components"], ["stylesheet", "Stylesheet"]];
@@ -1189,7 +1190,9 @@ export function initSystemEditor(deps) {
     const link = (href) => Object.assign(doc.createElement("link"), { rel: "stylesheet", href });
     const from = s.data.sheets, stamp = encodeURIComponent(s.data.stamps["project/tokens.json"] || "");
     const style = (css) => Object.assign(doc.createElement("style"), { textContent: css.replace(/<\/(?=style)/gi, "<\\/") });
-    const sheet = editable() || !from ? style(String(s.draft.bundleCss ?? "")) : link(`${from}/components/bundle.css`);
+    // Inline, its fonts are written at their keyed addresses, as the server writes them in the file it serves (rebase-css.mjs; the
+    // server gives them in `fonts` only to one who may edit); the draft keeps the text as written. None given, nothing is written.
+    const own = String(s.draft.bundleCss ?? ""), sheet = editable() || !from ? style(from ? keyedFonts(own, `${from}/components/`, `${from}/`, s.data.fonts) : own) : link(`${from}/components/bundle.css`);
     return [...(from ? [link(`${from}/tokens.css?at=${stamp}`)] : []), ...(editable() ? [style(draftTokensCss())] : []), sheet];
   }
   /** The system's own script, where it has one, at the end of the body, where its screens have it (the server's followShell): the

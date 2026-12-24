@@ -2556,3 +2556,9 @@ body[data-host] #theme, body[data-host] #device, body[data-host] #device-icon { 
 /* Layers on a design system's component (canvas-ds-edit-spec.md §3.2): the main's icon in the component colour, the page around it quieter. */
 #edit-pane .item.layer.host-main > .icon { color: var(--component); }
 #edit-pane .item.layer.host-page > .icon, #edit-pane .item.layer.host-page > .name { color: var(--text-3); }
+
+/* The question behind “Save anyway…” (app.js saveAnyway): as the one before a sync. */
+#save-anyway { width: min(520px, calc(100vw - 48px)); user-select: none; -webkit-user-select: none; }
+
+/* A component that isn't visible in its preview, said in Design (canvas-component-frame-ux.md §1): as the off line reads. */
+#right #host-none { margin: 0; padding: 0 16px 8px; color: var(--text-2); font-size: 12px; line-height: 18px; }

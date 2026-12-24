@@ -930,19 +930,62 @@ async function writeScreenOn(flow, page, file, html, by, exact = false) {
     if ((await heldAmong(flow, [[file, html]])).length) throw heldError([heldAs((await screenLabels(flow)).get(file) || file, html)]); // the text that would be written, read before anything is (D9)
   }
   await sameFile(flow, by.mark); // read again here: it waited, and read the file's components; its history is written next
-  // A copy saved before revisions existed has none: keep it as the first one, under its own date.
-  const previous = await fs.readFile(target, "utf8").catch(() => null), ids = previous == null ? [] : await revisionIds(flow, file, page);
-  if (previous != null && !ids.length) await addRevision(flow, file, previous, (await fs.stat(target)).mtime, {}, page);
-  // A held screen's text on disk (#39: imported, or put back) is kept as a revision before anything replaces it, unless the
-  // newest already is it, so that Undo of “Take the code out” can write it back (putBack). Dated between the newest and now.
-  // Held by any of the save's rules (heldAmong), read only for a text that isn't the newest; one that can't be judged is kept.
-  else if (previous != null && previous !== (await fs.readFile(path.join(await historyDir(flow, file, page), `${ids.at(-1)}.html`), "utf8").catch(() => null)) && (await heldAmong(flow, [[file, previous]]).catch(() => [file])).length) await addRevision(flow, file, previous, new Date(Math.max(Date.parse(revisionDate(ids.at(-1))) + 1, Math.min((await fs.stat(target)).mtimeMs, Date.now() - 1))), {}, page);
-  await sameFile(flow, by.mark); // and once more: that can read the components too
   const tmp = `${target}.${crypto.randomBytes(6).toString("hex")}.tmp`;
-  try { await fs.writeFile(tmp, html, "utf8"); await fs.rename(tmp, target); }
-  catch (e) { await fs.rm(tmp, { force: true }).catch(() => {}); throw e; }
+  try {
+    await fs.writeFile(tmp, html, "utf8"); // first, beside it: with no room for it, or no leave to write there, nothing else is touched
+    // A copy saved before revisions existed has none: keep it as the first one, under its own date.
+    const previous = await fs.readFile(target, "utf8").catch(() => null), ids = previous == null ? [] : await revisionIds(flow, file, page);
+    let there = { other: "disk" }; // where the version this write goes over is now (keepDisk)
+    // Not read: a save's window neither read nor made it. Told, a build or a pull it told its designer of as kept, counts as not read. A save that
+    // names no version (theirs) can't say.
+    // keep: a pull's Apply and a put-back, over any version there, the designer's own too: who presses hasn't seen that version.
+    const notRead = previous != null && previous !== html && (by.keep === true || (!!by.theirs?.read && (by.theirs.told || hashOf(previous) !== by.theirs.read)));
+    const shut = async (e) => { if (!notRead || e?.code === "ENOENT") throw e; return { other: "lost", why: await diskWhy(e, flow, "save") }; }; // no History yet, one that can't be read, or a held text (keepDisk). ENOENT: its page's folder may have moved, so asked again (writeScreen)
+    if (previous != null) there = await (ids.length ? keepDisk(flow, page, file, target, previous, ids, by.keep) : addRevision(flow, file, previous, (await fs.stat(target)).mtime, {}, page).then(() => there)).catch(shut);
+    await sameFile(flow, by.mark); // and once more: that can read the components too
+    // One History can't take is never written over by a save that hadn't read it (V12): this screen alone is refused, and the disk keeps it. One the
+    // window read or made is, as before, so a History folder that stays shut never stops its saves.
+    // But by the red answer to “Save anyway…” (owner, 2026-12-24): it names the version it was given for (over), offered with the refusal. Never for
+    // one that holds code, nor on a full disk: room there keeps both.
+    if (there.why && notRead) {
+      const may = there.why !== WHY.full && !(await heldAmong(flow, [[file, previous]]).catch(() => [file])).length ? hashOf(previous) : "";
+      if (!may || by.theirs?.over !== may) throw Object.assign(new Error(there.why), { notKept: there.why, over: may });
+    }
+    await fs.rename(tmp, target);
+    // A save's `theirs`: read, the version its window last read or wrote there; say, what its answer says of the one it went over. That is another
+    // window's or another program's when it isn't the one read (its text, never this server's memory: it holds over a restart). One lost is said
+    // though it was read (seen): the page may have told its designer that it would be in History. None named: nothing is said.
+    if (by.theirs) {
+      const seen = [previous, there.newest].some((text) => text != null && hashOf(text) === by.theirs.read), found = by.theirs.read && previous != null && previous !== html && !there.why && (!seen || there.other === "lost");
+      by.theirs.say = { ...by.theirs.say, diskId: hashOf(html), ...(found && { other: there.other, seen }) };
+    }
+  } catch (e) { await fs.rm(tmp, { force: true }).catch(() => {}); throw e; }
   await noteSaved(flow, file, html).catch(() => {}); // the manifest is an account of the file, never a reason a save fails
-  return addRevision(flow, file, html, new Date(), by, page);
+  // The screen is written: a history that can't take it is told as that (by.unkept, a save's), never as a save that failed.
+  return addRevision(flow, file, html, new Date(), by, page).catch((e) => { if (!by.unkept || e?.code === "ENOENT") throw e; return by.unkept(e); });
+}
+/** What is on the disk, kept as a revision before a write goes over it, when the newest isn't it: something other than Baker wrote
+ *  it (a checkout, a synced folder, another program), or its own revision failed, and nothing else would have it (found fault,
+ *  2026-12-24). Dated between the newest and now. Not kept, as nothing is lost with it: an emptied file, one that differs only in the
+ *  space between and around its tags or a mark at its start (`bare`: a space between two words' own tags is one too), and a text the history has already (a checkout of an older one,
+ *  or a clock set back). Nor a fourth within ten minutes: a program that writes the file again after every save would fill the history
+ *  (OUTSIDE_KEPT); that one is written over. One that can't be kept isn't by a save, unless its window made or read it (writeScreenOn). A held screen's text (#39: imported, or put back) always is
+ *  kept, or nothing is written, so that Undo of “Take the code out” can write it back (putBack); held by any of the save's rules
+ *  (heldAmong), one that can't be judged too. Returns where that version is: other: "history", the newest there is it (or as good as it: newest
+ *  is its text), "disk", kept there by this or another write, or "lost", with why when History couldn't take it. `every`: a press that asks
+ *  for it (writeScreenOn's keep) is no program writing after each save, so a fourth is kept too. */
+async function keepDisk(flow, page, file, target, previous, ids, every = false) {
+  const dir = await historyDir(flow, file, page), read = (id) => fs.readFile(path.join(dir, `${id}.html`), "utf8").catch(() => null), newest = await read(ids.at(-1));
+  if (previous === newest) return { other: "history" };
+  const held = (await heldAmong(flow, [[file, previous]]).catch(() => [file])).length > 0, bare = (text) => text.replace(/[ \t\r\n\f\uFEFF]+/g, " ").replace(/ ?([<>]) ?/g, "$1").trim();
+  if (!held) {
+    if (!previous.trim() || (newest != null && bare(previous) === bare(newest))) return { other: "history", newest };
+    const meta = await revisionMeta(flow, file, page), size = Buffer.byteLength(previous);
+    for (const id of ids.slice(1 - REVISIONS_KEPT / 2, -1)) if ((await fs.stat(path.join(dir, `${id}.html`)).catch(() => null))?.size === size && (await read(id)) === previous) return { other: "disk" }; // among the newest alone: this write may push an older one out
+    if (!every && ids.filter((id) => meta[id]?.disk === true && Math.abs(Date.now() - Date.parse(revisionDate(id))) < AUTOSAVE_STEP).length >= OUTSIDE_KEPT) return { other: "lost" };
+  }
+  const when = new Date(Math.max(Date.parse(revisionDate(ids.at(-1))) + 1, Math.min((await fs.stat(target)).mtimeMs, Date.now() - 1)));
+  return addRevision(flow, file, previous, when, { disk: !held }, page).then(() => ({ other: "disk" }), async (e) => { if (held) throw e; return { other: "lost", why: await diskWhy(e, flow, "save") }; });
 }
 // A file's flow.json is its manifest: beside the screen size and the folder, the design system the file is built from
 // and, for each screen, when it was last saved, with which release of that system, and how many layers it has. It is
@@ -966,6 +1009,8 @@ const SAVE_MB = String(Math.round((MAX_SAVE / 1048576) * 100) / 100);
 const SAVE_BIG = [`A screen in it is over ${SAVE_MB} MB. Make it smaller.`, undefined, { "x-baker-screen": asciiJson(`It’s over ${SAVE_MB} MB, the most a screen can be. Delete some layers, then save again.`) }];
 /** A save of a screen the file no longer has: this screen alone, the others can be saved (x-baker-screen, as SAVE_BIG). */
 const SCREEN_GONE = [404, WHY.deleted, undefined, { "x-baker-screen": asciiJson("It was deleted meanwhile. Put it back, or copy its words to another screen before you close this file.") }];
+/** A save over a version made somewhere else that History can't take (writeScreenOn): this screen alone, as SAVE_BIG (ux, 2026-12-24). */
+const notKept = (why, over) => [409, `A screen in it had been changed somewhere else, and that version couldn’t be kept in History. ${why}`, undefined, { "x-baker-reason": "not-kept", ...(over && { "x-baker-over": over }), "x-baker-screen": asciiJson(`It had been changed somewhere else, and that version couldn’t be kept in History. ${why} Your changes are only in this window until you save them (⌘S).`) }];
 const FILE_REPLACED = [404, WHY.replaced, undefined, { "x-baker-reason": "replaced" }];
 /** Refuses when another file is at this address than the one `mark` was read from (none sent: goes on). Asked first, and again after a wait. */
 const sameFile = async (flow, mark) => { if ((await chatMarkCheck(flow, mark)).replaced) throw Object.assign(new Error(WHY.replaced), { pagesRefused: FILE_REPLACED }); };
@@ -989,15 +1034,20 @@ async function save(req, res, origin) {
   // given as data for the page's words (missingPictures: [{ screen, src, shown }], ux's toast), and the screen is still saved:
   // nothing the designer did is lost (V12).
   const missing = await bringPictures(flow, body.html);
-  let revision;
-  try { revision = await writeScreen(flow, file, body.html, { by: byOf(req.who), auto: body.auto === true, apart: req.headers["x-baker-new-version"] === "1", window: CHAT_WINDOW.test(req.headers["x-baker-window"] || "") ? req.headers["x-baker-window"] : "", mark: body.mark }); } catch (e) { if (e?.held) return sendHeld(res, 422, e.held); if (e?.pagesRefused?.[1] === WHY.deleted && (await screenFiles(flow).catch(() => null))) return send(res, ...SCREEN_GONE); throw e; }
-  json(res, { saved: true, revision, ...(missing.length ? { missingPictures: missing.map((name) => ({ screen: file, src: pictureSrc(name), shown: pictureShown(body.html, name, { bare: true }) })) } : {}) });
+  // x-baker-new-version: a version of its own in the history. x-baker-pressed: the one ⌘S was pressed on since this window's last write.
+  const pressed = REVISION_ID.test(req.headers["x-baker-pressed"] || "") ? req.headers["x-baker-pressed"] : "";
+  // x-baker-disk: the version of this screen the page last read or wrote (diskId). x-baker-told: a build or a pull there it told its designer of. x-baker-over:
+  // the one the designer said to save over (a refusal's own x-baker-over).
+  const theirs = { read: /^[0-9a-f]{32}$/.test(req.headers["x-baker-disk"] || "") ? req.headers["x-baker-disk"] : "", told: req.headers["x-baker-told"] === "1", over: req.headers["x-baker-over"], say: null };
+  let revision, unkept = "";
+  try { revision = await writeScreen(flow, file, body.html, { theirs, unkept: async (e) => { unkept = await diskWhy(e, flow, "save"); return null; }, by: byOf(req.who), auto: body.auto === true, apart: req.headers["x-baker-new-version"] === "1", pressed, window: CHAT_WINDOW.test(req.headers["x-baker-window"] || "") ? req.headers["x-baker-window"] : "", mark: body.mark }); } catch (e) { if (e?.held) return sendHeld(res, 422, e.held); if (e?.pagesRefused?.[1] === WHY.deleted && (await screenFiles(flow).catch(() => null))) return send(res, ...SCREEN_GONE); if (e?.notKept) return send(res, ...notKept(e.notKept, e.over)); throw e; }
+  json(res, { saved: true, revision, ...theirs.say, ...(unkept && { unkept }), ...(missing.length ? { missingPictures: missing.map((name) => ({ screen: file, src: pictureSrc(name), shown: pictureShown(body.html, name, { bare: true }) })) } : {}) });
 }
 
 // Every save of a screen is kept: <files>/<project>/<flow>/history/<screen>/<id>.html, where the
 // id is the save time (UTC, to the millisecond) and a few random characters. The newest revision
 // is always the screen as saved. Restoring one is an edit in the viewer, saved like any other, so
-// history only ever grows; beyond REVISIONS_KEPT the oldest are dropped.
+// history only ever grows; beyond REVISIONS_KEPT one of the older half goes for each added (addRevision).
 // ── Who did it, on disk (PRINCIPLES D7; owner, 2026-12-15, "take all five"; found fault on main, 2026-12-21) ──
 // A signed-in person is kept as MS-2's one-way fingerprint of their email (models.mjs fingerprintOf), never the email, so a
 // file, a design system folder, a zip or an export names nobody. On this computer (no sign-in) nothing is kept, as before.
@@ -1061,9 +1111,11 @@ function shownRevision(meta, who = null) {
 
 const REVISION_ID = /^\d{8}T\d{9}Z-[a-f0-9]{6}$/;
 const REVISIONS_KEPT = 100;
-// Beside the revisions, who made each and how: { <id>: { by, auto } }. A revision with no entry was made before this was kept.
+// Beside the revisions, who made each and how: { <id>: { by, auto } }, and disk: true for one something other than Baker wrote
+// (keepDisk). A revision with no entry was made before this was kept.
 const revisionMeta = async (flow, file, page) => { const m = await readJson(path.join(await historyDir(flow, file, page), "meta.json")); return m && typeof m === "object" && !Array.isArray(m) ? m : {}; };
 const AUTOSAVE_STEP = 10 * 60 * 1000; // saves made as one works, by one person in one window, within this long of each other are one step of history
+const OUTSIDE_KEPT = 3; // versions something other than Baker wrote, kept in as long a time (keepDisk)
 const revisionIds = async (flow, file, page) => (await fs.readdir(await historyDir(flow, file, page)).catch(() => [])).map((f) => f.replace(/\.html$/, "")).filter((id) => REVISION_ID.test(id)).sort();
 
 // Which window's autosave made a screen's newest revision: its history folder → { id, window }. A run goes on in one window alone,
@@ -1072,12 +1124,18 @@ const revisionIds = async (flow, file, page) => (await fs.readdir(await historyD
 // known, and the next is an entry of its own.
 const autosavedIn = new Map();
 
-/** Keep `html` as a revision, unless it is what the newest one already holds. Returns its id. `window`: the page's own name. */
-async function addRevision(flow, file, html, when, { by = "", auto = false, apart = false, window = "" } = {}, page) {
+/** A revision, or the list of who made them, written whole or not at all: a disk that fills up part way never leaves a cut one, nor empties the one it is brought up to date over. */
+async function wholeRevision(target, html) {
+  const tmp = `${target}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  try { await fs.writeFile(tmp, html, "utf8"); await fs.rename(tmp, target); } catch (e) { await fs.rm(tmp, { force: true }).catch(() => {}); throw e; }
+}
+/** Keep `html` as a revision, unless it is what the newest one already holds. Returns its id. `window`: the page's own name.
+ *  `pressed`: the revision the same person's ⌘S was pressed on after autosave had written it; it is saved by hand from now on. */
+async function addRevision(flow, file, html, when, { by = "", auto = false, apart = false, pressed = "", window = "", disk = false } = {}, page) {
   page ??= await pageIdOf(flow, file);
   const dir = await historyDir(flow, file, page), ids = await revisionIds(flow, file, page);
   const newest = ids.at(-1), newestText = newest ? await fs.readFile(path.join(dir, `${newest}.html`), "utf8").catch(() => null) : null;
-  if (newest && newestText === html) { if (!auto) autosavedIn.delete(dir); return newest; } // asked to be kept as it is (⌘S, a put-back): no run goes on from it
+  if (newest && newestText === html) { autosavedIn.delete(dir); return newest; } // two saves have it now, a ⌘S's, a put-back's or another window's: no run goes on over it
   const meta = await revisionMeta(flow, file, page);
   await mkdirIn(inFiles(flow, "pages", page), "history", file.replace(/\.html$/, "")); // never makes the page's folder again
   // Saving as one works would fill history with every keystroke's worth. A run of such saves by one person in one window is
@@ -1088,22 +1146,32 @@ async function addRevision(flow, file, html, when, { by = "", auto = false, apar
   // rules (heldAmong), read last, for a version about to be written over; one that can't be judged is kept.
   const last = newest ? meta[newest] : null, made = autosavedIn.get(dir), sameWindow = !!made && made.id === newest && made.window === window;
   if (auto && !apart && sameWindow && last && last.auto === true && last.by === by && when - new Date(revisionDate(newest)) < AUTOSAVE_STEP && !(newestText != null && (await heldAmong(flow, [[file, newestText]]).catch(() => [file])).length)) {
-    await fs.writeFile(path.join(dir, `${newest}.html`), html, "utf8");
+    await wholeRevision(path.join(dir, `${newest}.html`), html);
     return newest;
   }
   const id = `${when.toISOString().replace(/[-:.]/g, "")}-${crypto.randomBytes(3).toString("hex")}`;
-  await fs.writeFile(path.join(dir, `${id}.html`), html, "utf8");
-  const kept = [...ids, id].sort().slice(-REVISIONS_KEPT);
-  for (const old of [...ids, id].sort().slice(0, -REVISIONS_KEPT)) await fs.rm(path.join(dir, `${old}.html`), { force: true });
-  meta[id] = { by: typeof by === "string" ? by.slice(0, 200) : "", auto: auto === true };
-  await fs.writeFile(path.join(dir, "meta.json"), JSON.stringify(Object.fromEntries(kept.filter((k) => meta[k]).map((k) => [k, meta[k]])), null, 2) + "\n", "utf8");
+  await wholeRevision(path.join(dir, `${id}.html`), html);
+  if (pressed && meta[pressed]?.auto === true && meta[pressed].by === by) meta[pressed].auto = false;
+  // Full: one goes for each added, from the older half alone, so the newest are never thinned. The oldest made as one worked, or by
+  // something other than Baker, goes before any saved by hand, pulled or built, so it can go with 50 newer ones, where those stay for 100 (a named limit: also one
+  // ⌘S was pressed on that still reads “as you worked”, the last of a window). One that is held (putBack), or can't be read, is passed over; with none, the oldest.
+  const kept = [...ids, id].sort();
+  while (kept.length > REVISIONS_KEPT) {
+    const older = kept.slice(0, REVISIONS_KEPT / 2).filter((k) => k !== id); // never the one just made (a clock set back)
+    let go = older[0];
+    for (const k of older) if ((meta[k]?.auto === true || meta[k]?.disk === true) && !(await fs.readFile(path.join(dir, `${k}.html`), "utf8").then((text) => heldAmong(flow, [[file, text]])).catch(() => [file])).length) { go = k; break; }
+    kept.splice(kept.indexOf(go), 1);
+    await fs.rm(path.join(dir, `${go}.html`), { force: true });
+  }
+  meta[id] = { by: typeof by === "string" ? by.slice(0, 200) : "", auto: auto === true, ...(disk && { disk: true }) };
+  await wholeRevision(path.join(dir, "meta.json"), JSON.stringify(Object.fromEntries(kept.filter((k) => meta[k]).map((k) => [k, meta[k]])), null, 2) + "\n");
   if (auto) autosavedIn.set(dir, { id, window });
   return id;
 }
 
 // ── Put back (#39, Undo of “Take the code out”; owner, 2026-12-15: “puts the file back exactly as it was opened”, V12) ──
 // The one way a held screen's bytes come back to disk: a save refuses them (422 held). Only bytes this screen already had are
-// written: its text on disk now, or one of its kept revisions (the newest REVISIONS_KEPT in its history; a held text replaced
+// written: its text on disk now, or one of its kept revisions (REVISIONS_KEPT in its history; a held text replaced
 // by a save is always kept, writeScreenOn). The page opened the screen as followShell made it (flowPayload), so that form of
 // a kept text is matched too; either way the kept bytes are what is written, exactly. Nothing else is ever accepted.
 const NOT_KEPT = "That version is no longer in this screen’s history.";
@@ -1128,7 +1196,11 @@ async function putBack(req, res, origin) {
   if (!file) return send(res, 404, files ? WHY.deleted : await diskWhy({ code: "ENOENT" }, flow, "save").then((why) => (why === WHY.other ? WHY.deleted : why)));
   const text = await keptText(flow, file, body.html);
   if (text == null) return send(res, 409, NOT_KEPT, "text/plain; charset=utf-8", { "x-baker-reason": "not-kept" });
-  json(res, { saved: true, revision: await writeScreen(flow, file, text, { by: byOf(req.who), auto: false }, true) });
+  // What is on the disk now is kept, or nothing is written. The text put back is one Baker has already, so a History that can't take it again is no failure.
+  let revision;
+  try { revision = await writeScreen(flow, file, text, { by: byOf(req.who), auto: false, keep: true, unkept: () => null }, true); }
+  catch (e) { if (!e?.notKept) throw e; return send(res, 409, `The version on the disk couldn’t be kept in History. ${e.notKept}`, "text/plain; charset=utf-8", { "x-baker-reason": "not-kept" }); }
+  json(res, { saved: true, revision });
 }
 
 /** "20261129T101112345Z-ab12cd" → an ISO date string. */
@@ -2593,6 +2665,8 @@ async function pulledArtifact(req, res, origin) {
     json(res, { flow, pull: pullView(review) });
   } catch (e) { send(res, e.refusal ? 409 : 500, e.refusal ? `Nothing was pulled: ${e.message}.` : "The canvas's files could not be read"); }
 }
+/** A screen Apply leaves as it is: the version there may be the designer's own, saved while History was shut, so nothing is said of whose it is. */
+const LEFT_NOT_KEPT = (name, why) => `“${name}” was left as it is: its version in Claudesign couldn’t be kept in History. ${why}`;
 /** Apply a pull (the screens the designer kept ticked), or drop it. */
 async function applyPull(req, res, origin) {
   const body = await ownRequest(req, res, origin, ["files,flow", "drop,files,flow"], 64 * 1024);
@@ -2633,7 +2707,7 @@ async function applyPull(req, res, origin) {
   // than listing it in the canvas's index with no file. With boards left out too: the sync is let past, so its row's promise holds.
   if (!keep || leftOutNote) for (const board of p.gone || []) delete files[`project/${board}`];
   let applied = 0;
-  const labels = await screenLabels(flow), left = []; // what was asked for and not written, each with why (V12, F6)
+  const labels = await screenLabels(flow), left = [], unkept = []; // left: what was asked for and not written, each with why (V12, F6); unkept: written, and History couldn't take this version
   for (const it of p.items) {
     if (it.leftOut === true) continue; // marked left out: never written, its hash not recorded
     if (it.status === "same") { if (!keep) files[`project/${it.board}`] = it.hash; continue; }
@@ -2643,8 +2717,9 @@ async function applyPull(req, res, origin) {
     const name = labels.get(it.file) || readable(it.file.replace(/\.html$/, ""));
     try {
       if (heldByText(it.html)) throw heldError([heldAs(name, it.html)]); // never written (D11)
-      await writeScreen(flow, it.file, it.html, { by: byOf(req.who) });
-    } catch (e) { left.push({ screen: name, file: it.file, why: e?.held ? e.message : `“${heldName(name)}” ${e?.pagesRefused ? "is no longer in Claudesign." : "couldn’t be written. Pull again."}` }); continue; }
+      // The version there is kept in History first, or this screen is left as it is: the canvas's never replaces the only copy of one.
+      await writeScreen(flow, it.file, it.html, { by: byOf(req.who), keep: true, unkept: async (e) => { unkept.push({ file: it.file, why: await diskWhy(e, flow, "save") }); return null; } });
+    } catch (e) { left.push({ screen: name, file: it.file, why: e?.held ? e.message : e?.notKept ? LEFT_NOT_KEPT(heldName(name), e.notKept) : `“${heldName(name)}” ${e?.pagesRefused ? "is no longer in Claudesign." : "couldn’t be written. Pull again."}` }); continue; }
     files[`project/${it.board}`] = it.hash; bodies[it.file] = it.body; applied++;
   }
   // A screen that couldn't be written (left) is left out as well: its canvas edit is still there, so the version stays.
@@ -2653,7 +2728,7 @@ async function applyPull(req, res, origin) {
   // What an earlier pull left out and this one didn't take on goes on being asked about, when this one writes no note of its own (unread).
   const still = stay && !note ? (kept.leftOut?.boards || []).filter((b) => files[`project/${b}`] === kept.files[`project/${b}`]) : [], leftNow = note || (still.length ? { leftOut: { ...kept.leftOut, boards: still } } : {});
   await keepArtifact(flow, kept.url, stay ? kept.version : p.version || kept.version, kept.label, kept.by, { files, bodies, assets: kept.assets, canvas: stay && !note ? kept.canvas : p.canvas, ds: kept.ds, components: kept.components, ...leftNow }, kept.account); // canvas: with a note as in keepLeftOut
-  json(res, { flow, applied, ...(left.length ? { left } : {}), artifact: publicArtifact(await artifactOf(flow), req.who) });
+  json(res, { flow, applied, ...(left.length ? { left } : {}), ...(unkept.length ? { unkept } : {}), artifact: publicArtifact(await artifactOf(flow), req.who) });
 }
 
 // ── Comments made on the Claude canvas, brought into Baker ──────────────────
@@ -2993,7 +3068,7 @@ async function flowPayload(flow) {
     const device = await deviceOf(flow, profile);
     const all = await Promise.all((await screenFiles(flow)).map(async (file) => {
       const copy = await fs.readFile(await screenPath(flow, file), "utf8").catch(() => null);
-      return { file, html: followShell(copy, profile), source: "baker" };
+      return { file, html: followShell(copy, profile), source: "baker", ...(copy != null && { diskId: hashOf(copy) }) }; // diskId: which version this is, sent back with its save (writeScreenOn, theirs)
     }));
     // A Baker flow lists the states its brief planned; the ones not built yet are `pending`.
     const meta = await flowMeta(flow);
@@ -3163,7 +3238,7 @@ async function shared(req, res, pathname, origin) {
     const payload = await flowPayload(flow);
     if (!payload) return send(res, 404, "This file can't be read.");
     // What a viewer is given: the screens as last saved, on their pages. Not the brief, the plan or what is still to be built.
-    return send(res, 200, JSON.stringify({ flow: payload.flow, title: (await card(flow)).title, profile: payload.profile, device: payload.device, ...(payload.goneSystem ? { goneSystem: payload.goneSystem } : {}), sourceName: null, screens: payload.screens, pending: [], pages: payload.pages, systemCopies: payload.systemCopies }), TYPES[".json"], quiet); // its pages too, as the editor shows them; its system instances' copies, to draw them from
+    return send(res, 200, JSON.stringify({ flow: payload.flow, title: (await card(flow)).title, profile: payload.profile, device: payload.device, ...(payload.goneSystem ? { goneSystem: payload.goneSystem } : {}), sourceName: null, screens: payload.screens.map(({ diskId, ...s }) => s), pending: [], pages: payload.pages, systemCopies: payload.systemCopies }), TYPES[".json"], quiet); // its pages too, as the editor shows them; its system instances' copies, to draw them from
   }
   if (req.method === "GET" && rest === "me") return send(res, 200, JSON.stringify({ email: req.who.email, name: req.who.name, admin: false, signedIn: !req.who.local }), TYPES[".json"], quiet); // who the viewer is; never an administrator here
   if (req.method === "GET" && rest === "profile") return send(res, 200, JSON.stringify(await profilePayload((await profileOfFlow(flow)).id)), TYPES[".json"], quiet);
@@ -8300,6 +8375,11 @@ async function handle(req, res, port, ctx) {
     if (!BUILT_IN.has(id)) Object.assign(detail, { source: ((src) => (src && keptHeldSaid.has(id) ? { ...src, keptHeld: keptHeldSaid.get(id) } : src))(await systemSource(id)), update: pendingUpdate.get(id)?.summary || null, pull: pendingPull?.id === id ? { state: "running" } : pullSaid.has(id) ? { state: "ended", why: pullSaid.get(id), ...(pullSaid.get(id) === "held" ? { said: pullHeld.get(id) } : {}) } : null, canPull: who.local && who.admin && process.platform === "darwin", canLink: who.admin });
     if (!BUILT_IN.has(id) && who.local && who.admin && process.platform === "darwin" && detail.editable) { const plan = await publishPlan(id); const busy = pendingPublish?.id === id, partial = !busy && await publishPartial(id, detail.source); Object.assign(detail, { publish: { changed: plan.changed.length, removed: plan.removed.length, left: plan.left, busy, said: publishSaid.get(id) || null, ...(busy ? { since: pendingPublish.since, ...(pendingPublish.kept ? { resumed: true } : {}) } : {}), ...(busy && pendingPublish.parts.length > 1 ? { part: { at: pendingPublish.at + 1, of: pendingPublish.parts.length } } : {}), ...(partial ? { partial: { artifact: partial.artifact, files: Object.keys(partial.sent).length } } : {}) } }); }
     if (!who.admin && detail.editable) Object.assign(detail, { editable: false, why: "only an administrator can change design systems" });
+    // The editable system's fonts at their keyed addresses (folder.mjs fontAddresses): its draft stylesheet is drawn inline in its
+    // frames and never passes serve(), so the page puts them in, as keyFonts does. Only for one who may edit it on this Mac (local,
+    // an administrator, the system not locked or part of Baker), and only here: never in /api/systems, a view link's answer or a
+    // shared file's. No CORS header is sent, so no other origin, an opaque one included, can read it. Absent otherwise.
+    if (!BUILT_IN.has(id) && who.local && who.admin && detail.editable && typeof PROFILES[id].fontAddresses === "function") detail.fonts = PROFILES[id].fontAddresses();
     return json(res, detail);
   }
 

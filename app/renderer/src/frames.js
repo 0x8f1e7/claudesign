@@ -1210,6 +1210,97 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
       let shown = !!el;
       for (let n = el; n && shown; n = n.parentElement) if (getComputedStyle(n).display === "none") shown = false;
       send({ type: "shown", seq: m.seq, shown: el ? shown : null });
+    } else if (m.type === "room") {
+      // The room a design system's component takes on its canvas (app.js, hostMeasure): asked with the height its frame was given
+      // (tall), answered once this window has it and every motion just begun has its first moment (until then WebKit has its element
+      // without the transform its own CSS gives it), or after 800 ms with what it has. Read only: boxes and computed style (C8),
+      // and never a name of a system's (D1).
+      const asked = Date.now(), answer = () => {
+        const begins = (document.getAnimations ? document.getAnimations() : []).some((a) => a.pending && a.playState === "running");
+        if ((begins || Math.abs(innerHeight - m.tall) > 1) && Date.now() - asked < 800) return void setTimeout(answer, 16);
+        const SKIPPED = /^(script|style|link|meta|template|noscript)$/, DRAWS = /^(img|svg|video|canvas|iframe|object|embed)$/, W = innerWidth, H = innerHeight;
+        const animations = document.getAnimations ? document.getAnimations() : [], main = find(m.main), r = main && main.getBoundingClientRect(), seen = new Set(), lit = new Set(); // seen: counted for the room; lit: anything of it in sight
+        let low = null, top = 0, win = false;
+        // Motions without end, with what they change; a motion on a ::before or ::after says that element is its target, and doesn't move it.
+        const MOVES = /^(transform|translate|rotate|scale)$/, SHOWS = /^(opacity|visibility|display|transform|translate|rotate|scale|filter|clip|clipPath|offsetPath|offsetDistance|top|right|bottom|left|width|height|m(ax|in)(Width|Height)|(inset|margin)\w*)$/;
+        const endless = animations.filter((a) => a.playState === "running" && a.effect && a.effect.target && a.effect.getComputedTiming().endTime === Infinity)
+          .map((a) => ({ el: a.effect.target, part: !!a.effect.pseudoElement, keys: a.effect.getKeyframes().flatMap((k) => Object.keys(k)),
+            shifts: new Set(a.effect.getKeyframes().filter((k) => "transform" in k).map((k) => (String(k.transform || "").match(/(translate|matrix)\w*\([^)]*\)/g) || []).join())).size > 1 })); // shifts: moved from step to step, not only turned where it stands
+        const blinks = (el) => endless.some((a) => a.el === el && !a.part && a.keys.includes("opacity"));
+        const turns = (el) => endless.some((a) => a.el === el && !a.part && a.keys.some((k) => MOVES.test(k))); // its box is another each moment (a spinner, a pulse)
+        // An element's top and foot; of one that turns, as laid out: round the middle its motion turns or scales it about, and
+        // without what the motion moves it down. A motion about another point still moves it.
+        const span = (el, cs) => {
+          const b = el.getBoundingClientRect();
+          if (!turns(el)) return [b.top, b.bottom];
+          const middle = (b.top + b.bottom) / 2 - (cs.transform && cs.transform !== "none" && endless.some((a) => a.el === el && !a.part && a.shifts) ? new DOMMatrixReadOnly(cs.transform).m42 : 0), half = (el.offsetHeight === undefined ? parseFloat(cs.height) || 0 : el.offsetHeight) / 2;
+          return [middle - half, middle + half];
+        };
+        const holdsFixed = (cs) => [cs.transform, cs.translate, cs.rotate, cs.scale, cs.perspective, cs.filter, cs.backdropFilter, cs.webkitBackdropFilter].some((v) => v && v !== "none")
+          || /paint|layout|strict|content/.test(cs.contain || "") || (cs.containerType && cs.containerType !== "normal") || /transform|perspective|filter|translate|rotate|scale/.test(cs.willChange || "");
+        // Every element drawn, with what clips it: an overflow clips only what it is the containing block of. held: something around
+        // holds what is fixed (a transform, a filter…), so it isn't laid out against the window. by: "window" under a fixed layer
+        // no one holds, "page" under an Absolute one with no positioned layer around it.
+        const visit = (el, at) => {
+          if (SKIPPED.test(el.localName)) return;
+          const cs = getComputedStyle(el), place = cs.position;
+          if (cs.display === "none" || (cs.opacity === "0" && !blinks(el)) || (cs.clip && cs.clip !== "auto" && /absolute|fixed/.test(place)) || /^inset\((50|100)%/.test(cs.clipPath || "")) return; // a blink counts at its dark moment too; the last two: words kept for a screen reader only
+          const clip = place === "fixed" ? at.fixedClip : place === "absolute" ? at.absClip : at.clip;
+          const by = place === "fixed" ? (at.held ? at.fixedBy : "window") : place === "absolute" ? at.absBy : at.by;
+          const b = el.getBoundingClientRect(), turning = turns(el), [t, foot] = span(el, cs), box = { l: Math.max(b.left, clip.l), t: Math.max(t, clip.t), r: Math.min(b.right, clip.r), b: Math.min(foot, clip.b) };
+          // Out of sight for good: above or beside the window, or under it where nothing scrolls to it (a drawer that is closed).
+          // One that turns is not out of sight for the moment it is beside the window or scaled to nothing.
+          const across = turning ? el.offsetWidth !== 0 : box.r > box.l && box.r > 0 && box.l < W;
+          const sees = cs.visibility === "visible" && across && box.b > box.t && box.b > 0 && !(by === "window" && box.t >= H);
+          if (sees) lit.add(el);
+          if (sees && (cs.display !== "inline" || DRAWS.test(el.localName))) { // words in a line may stand out of their line's box: not counted
+            seen.add(el);
+            if (!at.turns) { // inside what turns, nothing has a place of its own
+              low = Math.max(low === null ? 0 : low, box.b);
+              if (by) top = Math.min(top, box.t);
+            }
+            if (by === "window") win = true;
+          }
+          if (el instanceof SVGElement) return; // an icon's own drawing
+          const holds = turning || holdsFixed(cs), own = { ...clip };
+          if (cs.overflowX !== "visible") { own.l = Math.max(own.l, b.left); own.r = Math.min(own.r, b.right); }
+          if (cs.overflowY !== "visible") { own.t = Math.max(own.t, b.top); own.b = Math.min(own.b, b.bottom); }
+          const next = { clip: own, by, turns: at.turns || turning, absClip: at.absClip, absBy: at.absBy, fixedClip: at.fixedClip, fixedBy: at.fixedBy, held: at.held || holds };
+          if (holds || place !== "static") { next.absClip = own; next.absBy = by; }
+          if (holds) { next.fixedClip = own; next.fixedBy = by; }
+          for (const c of el.children) visit(c, next);
+        };
+        const open = { l: -Infinity, t: -Infinity, r: Infinity, b: Infinity };
+        for (const c of document.body.children) visit(c, { clip: open, by: "", absClip: open, absBy: "page", fixedClip: open, fixedBy: "", held: holdsFixed(getComputedStyle(document.body)) });
+        // The page's own top-level layers count to their foot whether they draw or not, but one out of the flow that draws nothing.
+        // One that turns or moves without end is taken as laid out, not as it stands at this moment.
+        for (const c of document.body.children) {
+          if (SKIPPED.test(c.localName) || !c.getAttribute("data-bk-id") || (!seen.has(c) && /absolute|fixed/.test(getComputedStyle(c).position))) continue;
+          low = Math.max(low === null ? 0 : low, span(c, getComputedStyle(c))[1]);
+        }
+        // Whether the main shows nothing, only when that is sure: not displayed or fully transparent, itself or around it; hidden; with
+        // no size and nothing standing out of it; or out of sight. What could still paint with no box of its own (words, a mark CSS
+        // adds, a shadow), a motion without end that may show it or move it (a blink is seen the next moment) and an element that draws itself
+        // from its script leave it unsaid; so does a box that is empty or of its background's own colour: it is in sight.
+        const shows = () => {
+          // First what hides it whole, that no motion of its own takes away: nothing that turns inside it shows it.
+          for (let n = main; n; n = n.parentElement) { const c = getComputedStyle(n); if ((c.display === "none" && !endless.some((a) => a.el === n && !a.part && a.keys.includes("display"))) || (c.opacity === "0" && !blinks(n))) return false; }
+          if (endless.some((a) => a.keys.some((k) => SHOWS.test(k)) && (main.contains(a.el) || (!a.part && a.el.contains(main))))) return true;
+          const inside = [main, ...main.querySelectorAll("*")];
+          if ((main instanceof SVGElement && main.ownerSVGElement) || inside.some((e) => lit.has(e) || e.shadowRoot || e.localName.includes("-"))) return true;
+          return inside.some((e) => {
+            const c = getComputedStyle(e), b = e.getBoundingClientRect();
+            if (SKIPPED.test(e.localName) || c.visibility !== "visible" || c.display === "none" || (b.width > 0 && b.height > 0) || (c.overflowX !== "visible" && c.overflowY !== "visible")) return false;
+            if (c.boxShadow !== "none" || ["::before", "::after"].some((x) => !/^(none|normal|)$/.test(getComputedStyle(e, x).content))) return true;
+            return Array.prototype.some.call(e.childNodes, (n) => { if (n.nodeType !== 3 || !n.data.trim()) return false; const words = document.createRange(); words.selectNodeContents(n); return words.getClientRects().length > 0; });
+          });
+        };
+        // Not at rest yet: a font or a picture on its way, or a motion that ends.
+        const soon = (!!document.fonts && document.fonts.status === "loading") || Array.prototype.some.call(document.images, (i) => !i.complete && i.loading !== "lazy")
+          || animations.some((a) => a.playState === "running" && a.effect && a.effect.getComputedTiming().endTime !== Infinity);
+        send({ type: "room", seq: m.seq, tall: H, main: r ? [r.x, r.y, r.width, r.height] : null, low, top, win, soon, none: !!main && !shows() });
+      };
+      answer();
     } else if (m.type === "absbox") {
       // The box a layer would have set Absolute as the toggle sets it (its static parent relative, left and top where it is), asked
       // once, when the designer turns Absolute on: the write they asked for. Never asked by inspect, which only reads (C8). Tried
@@ -1791,16 +1882,25 @@ export function snapshot(screen, el) {
   return copy.outerHTML;
 }
 
-/** Replace the source element `id` with a snapshot of it. Returns the new element. */
+/** Replace the source element `id` with a snapshot of it. Returns the new element; the screen's own <body> or <head> stays itself, its
+ *  attributes and what it holds put back into it: a template drops either tag, so ⌘Z left its first child in its place, the rest
+ *  lost, or threw when it held none (2026-12-24; as putBackInPlace in app.js). */
 export function restoreElement(screen, id, html) {
   const old = [...screen.doc.querySelectorAll("*")].find((n) => screen.ids.get(n) === id);
   if (!old) throw new Error(`Element ${id} is no longer in ${screen.file}`);
   const t = screen.doc.createElement("template");
-  t.innerHTML = html;
+  const own = /^<(?:body|head)(?=[\s>])/i.test(html);
+  t.innerHTML = own ? html.replace(/^<\w+/, "<div").replace(/<\/\w+>$/, "</div>") : html;
   const el = t.content.firstElementChild;
   for (const n of [el, ...el.querySelectorAll("[data-bk-id]")]) {
     screen.ids.set(n, n.getAttribute("data-bk-id"));
     n.removeAttribute("data-bk-id");
+  }
+  if (own) {
+    for (const a of [...old.attributes]) old.removeAttribute(a.name);
+    for (const a of [...el.attributes]) old.setAttribute(a.name, a.value);
+    old.replaceChildren(...el.childNodes);
+    return old;
   }
   old.replaceWith(el);
   return el;
@@ -2057,6 +2157,7 @@ addEventListener("message", (e) => {
   else if (m.type === "inherited") w.resolve(cleanInherited(m, w.props || []));
   else if (m.type === "absbox" && Object.keys(m).length === 4 && (m.box === null || (Array.isArray(m.box) && m.box.length === 6 && m.box.every(finite)))) w.resolve(m.box && { w: m.box[0], h: m.box[1], absW: m.box[2], absH: m.box[3], mcW: m.box[4], mcH: m.box[5] }); // { bk, type, seq, box }: send() adds bk
   else if (m.type === "shown" && Object.keys(m).length === 4 && (m.shown === true || m.shown === false || m.shown === null)) w.resolve(m.shown); // { bk, type, seq, shown }: send() adds bk
+  else if (m.type === "room") w.resolve(cleanRoom(m));
   else w.resolve(null);
 });
 
@@ -2309,6 +2410,16 @@ export async function tokensOf(frame, el, props, colors = false) {
 export async function shownOf(frame, el, opts) { // opts: { until }, as ask takes it
   const id = frame.screen.ids.get(el);
   return id ? ask(frame, { type: "shown", id }, 1000, opts) : null;
+}
+/** The room a component's page takes in its frame (see the probe's "room"), asked with the height the frame was just given:
+ *  { tall: the window's own height at that moment, main: its box or null, low: the foot of what it draws (null: no layer),
+ *  top: the highest point of what is laid out against the window or the page (0 or less), win: whether anything drawn is
+ *  fixed against the window, soon: not at rest yet, none: whether the main surely shows nothing }, or null when it didn't answer. */
+export const roomIn = (frame, main, tall) => ask(frame, { type: "room", main: (main && frame.screen.ids.get(main)) || "0", tall }, 1500);
+function cleanRoom(m) { // { bk, type, seq, … } and nothing else, finite numbers
+  const box = m.main === null || (Array.isArray(m.main) && m.main.length === 4 && m.main.every(finite));
+  if (Object.keys(m).length !== 10 || !box || !finite(m.tall) || !(m.low === null || finite(m.low)) || !finite(m.top) || typeof m.win !== "boolean" || typeof m.soon !== "boolean" || typeof m.none !== "boolean") return null;
+  return { tall: m.tall, main: m.main && { x: m.main[0], y: m.main[1], width: m.main[2], height: m.main[3] }, low: m.low, top: m.top, win: m.win, soon: m.soon, none: m.none };
 }
 /** The box a layer would have set Absolute (see the probe's "absbox"): { w, h, absW, absH, mcW, mcH }, or null when the frame did not
  *  answer within 250 ms, doesn't have it, or it is Absolute already. Asked only by the Absolute toggle, never by inspect (C8). */

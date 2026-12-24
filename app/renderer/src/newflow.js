@@ -194,7 +194,7 @@ export function initNewFlow(dialog, deps) {
       let res;
       try {
         for (let tries = 0; ; tries++) {
-          res = await post("/api/build/flow", { flow: ref, files: group.map((x) => x.file), ...(r.files?.length ? { attachments: r.files } : {}), ...unkeptOf(group) }, undefined, heed);
+          res = await post("/api/build/flow", { flow: ref, files: group.map((x) => x.file), ...(r.files?.length ? { attachments: r.files } : {}), ...r.web, ...unkeptOf(group) }, undefined, heed);
           if (res.status !== 409 || tries === 4 || r.stop) break;
           await new Promise((done) => setTimeout(done, 1500));
         }
@@ -237,7 +237,7 @@ export function initNewFlow(dialog, deps) {
         // be letting go of the model for a moment: wait for it rather than fail the next state.
         let res;
         for (let tries = 0; ; tries++) {
-          res = await post("/api/build", { flow: ref, file: row.file, starters, ...(r.files?.length ? { attachments: r.files } : {}), ...(hasUnkept(row) ? { note: row.unkept } : {}) }, undefined, heed);
+          res = await post("/api/build", { flow: ref, file: row.file, starters, ...(r.files?.length ? { attachments: r.files } : {}), ...r.web, ...(hasUnkept(row) ? { note: row.unkept } : {}) }, undefined, heed);
           if (res.status !== 409 || tries === 4 || r.stop) break;
           await new Promise((done) => setTimeout(done, 1500));
         }
@@ -312,9 +312,11 @@ export function initNewFlow(dialog, deps) {
     return true;
   }
   /** New states that joined a file's plan: built as a new file's are. `report`: where its progress goes instead of
-   *  deps.onProgress (a request's own reply: canvas-progress-block-ux.md §7, no message of its own). */
-  async function build(ref, entries, files = [], stopper = null, label = "", gate = null, report = null) {
-    const project = deps.projects().find((p) => p.id === ref.split("/")[0]), profile = await deps.loadProfile((project.cards || []).find((c) => c.name === ref.split("/")[1])?.profile || project.profile), r = { spent: 0, stop: false, files, gate, report };
+   *  deps.onProgress (a request's own reply: canvas-progress-block-ux.md §7, no message of its own). `web`: the request's web pages
+   *  and web-search answers as its planning call carried them ({ pages, research }, or {} with none), sent with every build call
+   *  of this request only, so a request with none sends what it did (owner's M6 yes, 2026-12-24). */
+  async function build(ref, entries, files = [], stopper = null, label = "", gate = null, report = null, web = {}) {
+    const project = deps.projects().find((p) => p.id === ref.split("/")[0]), profile = await deps.loadProfile((project.cards || []).find((c) => c.name === ref.split("/")[1])?.profile || project.profile), r = { spent: 0, stop: false, files, gate, report, web };
     if (stopper) stopper.stop = () => { r.stop = true; };
     const rows = await buildSafe(ref, r, profile, entries.length === 1 ? label || entries[0].file.replace(/\.html$/, "") : `${entries.length} new screens`, entries);
     return { rows, spent: r.spent };

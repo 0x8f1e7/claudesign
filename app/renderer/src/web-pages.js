@@ -605,8 +605,8 @@ export function webPages(deps) {
     return out;
   }
   /** The pages of a request, taken out of the composer (§6): `send`, the read ones as /api/web/read answered them (what the
-   *  server’s readPages takes); `shown`, every one for the chat (§8). flow: a whole-file talk, whose pages go with each of its
-   *  messages; goesOn: the talk goes on (else a new talk starts with only what is in the composer). `back` is the composer’s
+   *  server’s readPages takes); `shown`, every one for the chat (§8). flow: a whole-file talk, whose pages go with the request they
+   *  were added to; goesOn: this message answers that request's question, and takes its pages again (else only what is in the composer). `back` is the composer’s
    *  own pages, for restore(). */
   function take(flow = null, goesOn = false) {
     armed = null; note(null); // a send ends what a paste could undo, and the line’s word about it

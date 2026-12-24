@@ -300,6 +300,10 @@ ${scripts.map((f) => `<script src="${base}${f}"></script>`).join("\n")}
         const hit = await this.resolve(pathname);
         return hit && typeof hit === "object" && /^text\/css/.test(hit.type) && fonts.size ? { ...hit, body: keyFonts(hit.body, pathname) } : hit;
       },
+      /** Each font's keyed address, by its path under project/ as `fonts` holds it: for the system's own editor, whose draft
+       *  stylesheet is drawn inline and never passes serve() (dev-server.mjs, /api/system, which decides who gets it). Built here,
+       *  in memory; never written anywhere (D3). */
+      fontAddresses: () => Object.fromEntries([...fonts].map((rel) => [rel, `${keyed}${rel}`])),
       async resolve(pathname) {
         if (pathname.startsWith("/_blob/")) return blob(pathname.slice(7));
         if (pathname.startsWith(schemaBase)) { const n = pathname.slice(schemaBase.length); return schemaNames.includes(n) ? { body: await fs.readFile(path.join(dir, "props", n), "utf8"), type: types[".json"] } : null; }

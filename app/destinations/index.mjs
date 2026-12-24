@@ -111,7 +111,7 @@ function makeRegistry(list, ctx) {
     entries: (flow, who, fresh = false, quick = false) => Promise.all(list.map((d) => entry(d, flow, who, fresh, quick))),
     entry: (id, flow, who) => entry(get(id), flow, who, false),
     /** Start a sync; its result comes later, read from the job. */
-    async start(id, flow, label, who, origin) {
+    async start(id, flow, label, who, origin, replace) { // replace: the yes to the destination's own question (asks), passed on as it is
       const dest = get(id);
       const shut = typeof dest.gate === "function" ? await dest.gate(who) : null;
       if (shut) throw refusal(shut.reason, shut.message, shut.code);
@@ -122,7 +122,7 @@ function makeRegistry(list, ctx) {
       if (was && (was.state === "running" || was.state === "waiting")) throw refusal("busy", "This file is being synced there already. Wait for it to finish.");
       const job = { destination: id, flow, label, state: "running", startedAt: Date.now(), first: !(await dest.status(flow).catch(() => ({ synced: false }))).synced, route: "here" };
       jobs.set(key(id, flow), job);
-      Promise.resolve().then(() => dest.sync(flow, { label, who, origin, job })).then((out) => {
+      Promise.resolve().then(() => dest.sync(flow, { label, who, origin, job, replace })).then((out) => {
         if (out?.waiting) { if (job.state === "running") { job.state = "waiting"; job.route = out.waiting; job.firstTime = !!out.firstTime; } }
         else end(job, "done", out);
       }, (e) => end(job, "failed", e.refusal ? e : { reason: "failed" }));

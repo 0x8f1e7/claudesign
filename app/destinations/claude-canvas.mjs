@@ -6,7 +6,7 @@
 import { windowAlive } from "./index.mjs";
 import { withLeftOut } from "../pictures-left-out.mjs";
 
-let canvas = null; // what dev-server.mjs hands over: status, twoWay, available, sync, pending
+let canvas = null; // what dev-server.mjs hands over: status, twoWay, available, sync, asks, pending
 
 export default {
   id: "claude-canvas",
@@ -47,8 +47,10 @@ export default {
     // MS-2: otherAccount, last synced from another Claude account than the one signed in now (dev-server.mjs accountMismatch).
     return a ? { synced: true, url: a.url, syncedAt: a.syncedAt, label: a.label || "", version: a.version || "", otherAccount: a.otherAccount === true } : { synced: false };
   },
-  async sync(flow, { label, who, origin, job }) {
-    const done = await canvas.sync(flow, label, who, origin);
+  /** Whether its sync would replace edits a pull left on the canvas: the question ({ reason, message, boards, … }), or null. */
+  asks: (flow, replace) => canvas.asks(flow, replace),
+  async sync(flow, { label, who, origin, job, replace }) {
+    const done = await canvas.sync(flow, label, who, origin, replace);
     // A reason the model state words (MS-3: Claude Code's state, the network) is passed on as it is.
     if (done.code) throw Object.assign(new Error(done.text), { refusal: true, reason: done.reason || (done.code === 409 && /edited on Claude/.test(done.text) ? "changed" : done.code === 409 && /Another file/.test(done.text) ? "busy" : "failed") });
     // The file's own pictures the sync leaves out (pictures-left-out.mjs), counted at its start on the screens it sends; kept on the job,

@@ -298,8 +298,9 @@ export function layerAtPath(html, steps, label = "") {
 /**
  * The canvas's files for one Baker file.
  * file: { title, pages: [{ id, name, sections: [{ id, title, frames: [{ file, kind, name?, width?, height? }] }] }],
- *         screens: [{ file, html }], device: { width, height },
+ *         screens: [{ file, html, own? }], device: { width, height },
  *         ds: { title, namespace, base, artifact, version, files: [path under project/, copied from its artifact], made: { path: text Baker makes } } }
+ * file.places: the last sync's `components`, given while a board a pull left out still holds an edit there: it names its changes by them.
  * kept: the canvas.json the canvas has now, if any (its keys and entries Baker does not write are kept).
  * → { files: { "project/…": text }, copies: { "project/ds/…": { artifact, path, ver? } }, boards: [board path] }
  */
@@ -364,12 +365,15 @@ export function toCanvas(file, kept = null, now = new Date()) {
   const rule = layerRuleOf(ds);
   for (const c of all) c.named = rekeyOf(contents.get(boardOf(c.file))?.tree, rule);
   const overridesOf = (wrap, c) => Object.fromEntries(Object.entries(overridesIn(wrap)).map(([key, o]) => [c.named(key), o]));
-  for (const [b, { tree }] of contents) for (const wrap of instancesOf(tree)) {
+  // One with the designer's own layers inside stays as it stands on the canvas too (screens[].own: their places, instance-fill.mjs ownLayersIn).
+  const linkable = (b, tree) => { const own = byFile.get(fileOf(b)).own; return own?.length ? instancesOf(tree).filter((w, i) => !own.includes(i)) : instancesOf(tree); };
+  const sendable = (attr) => typeof attr === "string" && /^[a-z][a-z0-9-]{0,40}$/.test(attr) && !/^on|^data-bk-|^data-layer$|^name$/.test(attr);
+  for (const [b, { tree }] of contents) for (const wrap of linkable(b, tree)) {
     const c = entryOf(wrap);
     if (!c || c.file === fileOf(b)) continue;
     for (const [key, o] of Object.entries(overridesOf(wrap, c))) {
       if (wordsOf(o) !== undefined) c.keys.set(`t|${key}`, { key, kind: "text" });
-      for (const name of Object.keys((o && o.attrs) || {})) if (/^[a-z][a-z0-9-]{0,40}$/.test(name) && !/^on|^data-bk-|^data-layer$|^name$/.test(name)) {
+      for (const name of Object.keys((o && o.attrs) || {})) if (sendable(name)) {
         const was = c.keys.get(`a|${key}|${name}`), off = o.attrs[name] === null && !(name === "style" && isObj(o.style)) && !(name === "class" && isObj(o.classes));
         c.keys.set(`a|${key}|${name}`, { key, kind: "attr", attr: name, ...(was?.off || off ? { off: true } : {}) });
       }
@@ -383,17 +387,25 @@ export function toCanvas(file, kept = null, now = new Date()) {
   const replaced = (el, c) => { const n = fileComponentOf(el); return n !== null && n !== c.name && comps.has(n); };
   for (const c of all) {
     const master = contents.get(boardOf(c.file)), keyed = master ? keyedOf(master.tree) : new Map();
-    let n = 0, m = 0;
+    // The places it had (file.places): the same names for the same changes, one no screen or part has now kept too, new ones numbered after.
+    // One Baker never writes is passed over: its name goes into the board.
+    const ours = ([p, k]) => /^[ta][1-9]\d{0,5}$/.test(p) && isObj(k) && typeof k.key === "string" && (p[0] === "t" ? k.kind === "text" : k.kind === "attr" && sendable(k.attr));
+    const had = Object.fromEntries(Object.entries(file.places?.[c.stem]?.props || {}).filter(ours).map(([p, k]) => [p, { ...k, gone: true }])), named = new Map(), last = (z) => Math.max(0, ...Object.keys(had).filter((p) => p[0] === z).map((p) => Number(p.slice(1))));
+    for (const [prop, k] of Object.entries(had)) {
+      const key = c.named(k.key), id = k.kind === "text" ? `t|${key}` : `a|${key}|${k.attr}`;
+      named.set(id, prop);
+      if (!c.keys.has(id)) c.keys.set(id, { key, kind: k.kind, ...(k.attr ? { attr: k.attr } : {}), ...(k.off ? { off: true } : {}) });
+    }
+    let n = last("t"), m = last("a");
     c.props = {}; c.keyed = keyed;
     for (const [id, k] of [...c.keys].sort(([a], [z]) => (a < z ? -1 : 1))) {
       const el = keyed.get(k.key), raw = k.kind === "text" && el?.name === "style"; // raw: its words are the CSS as it stands
       if (!el || replaced(el, c) || (k.kind === "text" && (!onlyText(el) || (RAW_TEXT.has(el.name) && !raw)))) continue; // a change the component has no place for (a text with formatting in it, a component inside it)
-      const prop = k.kind === "text" ? `t${++n}` : `a${++m}`, had = k.kind === "text" ? null : attrOf(el, k.attr);
+      const prop = named.get(id) ?? (k.kind === "text" ? `t${++n}` : `a${++m}`), own = k.kind === "text" ? null : attrOf(el, k.attr);
       // absent: the component has no such attribute; its hole's default is "", which a pull must not write back as one.
-      c.props[prop] = { ...k, ...(raw ? { raw } : {}), value: raw ? master.p.content.slice(el.inner, el.close) : k.kind === "text" ? linesIn(master.p.content, el) : had ?? "", ...(k.kind === "text" ? {} : { absent: had === null }), el };
-      void id;
+      c.props[prop] = { ...k, ...(raw ? { raw } : {}), value: raw ? master.p.content.slice(el.inner, el.close) : k.kind === "text" ? linesIn(master.p.content, el) : own ?? "", ...(k.kind === "text" ? {} : { absent: own === null }), el };
     }
-    components[c.stem] = { name: c.name, ...(c.variant !== undefined ? { variant: c.variant } : {}), props: Object.fromEntries(Object.entries(c.props).map(([prop, { key, kind, attr, raw, value, absent }]) => [prop, { key, kind, ...(attr ? { attr } : {}), ...(raw ? { raw } : {}), value, ...(absent !== undefined ? { absent } : {}) }])) };
+    components[c.stem] = { name: c.name, ...(c.variant !== undefined ? { variant: c.variant } : {}), props: { ...had, ...Object.fromEntries(Object.entries(c.props).map(([prop, { key, kind, attr, raw, value, absent, off }]) => [prop, { key, kind, ...(attr ? { attr } : {}), ...(raw ? { raw } : {}), value, ...(absent !== undefined ? { absent } : {}), ...(off ? { off } : {}) }])) } };
   }
   /** A screen's (or a component's) markup with each instance an import of its component, and a component's holes. */
   const linked = (b, raw) => {
@@ -403,7 +415,7 @@ export function toCanvas(file, kept = null, now = new Date()) {
     // quote ("online = yes"), where the rule reads a name; each prop is judged by its own kind instead (runs).
     let runs = false;
     const edits = [], bare = [], own = all.find((c) => boardOf(c.file) === b);
-    for (const wrap of instancesOf(at.tree)) {
+    for (const wrap of linkable(b, at.tree)) {
       const c = entryOf(wrap);
       if (!c || c === own) continue;
       const o = overridesOf(wrap, c), props = Object.entries(c.props).map(([prop, k]) => {
@@ -503,12 +515,16 @@ renderVals() { return {${vals ? ` ${vals} ` : ""}}; }
   }
   const record = { title: ds.title, namespace: ds.namespace, artifact: ds.artifact, version: ds.version || null, copiedAt: now.toISOString() };
   const was = kept && typeof kept === "object" ? kept : {};
+  // Baker lays out its own artboards; an artboard someone added on the canvas, and its place, stays, and so does the page it is on
+  // when that page was added there too (Baker's own pages come first, as Baker has them).
+  const theirs = Object.entries(was.boards || {}).filter(([k]) => !k.startsWith("ds/") && !(k in boards) && !byFile.has(fileOf(k)) && !wasBaker(was, k));
+  const pages = file.pages.map((p) => ({ id: p.id, name: p.name })), on = new Set(theirs.map(([, v]) => v?.page));
+  const theirPages = (Array.isArray(was.pages) ? was.pages : []).filter((p) => p && typeof p.id === "string" && on.has(p.id) && !pages.some((q) => q.id === p.id));
   const index = {
     ...was, v: 3, createdOnFiles: was.createdOnFiles || { v: 1, at: now.toISOString() }, title: was.title || file.title,
     launch: was.launch || { view: "canvas" },
-    pages: file.pages.map((p) => ({ id: p.id, name: p.name })),
-    // Baker lays out its own artboards; an artboard someone added on the canvas, and its place, stays.
-    boards: { ...Object.fromEntries(Object.entries(was.boards || {}).filter(([k]) => !k.startsWith("ds/") && !(k in boards) && !byFile.has(fileOf(k)) && !wasBaker(was, k))), ...Object.fromEntries(Object.entries(boards).map(([k, v]) => [k, { ...(was.boards?.[k] || {}), ...v }])) },
+    pages: [...pages, ...theirPages],
+    boards: { ...Object.fromEntries(theirs), ...Object.fromEntries(Object.entries(boards).map(([k, v]) => [k, { ...(was.boards?.[k] || {}), ...v }])) },
     notes: { ...Object.fromEntries(Object.entries(was.notes || {}).filter(([k]) => !k.startsWith("s-"))), ...notes },
     designSystems: [...(was.designSystems || []).filter((d) => d && d.namespace !== ds.namespace), record],
     baker: { boards: order }, // which artboards are Baker's: one gone from Baker is removed from the canvas, one added on the canvas is not
@@ -638,7 +654,8 @@ function unlinked(content, components, masterOf = () => null, rule = layerRuleOf
       // component inside it, an attribute no prop is made for (name, on…). An attribute taken off (null) had no prop on this use.
       // A part passed through keeps its key as written (an old key by place stays one): only a part the canvas had a prop for is
       // written under the key the component has now, so two keys of one element never merge into one override (D4, F6).
-      const propOf = (k, kind, attr) => props.find(([, p]) => key(p.key) === k && p.kind === kind && (kind === "text" || p.attr === attr))?.[0];
+      // gone: a place only the record has (toCanvas): the canvas has it where this use still gives it, and there alone.
+      const propOf = (k, kind, attr) => props.find(([prop, p]) => key(p.key) === k && p.kind === kind && (kind === "text" || p.attr === attr) && !(p.gone && attrOf(c, prop) === null))?.[0];
       for (const [id, was] of Object.entries(kept)) {
         if (!isObj(was)) continue;
         const k = key(id), put = () => (o[id] ||= {});

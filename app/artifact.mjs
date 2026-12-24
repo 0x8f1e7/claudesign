@@ -12,7 +12,7 @@
 //       project/*.dc.html or project/assets/ file on the canvas that files.json does not name is removed (null)
 //   node app/artifact.mjs record <project/file> <canvas address> <version or -> [label]
 //       remembers the canvas after a sync, with what was sent, when and under what label
-//   node app/artifact.mjs pulled <project/file> <folder> <version>
+//   node app/artifact.mjs pulled <project/file> <folder> <version> [the paths the canvas's list gave…]
 //       the canvas's files were read into <folder> (the one holding project/): Baker reads them and keeps what
 //       would change, for the designer to apply in the Share dialog
 //   node app/artifact.mjs comments <project/file>
@@ -77,7 +77,7 @@ if (command === "list") {
   if (!res.ok) process.exit(1);
 } else if (command === "pulled" && FLOW.test(flow || "") && rest[0] && rest[1]) {
   // The canvas's files were read by Claude into a folder of its own: Baker reads them and says what would change.
-  const res = await post("/api/artifact/pulled", { flow, dir: path.resolve(rest[0]), version: rest[1] });
+  const res = await post("/api/artifact/pulled", { flow, dir: path.resolve(rest[0]), version: rest[1], ...(rest.length > 2 ? { listed: rest.slice(2) } : {}) });
   console.log(res.ok ? "Claudesign has read the canvas. Go back to Claudesign to see what would change." : `Claudesign could not read it: ${await res.text()}`);
   if (!res.ok) process.exit(1);
 } else if (command === "comments" && FLOW.test(flow || "")) {
@@ -125,4 +125,4 @@ if (command === "list") {
 } else if (command === "forget" && FLOW.test(flow || "")) {
   const res = await post("/api/artifact", { flow, url: "", label: "" });
   console.log(res.ok ? "Forgotten." : `Not done: ${await res.text()}`);
-} else fail("Usage: node app/artifact.mjs list | canvas <project/file> | record <project/file> <canvas address> <version or -> [label] | pulled <project/file> <folder> <version> | forget <project/file>");
+} else fail("Usage: node app/artifact.mjs list | canvas <project/file> | record <project/file> <canvas address> <version or -> [label] | pulled <project/file> <folder> <version> [paths…] | forget <project/file>");

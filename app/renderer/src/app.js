@@ -29,7 +29,7 @@ import { initScrollbars } from "./scrollbars.js";
 import { colorPicker, parseColor, cssColor } from "./color-picker.js";
 import { tokenPicker } from "./token-picker.js";
 import { fitName } from "./token-name.js";
-import { whileBusy, together as busyTogether, SHOW_AFTER, spinner, realPress } from "./busy.js";
+import { whileBusy, together as busyTogether, SHOW_AFTER, SECOND_PRESS, spinner, realPress } from "./busy.js";
 import { onModelState, OFF, NOT_SET_UP, chosen, modelState, forgetToken, checkNow } from "./model-state.js";
 import { wordsFor, sayFor, REFUSED_SAID } from "./model-words.mjs";
 import { valueRuns, quietCode } from "./strip-code.mjs"; // the D12 rule for the hand-edit log, shared with the server (Model's, from its commit)
@@ -40,7 +40,7 @@ import { setOf, placeIn, shownOption, nextValue, frameName, valueWhy, PROPERTY, 
 import { imeCatch } from "./ime-catch.js"; // an input method's word before the frame has the keyboard (ux ruling (a), 2026-12-20)
 import { useLibrary, setSystemCopies, takeSystemCopies, insertCard, placeOf as insertPlaceOf, cardRows, drewFrom, systemCopiesOf, systemMainOf, INSERT_WORDS, updateRows, updatedSaid, systemDrawnOf, setDrawn, UPDATE_WORDS, NOTICE_WORDS, REVIEW_WORDS, pendingRows, toTell, sameMarkup, REMOVED_WORDS, removedNames, drawnInForce, drawnEverywhere, MIXED_WORDS, SYSTEM_MISSING } from "./library.js"; // a system's components as linked instances: the take at save (canvas-ds-library-contract.md §5)
 import { authorIdsBefore, authorMap, writtenBody, previewText, mainIn } from "./component-host.mjs"; // a design system's component on the canvas (canvas-ds-edit-spec.md)
-import { makeChatSaver, newId } from "./chat-save.js"; // the chat kept message by message (the chat save contract, 2026-12-22)
+import { makeChatSaver, newId, WINDOW } from "./chat-save.js"; // the chat kept message by message (the chat save contract, 2026-12-22)
 import { linksOut, wayOut } from "./way-out.js"; // the page to the web
 import { roundCheck, takeCodeOut, damaged, damagedIn, unchecked, onCheckFailed } from "./round-check.mjs"; // #39, the open side: a screen that fails it is held (shell-39-spec.md §1)
 
@@ -709,7 +709,8 @@ function flowMoved(from, to) {
   if (state.flow === from) flowSwitch(from, to, "a move to another folder");
   if (saveFor === from) saveFor = to; // autosave's retry is tried at the new address (canvas-savetry)
   tabs = tabs.map((r) => (r === from ? to : r));
-  for (const kept of [sessions, chats]) if (kept.has(from)) { kept.set(to, kept.get(from)); kept.delete(from); }
+  for (const kept of [sessions, chats, diskNewer]) if (kept.has(from)) { kept.set(to, kept.get(from)); kept.delete(from); }
+  if (staleOnDisk.delete(from)) staleOnDisk.add(to); // written while it was away: its next open still reads the disk
   chatSaver.move(from, to, { flow: to }); // what waits to be saved goes to the new address
   store.set("baker.recents", recents().map((r) => (r === from ? to : r)));
   if (state.flow === from) state.flow = to;
@@ -723,7 +724,7 @@ function flowsGone(test) {
   if (state.flow && test(state.flow)) { state.flow = null; state.screens = []; state.sel = null; }
 }
 
-/** A file not open whose disk a request or a build wrote meanwhile (extend, a copy, a frame, a built screen): it is marked so its
+/** A file not open whose disk a request, a build or a pull wrote meanwhile (extend, a copy, a frame, a built screen): it is marked so its
  *  next open reads the disk again, keeping its undo history (C7). That read keeps each screen with unsaved edits as the designer
  *  has it and reads the others anew (C7, “A”: diskNewer), and the mark goes with it. Its stash is never deleted for it. */
 const staleOnDisk = new Set();
@@ -741,14 +742,17 @@ function markNewer(flow, file, text) {
 }
 /** The notice for screens kept over a rewrite, said when it is found (ux ruling, canvas-keep-mine-ux.md): one toast per event,
  *  naming the screen; for one screen on the page shown, “Show history” selects it and opens Inspect at History. The pull says it
- *  in its own dialog instead (KEPT_MINE.pulled). */
+ *  in its own dialog instead (KEPT_MINE.pulled); one that ended with Share closed is said here, in words of its own (pulledOver,
+ *  keptAway), and builds and pulls found together in one toast that says neither. Said or not, no open leaves that note behind. */
 function tellKeptMine(files) {
+  const pulled = state.screens.filter((s) => s.pulledOver && files.includes(s.file)).length;
+  for (const s of state.screens) s.pulledOver = false;
   if (!files.length) return;
-  const label = files.length === 1 ? nameOf(files[0]).label : "";
+  const label = files.length === 1 ? nameOf(files[0]).label : "", many = !pulled ? KEPT_MINE.many : pulled < files.length ? KEPT_MINE.manyBoth : KEPT_MINE.manyPulled;
   // On the page shown, drawn or not yet: a blank a build just filled is still off the canvas when it is found (hiddenBlank), and
   // showHistoryOf draws it at the press (ux ruling §3: one screen gets the action).
   const here = !!label && state.screens.some((s) => s.file === files[0]) && onPage(files[0]);
-  notify(label ? KEPT_MINE.one(label) : KEPT_MINE.many(files.length), null, here ? { label: "Show history", run: () => showHistoryOf(files[0]) } : null);
+  notify(label ? (pulled ? KEPT_MINE.onePulled : KEPT_MINE.one)(label) : many(files.length), null, here ? { label: "Show history", run: () => showHistoryOf(files[0]) } : null);
 }
 /** The designer's press on “Show history”: that screen selected, Inspect open, its History section in view. */
 function showHistoryOf(file) {
@@ -771,6 +775,20 @@ function builtUnder(flow, files) {
   for (const s of state.screens) if (files.includes(s.file) && stillUnsaved(s)) { diskNewer.get(flow)?.delete(s.file); markNewer(flow, s.file, ""); found.push(s.file); }
   staleOnDisk.add(flow);
   tellKeptMine(found);
+}
+/** A pull wrote these screens of a file that isn't in front, and its tab has them with the designer's unsaved edits: they stay the designer's
+ *  (C7, “A”), one its leaving saved meanwhile too, and that tab's next open reads the others. said: Share says it in its own line, so that
+ *  open doesn't say it again; not said (Share closed), that open says it was a pull (pulledOver, page memory only). Returns those kept. */
+function keptAway(flow, files, said) {
+  const kept = (sessions.get(flow)?.screens || []).filter((s) => files.includes(s.file));
+  for (const s of kept) {
+    // writtenFrom: a component's instances show that version, so the next save reads their own changes against it, not against no text.
+    // saved: that version again, never equal to a screen's text for the space before it, so a save after one that failed reads the same.
+    if (!stillUnsaved(s)) Object.assign(s, { writtenFrom: s.writtenFrom ?? s.openedAs?.text ?? s.openedAs ?? s.saved, saved: ` ${s.saved}`, touched: true });
+    diskNewer.get(flow)?.delete(s.file); if (said) markNewer(flow, s.file, "");
+    s.pulledOver = !said;
+  }
+  return kept.map((s) => s.file);
 }
 /** The designer is in this file's editor. The dashboard and a design system's page stash the file and keep state.flow, so a
  *  reopen from there would pull them back (C6): what moves the view or reads the file again asks this, not state.flow alone. */
@@ -9369,7 +9387,7 @@ async function writeScreens(flow, work, auto) {
       if (gate.later) continue;
       if (gate.why) { screen.refused = { why: gate.why, html: was, told: !!screen.refused?.told }; refused.push({ screen, why: gate.why }); continue; }
       const html = gate.html;
-      const res = await fetch("/api/save", { method: "POST", headers: { "content-type": "application/json", "x-baker-token": session, ...(screen.openedAs && { "x-baker-new-version": "1" }) }, body: JSON.stringify({ flow, file: screen.file, html, auto, mark: screen.mark }) }); // the first save after an open that changed it is a version of its own in its history, never over the one it was opened from. A header, not a field of the body: an older server still running refuses a body with a field it doesn't know, and leaves a header alone
+      const res = await fetch("/api/save", { method: "POST", headers: { "content-type": "application/json", "x-baker-token": session, "x-baker-window": WINDOW, ...(screen.openedAs && { "x-baker-new-version": "1" }) }, body: JSON.stringify({ flow, file: screen.file, html, auto, mark: screen.mark }) }); // the first save after an open that changed it is a version of its own in its history, never over the one it was opened from. A header, not a field of the body: an older server still running refuses a body with a field it doesn't know, and leaves a header alone
       // Held by the server: refused for this screen alone, in the server's own words, and the screens after it are saved. Its answer hangs on
       // the file's components as they are on disk too, so the same text is asked again at the next save (why: for a caller with words of its own).
       // Over its size the same, with the server's words for one screen (x-baker-screen); file: its answer, for words that name the file.
@@ -9385,7 +9403,7 @@ async function writeScreens(flow, work, auto) {
       if (Array.isArray(answer?.missingPictures)) for (const m of answer.missingPictures) if (m && typeof m.src === "string" && (m.shown === null || m.shown === undefined || typeof m.shown === "string")) missing.push({ screen: screen.file, src: m.src, shown: typeof m.shown === "string" && m.shown.trim() ? m.shown.trim() : null });
       screen.saved = html; screen.source = "baker"; delete screen.refused; delete screen.openedAs;
       screen.revisions = null; // there is a new one: list them again when asked
-      diskNewer.get(flow)?.delete(screen.file); // the designer's version is on disk now: nothing more is said (C7, “A”)
+      diskNewer.get(flow)?.delete(screen.file); screen.pulledOver = false; // the designer's version is on disk now: nothing more is said (C7, “A”)
     }
   } catch (e) { if (!(e.res?.status < 500)) none = false; throw Object.assign(e, { refused }); } // no answer, or a fault on the way: it may be written
   // Nothing written: what this save took along (writeOutComponents) is as the open left it again, nothing to save, so with the edits undone the
@@ -9400,6 +9418,9 @@ async function writeScreens(flow, work, auto) {
 const KEPT_MINE = {
   one: (name) => `“${name}” was rebuilt while you had unsaved changes. Saving keeps your version; the build is in Inspect › History.`,
   many: (n) => `${n} screens were rebuilt while you had unsaved changes. Saving keeps your versions; each build is in its screen’s Inspect › History.`,
+  onePulled: (name) => `“${name}” was pulled from the canvas while you had unsaved changes. Saving keeps your version; the canvas’s version is in Inspect › History.`,
+  manyPulled: (n) => `${n} screens were pulled from the canvas while you had unsaved changes. Saving keeps your versions; the canvas’s versions are in each screen’s Inspect › History.`,
+  manyBoth: (n) => `${n} screens were changed while you had unsaved changes. Saving keeps your versions; the new versions are in each screen’s Inspect › History.`,
   pulled: (names) => (names.length === 1 && names[0] ? `“${names[0]}” kept your unsaved changes. Saving keeps your version; the canvas’s version is in its history.`
     : `${names.length} screens kept your unsaved changes. Saving keeps your versions; the canvas’s versions are in their history.`),
   brought: (n) => `${n} ${n === 1 ? "screen was" : "screens were"} brought back from the canvas. Claudesign’s earlier versions are in each screen’s history.`,
@@ -10089,15 +10110,48 @@ async function shareDialog(ref = state.flow, at = null) {
     if (typeof o?.message === "string" && o.message.trim()) return o.message;
     return parsed ? REFUSED_SAID[said] : `${fail}: ${stopped(why)}`;
   };
-  async function syncTo(id) {
+  /** Before a sync that would replace or remove edits a pull left on the canvas (F14; ux, 2026-12-23), in the server's words: true for “Sync anyway”. */
+  const askReplace = ({ title, message, full }) => new Promise((done) => {
+    const q = h("dialog", { id: "sync-replace", "aria-labelledby": "sync-replace-title", "aria-describedby": "sync-replace-text" });
+    q.append(h("form", { method: "dialog" }, h("h2", { id: "sync-replace-title" }, title), h("p", { id: "sync-replace-text", class: "hint", title: full || null }, message),
+      h("div", { class: "buttons", onclick: () => { turned = performance.now(); } }, h("button", { type: "submit", autofocus: true }, "Cancel"), h("button", { type: "button", class: "danger", onclick: () => { done(true); q.close(); } }, "Sync anyway"))));
+    q.addEventListener("close", () => { q.remove(); done(false); }, { once: true }); // the yes was given at its press, so nothing pressed next comes before it
+    q.addEventListener("keydown", (e) => { if (e.repeat) e.preventDefault(); }); // a key held since before it opened doesn't answer it
+    for (const type of PRESSES) q.addEventListener(type, notMeant, on);
+    document.body.append(q); q.showModal(); turned = performance.now();
+  });
+  // The rest of a double press on that question, or of an Enter held on it, isn't a press on what lies under it: for half a second after its
+  // button, Share takes no press but Close's. Nor is the rest of a double press on Sync an answer: for half a second after it opens, the question
+  // takes none. Only the press is stopped: nothing changes its look or loses the focus (F2, L1), and Esc works.
+  let turned = -Infinity; // when the question last opened, or had a button pressed
+  let spent = ""; // the key that went down in that time: it presses nothing, however late it repeats or is let go
+  const PRESSES = ["mousedown", "click", "keydown"], notMeant = (e) => {
+    const down = e.type === "keydown", press = !down || e.key === "Enter" || (e.key === " " && !!e.target.closest?.("button")); // Space presses a button; in the version's name it's a space
+    const rest = down && e.repeat && e.key === spent;
+    if (down && !e.repeat) spent = "";
+    if ((!rest && performance.now() - turned >= SECOND_PRESS) || !alive() || !press || e.target.closest?.(".dlg-close")) return;
+    if (down) spent = e.key; // a button is pressed by Space let go only if its way down wasn't stopped
+    if (e.repeat || e.type === "mousedown") turned = performance.now(); // held, or let go later: its end is no press either
+    e.preventDefault(); e.stopImmediatePropagation();
+  };
+  for (const type of PRESSES) d.addEventListener(type, notMeant, on);
+  async function syncTo(id, replace = null) {
     const dest = dests?.find((x) => x.id === id);
     if (!dest || busyOf(dest) || own(dest).why) return; // off for a reason: its line and tooltip say why (C3 §3)
     told.delete(id); press(dest, "sync");
     if (state.flow === ref && autosaving() && unsaved().length) await save({ auto: true }); // what is published is the file as saved
     let res;
-    try { res = await post("/api/destination/sync", { destination: id, flow: ref, label: (typed.get(id) || "").trim().slice(0, 60) }); } catch { res = null; }
+    try { res = await post("/api/destination/sync", { destination: id, flow: ref, label: (typed.get(id) || "").trim().slice(0, 60), ...(replace ? { replace } : {}) }); } catch { res = null; }
     busy.delete(id);
     if (!alive()) return;
+    if (res?.headers.get("x-baker-reason") === "would-replace") {
+      const asked = await res.json(), sync = back;
+      repaintEntry(id); // its button is itself again under the question
+      const yes = await askReplace(asked);
+      if (!alive()) return;
+      if (yes) return syncTo(id, asked.yes);
+      back = sync; giveBack(); return;
+    }
     if (!res || !res.ok) {
       told.set(id, await replyOf(res, "It was not published", "sync"));
       await apply(await read(true));
@@ -10246,7 +10300,7 @@ async function shareDialog(ref = state.flow, at = null) {
     } }, "Get comments");
     const STATUS = { canvas: "edited on the canvas", both: "edited on the canvas and in Claudesign: the canvas’s version replaces Claudesign’s, which stays in the screen’s history", unsaved: KEPT_MINE.row };
     // A screen with unsaved changes here keeps them at Apply (C7, “A”): its row says so before (F14), in place of canvas or both.
-    const unsavedHere = (file) => ref === state.flow && stillUnsaved(state.screens.find((s) => s.file === file));
+    const unsavedHere = (file) => stillUnsaved((ref === state.flow ? state.screens : sessions.get(ref)?.screens || []).find((s) => s.file === file)); // in front, or as its tab holds it
     const pullReview = (pull) => {
       const rows = pull.items.filter((x) => x.status !== "same");
       // Each screen by its name, as everywhere in Baker (names.mjs); a file not open here, by its file name made readable.
@@ -10263,18 +10317,23 @@ async function shareDialog(ref = state.flow, at = null) {
         // The screens on the canvas are now the ones on disk; the view stays (C6). One with unsaved edits is kept as the designer has
         // it, by the same rule as a build's (C7, “A”): its save writes their version, the canvas's stays a revision in its history.
         // This line says it, and no toast (ux ruling §1).
-        const read = out.applied && state.flow === ref ? await openFlow(ref, true, true, { pull: true, mine }) : null;
+        let read = out.applied && state.flow === ref ? await openFlow(ref, true, true, { pull: true, mine }) : null;
+        if (out.applied && !read) { // not in front: its next open reads the disk, as after a build, not what its tab held (found fault, lost work, 2026-12-24)
+          staleIfAway(ref); read = { kept: keptAway(ref, [...mine].filter((f) => !out.left?.some((x) => x?.file === f)), alive()) };
+        }
         const left = Array.isArray(out.left) ? out.left.filter((x) => x && typeof x.why === "string") : [], keptNow = (read?.kept || []).filter((f) => files.includes(f) && !left.some((x) => x.file === f)), brought = out.applied - keptNow.length;
-        told.set(CANVAS, [drop || !out.applied ? "Nothing was changed." : "", brought > 0 && KEPT_MINE.brought(brought), keptNow.length && KEPT_MINE.pulled(keptNow.map((f) => nameOf(f).label)), left.length && KEPT_MINE.left(left)].filter(Boolean).join(" "));
+        told.set(CANVAS, drop && pull.changed ? pull.changed : [drop || !out.applied ? "Nothing was changed." : "", brought > 0 && KEPT_MINE.brought(brought), keptNow.length && KEPT_MINE.pulled(keptNow.map(named)), left.length && KEPT_MINE.left(left)].filter(Boolean).join(" "));
         leftWhy = left.length > 1 ? { text: told.get(CANVAS), why: left.map((x) => x.why).join("\n") } : null;
         paint(await loadComments(ref));
       };
       return h("div", { class: "pull-review", id: "pull-review" },
         pull.dsNote ? h("p", { class: "hint pull-note", id: "pull-ds-note" }, pull.dsNote) : null, // pulled with another version of the design system: said above the rows
         pull.ds ? h("p", { class: "hint" }, pull.ds) // the server's whole sentence
-          : rows.length ? h("p", { class: "hint" }, `Edited on the canvas since the last sync (${rows.length}):`) : h("p", { class: "hint" }, "Nothing was edited on the canvas since the last sync."),
+          : rows.length ? h("p", { class: "hint" }, `Edited on the canvas since the last sync (${rows.length}):`) : h("p", { class: "hint", ...(pull.changed ? { id: "pull-changed" } : {}), ...(pull.changedTitle ? { title: pull.changedTitle } : {}) }, pull.changed || (pull.notes.length ? "Nothing to bring back from the canvas." : "Nothing was edited on the canvas since the last sync.")), // the server's sentence when the canvas changed with nothing to apply; a name cut short, whole in its tooltip
         ...rows.map((x, i) => h("label", { class: "pull-row" }, ticks[i], h("span", {}, named(x.file)), h("span", { class: "hint" }, ` · ${STATUS[unsavedHere(x.file) ? "unsaved" : x.status]}${x.missing?.length ? x.missing.length === 1 ? " · 1 picture is not brought back: Claudesign has no copy of it" : ` · ${x.missing.length} pictures are not brought back: Claudesign has no copy of them` : ""}`))),
-        ...pull.notes.map((n) => h("p", { class: "hint pull-note" }, n)),
+        ...pull.notes.map((n, i) => h("p", { class: "hint pull-note", ...(pull.titles?.[i] ? { title: pull.titles[i] } : {}) }, n)),
+        // What Apply lets the next sync replace, under the rows and above Apply (canvas-stop-ux.md §9.1 b).
+        rows.length && pull.also ? h("p", { class: "hint pull-note", id: "pull-also", ...(pull.alsoTitle ? { title: pull.alsoTitle } : {}) }, pull.also) : null,
         h("div", { class: "share-link" },
           h("button", { type: "button", id: "artifact-discard", onclick: () => finish([], true) }, rows.length ? "Discard" : "Close"),
           rows.length && !pull.ds ? h("button", { type: "button", id: "artifact-apply", class: "primary", onclick: () => finish(ticks.filter((c) => c.checked).map((c) => c.value), false) }, "Apply") : null));

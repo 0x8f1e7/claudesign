@@ -2352,7 +2352,7 @@ div.run-head { cursor: default; }
 /* Quitting, closing or reloading the Mac app while changes are saved (shell-quit-save-spec.md §3, 2026-12-14): 520 wide as
    Delete design system, Quit anyway quiet and red as the Save dialog's Don’t save (F13; PLAN, 2026-12-14: the quiet red, not --proto), a 16 px spinner before the hint.
    Its words aren't selectable (L3). */
-#quit-save { width: min(520px, calc(100vw - 48px)); user-select: none; -webkit-user-select: none; }
+#quit-save, #sync-replace { width: min(520px, calc(100vw - 48px)); user-select: none; -webkit-user-select: none; }
 #quit-save .hint { display: flex; align-items: center; gap: 8px; } #quit-save .hint .spin { width: 16px; height: 16px; }
 #quit-save .buttons .spacer { flex: 1; }
 /* The server stopped (settings.js serverStopped): the quit's dialog's width and form; Show Log at the left. */

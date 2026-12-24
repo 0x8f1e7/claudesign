@@ -255,6 +255,19 @@ function sourcesOf({ file, frames, htmlOf, copies }) {
   const masterBody = (master) => (!master ? null : master.copy != null ? copyBody(master.copy) : master.file !== file ? bodyFor(master.file) : null);
   return { sourceOf, masterBody };
 }
+/** A component as an instance of it shows it: an instance inside it that is empty in its file (as a model writes one, and as a pull brings one
+ *  back) is filled from its own component. Nothing is written. */
+function shownFrom({ sourceOf, masterBody }) {
+  const shown = (master, inside = []) => {
+    const body = masterBody(master);
+    for (const wrap of body?.querySelectorAll(`[${INSTANCE}]`).filter(isPlaceholder) || []) {
+      const its = sourceOf(wrap), from = its && its !== master && !inside.includes(its) ? shown(its, [...inside, master]) : null;
+      if (from) fillInstance(wrap, from, overridesOf(wrap, null), { form: "layer" });
+    }
+    return body;
+  };
+  return shown;
+}
 /** Whether a page's or a component's markup has an element of RAW_TEXT at all, the system's own script tag aside. */
 const RAW_TAG = new RegExp(`<(?:${[...RAW_TEXT].join("|")})`, "i");
 const hasRaw = (html) => { if (html == null) return false; const at = bodyRange(html); return RAW_TAG.test((at ? html.slice(at.from) : html).replace(SHELL_SCRIPT, "")); };
@@ -338,14 +351,40 @@ export function drawInstances(html, { file, frames = [], htmlOf, rule = {}, copi
 export function wordsInside(html, { file, frames = [], htmlOf, rule = {}, copies = {} }) {
   if (!html.includes(INSTANCE)) return [];
   L.useLayerRule(rule.layers, rule.standIn);
-  const { sourceOf, masterBody } = sourcesOf({ file, frames, htmlOf, copies }), out = [];
+  const sources = sourcesOf({ file, frames, htmlOf, copies }), shown = shownFrom(sources), out = [];
   const walk = (el) => { for (const c of el.children) {
     if (!c.hasAttribute(INSTANCE)) { walk(c); continue; }
-    const body = c.hasAttribute(SRC) ? null : masterBody(sourceOf(c));
+    const body = c.hasAttribute(SRC) ? null : shown(sources.sourceOf(c));
     if (body && !hasOwnContent(c, body)) for (const [key, o] of Object.entries(overridesOf(c, body))) if (key.includes("/") && hasInner(body, key) && (typeof o?.text === "string" || Array.isArray(o?.lines))) out.push({ word: o.text ?? o.lines.join(" "), component: c.getAttribute(INSTANCE) });
   } };
   walk(bodyOf(html));
   return out;
+}
+/** A screen's markup with each change of its own on an instance inside another one (a text, a colour, a link) in the outer one's record, as the
+ *  next save would put it there (one an older Baker left in the markup alone): sent so, a pull brings it back with the instance (D4). Nothing is
+ *  written. */
+export function withInsideRecorded(html, { file, frames = [], htmlOf, rule = {}, copies = {} }) {
+  if (!html.includes(INSTANCE)) return html;
+  L.useLayerRule(rule.layers, rule.standIn);
+  const at = bodyRange(html), body = bodyOf(html), sources = sourcesOf({ file, frames, htmlOf, copies }), shown = shownFrom(sources), found = [];
+  const walk = (el) => { for (const c of el.children) {
+    if (!c.hasAttribute(INSTANCE)) { walk(c); continue; }
+    const main = c.hasAttribute(SRC) ? null : shown(sources.sourceOf(c)), kept = main && !hasOwnContent(c, main) ? overridesOf(c, null) : null;
+    const more = kept ? Object.entries(overridesOf(c, main)).filter(([k]) => k.includes("/") && !(k in kept)) : [];
+    if (more.length) { c.setAttribute(OVERRIDES, JSON.stringify({ ...kept, ...Object.fromEntries(more) })); found.push(c); }
+  } };
+  walk(body);
+  return found.reduceRight((t, c) => t.slice(0, at.from + c.from) + c.write(escDrawn) + t.slice(at.from + c.to), html);
+}
+/** Which of a screen's outermost instances have the designer's own layers inside (hasOwnContent), by their place among them (0, 1, …): the
+ *  Claude canvas gets those as they stand, never their component's version in place of what is in them (design-canvas.mjs, D4). */
+export function ownLayersIn(html, { file, frames = [], htmlOf, rule = {}, copies = {} }) {
+  if (!html.includes(INSTANCE)) return [];
+  L.useLayerRule(rule.layers, rule.standIn);
+  const { sourceOf, masterBody } = sourcesOf({ file, frames, htmlOf, copies }), out = [];
+  const walk = (el) => { for (const c of el.children) if (c.hasAttribute(INSTANCE)) out.push(c); else walk(c); };
+  walk(bodyOf(html));
+  return out.flatMap((c, i) => { const body = masterBody(sourceOf(c)); return body && hasOwnContent(c, body) ? [i] : []; });
 }
 /** What stands around a screen's outermost instances, as its markup has it: a drawing changes nothing of it. When it did, for whatever
  *  cause, the drawn screen is not the designer's (whole: false), and an export refuses it by name (F6). */

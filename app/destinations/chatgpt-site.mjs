@@ -70,22 +70,22 @@ const SCHEMA = { type: "object", additionalProperties: false, required: ["ok", "
   properties: { ok: { type: "boolean" }, reason: { type: "string", enum: REASONS }, why: { type: "string" }, project_id: { type: "string" }, url: { type: "string" }, saved_version_id: { type: "string" }, deployed_at: { type: "string" }, index_sha256: { type: "string" } } };
 const FROM_CODEX = { plan_without_sites: "no-plan", sites_turned_off: "sites-off", site_not_found: "gone", deploy_failed: "deploy-failed", usage_limit: "usage-limit", needs_approval: "stopped" };
 // What Codex says when its plan's usage is used up, or it is signed out: read in its stderr, and in an answer's own words.
-const USAGE_LIMIT = /usage limit|hit your (usage )?limit|quota|rate limit/i;
-const SIGNED_OUT = /not logged in|log ?in required|please (log|sign) in|unauthori[sz]ed/i;
+export const USAGE_LIMIT = /usage limit|hit your (usage )?limit|quota|rate limit/i;
+export const SIGNED_OUT = /not logged in|log ?in required|please (log|sign) in|unauthori[sz]ed/i;
 
 let ctx = null;
 
 /** Where Codex is: BAKER_CODEX (a check's stand-in), else on the PATH, else where its installer and Homebrew put it (an app
  *  started from the Finder has a narrow PATH). */
-function codexPath() {
+export function codexPath() {
   if (process.env.BAKER_CODEX) return process.env.BAKER_CODEX;
   const dirs = [...(process.env.PATH || "").split(":").filter(Boolean), path.join(os.homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
   for (const d of dirs) { const f = path.join(d, "codex"); try { accessSync(f, FS.X_OK); return f; } catch {} }
   return null;
 }
-const codexHome = () => process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+export const codexHome = () => process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
 /** Only what Codex needs from Baker's environment: nothing of Baker's own settings or keys goes to it. */
-const codexEnv = () => Object.fromEntries(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR", "TERM", "CODEX_HOME"].filter((k) => process.env[k] != null).map((k) => [k, process.env[k]]));
+export const codexEnv = () => Object.fromEntries(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR", "TERM", "CODEX_HOME"].filter((k) => process.env[k] != null).map((k) => [k, process.env[k]]));
 
 /** Run Codex with fixed words; resolves to { code, out, err } (the last few thousand characters), or { missing } / { timedOut }. */
 function run(bin, args, { cwd = os.homedir(), input = null, timeout = 15000 } = {}) {

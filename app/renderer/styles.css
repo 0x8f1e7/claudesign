@@ -2222,6 +2222,66 @@ dialog .share-foot button[aria-disabled="true"], dialog .share-foot button[aria-
 .web-card .rc-sources { flex: none; margin-top: 8px; }
 .research-card .rc-acts .fix-all { margin: 0; line-height: 24px; } /* 24 high, the Fix all button’s look; neither is red (F13) */
 @media (prefers-reduced-motion: reduce) { .msg .research-card.rise { animation: none; } }
+/* ── “Make a picture…” (image-making-ux-2026-12-22.md §2, §4, §5; make-picture.js) ── */
+/* §2. The field: the question field’s block, with row 2 (the reference, 24) and row 4 (the cost line) under rows 1 and 3. Every row
+   is drawn from the open, so a reference, a reason or busy never moves anything (L1). */
+.web-field.picture .picture-ref { display: flex; align-items: center; gap: 4px; height: 24px; min-width: 0; user-select: none; -webkit-user-select: none; }
+.picture-ref .picture-ref-btn { flex: 0 1 auto; min-width: 0; padding: 0 6px; font-size: 11px; }
+.picture-ref .picture-ref-btn[aria-disabled="true"], .picture-ref .picture-ref-btn[aria-disabled="true"]:hover, .picture-ref .picture-ref-btn[aria-disabled="true"]:active { background: none; color: var(--text-3); }
+.picture-ref .picture-thumb { flex: none; width: 16px; height: 16px; border-radius: 4px; object-fit: cover; }
+.picture-ref .picture-offer { display: inline-flex; min-width: 0; } .picture-ref .picture-name { display: inline-block; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.picture-ref .picture-ref-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 11px; line-height: 16px; }
+.picture-ref .picture-chip { flex: 0 1 auto; min-width: 0; height: 24px; }
+.picture-ref .picture-chip img { width: 16px; height: 16px; }
+.picture-ref .picture-chip .web-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+.web-field.picture .picture-cost { margin: 0; max-height: 32px; color: var(--text-2); font-size: 11px; line-height: 16px; user-select: none; -webkit-user-select: none; } /* wraps, never cut (two lines at most) */
+.web-box.drop { border-color: var(--accent); } /* a file dragged over the block: instant (F8) */
+/* §4 and B6. A picture’s message: its words as your bubble, then the block, then the card; the chat’s own gap between them. */
+.msg-pair.picture-pair { display: flex; flex-direction: column; gap: inherit; }
+.msg.you.picture-ask .picture-pill img { width: 12px; height: 12px; border-radius: 3px; object-fit: cover; }
+/* B1. The block’s own line under its rows: the wait at the left, Stop at the right, 24 high, drawn from the start. */
+.msg .picture-wait { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+.msg .picture-wait .text { flex: 1 1 auto; min-width: 0; color: var(--text-2); font-size: 12px; line-height: 18px; }
+.msg.pending .picture-wait button.quiet { display: inline-flex; flex: none; }
+.msg .picture-fail { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+/* §5. The card: the research card’s frame. The picture contained over an 8 px checkerboard, so clear pixels show (both themes). */
+.msg .picture-card { display: flex; flex-direction: column; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.msg .picture-card.rise { animation: run-rise 140ms var(--ease-out); } /* once: make-picture.js takes .rise off after it */
+.picture-card p { margin: 0; }
+.picture-card .rc-kicker { display: flex; align-items: center; gap: 4px; color: var(--text-2); font-size: 11px; line-height: 16px; user-select: none; -webkit-user-select: none; }
+.picture-card .rc-kicker .icon { flex: none; }
+.picture-card .pc-ref { margin-top: -8px; color: var(--text-2); font-size: 11px; line-height: 16px; overflow-wrap: anywhere; }
+.picture-card .pc-box { position: relative; display: flex; align-items: center; justify-content: center; max-height: 240px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+  background: repeating-conic-gradient(var(--hover) 0 25%, var(--panel) 0 50%) 0 0 / 16px 16px; }
+.picture-card .pc-img { display: block; max-width: 100%; max-height: 240px; width: auto; height: auto; object-fit: contain; user-select: none; -webkit-user-select: none; }
+.picture-card .pc-gone { display: none; position: absolute; inset: 0; align-items: center; justify-content: center; padding: 12px; color: var(--text-2); font-size: 12px; line-height: 18px; text-align: center; }
+.picture-card .pc-box.removed .pc-img, .picture-card .pc-box.missing .pc-img { visibility: hidden; } /* its height kept in this session (L1) */
+.picture-card .pc-box.removed .pc-gone, .picture-card .pc-box.missing .pc-gone { display: flex; }
+.picture-card .pc-alone { color: var(--text-2); font-size: 12px; line-height: 18px; }
+.picture-card .pc-note { display: flex; align-items: flex-start; gap: 4px; color: var(--text-2); font-size: 11px; line-height: 16px; user-select: none; -webkit-user-select: none; }
+.picture-card .pc-note .icon { flex: none; margin-top: 2px; }
+.picture-card [hidden] { display: none !important; }
+/* The card’s actions, two rows at every width (ux §5.6, L1). Row 1, 24 high, one line that never wraps: the primary at the left
+   (button.primary at 24 high), More pinned at the right end, so a rename never moves it; the primary shrinks only by cutting the
+   layer’s name (at most 160 px), “Use on “”, its ” and the padding kept whole (V2). Row 2, 18 high, 4 below: the status, drawn
+   empty from the start, one line cut with “…”. */
+.picture-card .pc-acts { display: flex; flex-direction: column; gap: 4px; }
+.picture-card .pc-row1 { display: flex; align-items: center; gap: 8px; height: 24px; min-width: 0; }
+.picture-card .pc-main { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: calc(100% - 32px); height: 24px; padding: 0 10px;
+  border-radius: 7px; background: var(--accent-fill); color: #ffffff; font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap; cursor: default; user-select: none; -webkit-user-select: none; }
+.picture-card .pc-main:hover:not([aria-disabled="true"], [aria-busy="true"]) { background: var(--accent-fill-hover); }
+.picture-card .pc-main:active:not([aria-disabled="true"], [aria-busy="true"]) { background: var(--accent-fill-pressed); }
+.picture-card .pc-main[aria-disabled="true"] { background: var(--field); color: var(--text-3); } /* off, its reason in its title (F7), as a dialog's primary off */
+.picture-card .pc-use-words { display: flex; min-width: 0; } .picture-card .pc-use-words > span:not(.pc-name) { flex: none; }
+.picture-card .pc-name { flex: 0 1 auto; min-width: 0; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picture-card .pc-more { all: unset; box-sizing: border-box; flex: none; display: inline-grid; place-items: center; width: 24px; height: 24px; margin-left: auto; border-radius: 6px; color: var(--text-2); cursor: default; }
+.picture-card .pc-more:hover:not([aria-busy="true"]), .picture-card .pc-more[aria-expanded="true"] { background: var(--tint-hover); }
+.picture-card .pc-more:active:not([aria-busy="true"]) { background: var(--tint-pressed); }
+.picture-card .pc-row2 { height: 18px; min-height: 0; }
+/* More’s menu: a row off is aria-disabled, --text-3, its reason in its title, as the “+” menu's (web-menu); Remove red (F13). */
+.picture-menu button[aria-disabled="true"]:not(.danger) { color: var(--text-3); }
+.picture-menu button[aria-disabled="true"]:hover:not(:focus-visible), .picture-menu button[aria-disabled="true"]:active { background: none; }
+@media (prefers-reduced-motion: reduce) { .msg .picture-card.rise { animation: none; } }
 /* ── Frame block: the design system page's covers (Addendum 1, A6) ── */
 /* A preview or a thumb that keeps trying to leave: its frame hidden, not removed (put back, it would run again). */
 .comp-preview-box > .comp-preview.stuck, .comp-card .thumb-box > .thumb.stuck { visibility: hidden; }

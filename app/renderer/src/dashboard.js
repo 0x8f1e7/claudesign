@@ -1176,7 +1176,7 @@ export function initDashboard(root, deps) {
   let checklist = null; // the first-run list (4b.2, checklist.js), where it was loaded
   let shapeNow = { empty: false, key: "" }; // the view as last drawn, for the checklist's form (draw)
   const settings = initSettings({ h, dialog, post, refusal, notify, getJson: deps.getJson, me: deps.me, byPointer: () => byPointer, place: () => view.place, loadPlace, modelsChanged: deps.modelsChanged,
-    drafts: deps.drafts, saveFiles: deps.saveFiles, hush: deps.hush, savingChat: deps.savingChat, unsavedFiles: deps.unsavedFiles, restarted: deps.restarted, checklist: () => checklist });
+    drafts: deps.drafts, saveFiles: deps.saveFiles, hush: deps.hush, pictures: deps.pictures, modelAt: deps.modelAt, savingChat: deps.savingChat, unsavedFiles: deps.unsavedFiles, restarted: deps.restarted, checklist: () => checklist });
   settings.onFoot((text) => { const el = root.querySelector("#claude-account span"); if (el && el.textContent !== text) el.textContent = text; });
   /** Where a model's action leads (S3 step 3.3, spec §4), read from ACTION_TARGET: Settings ▸ Accounts at the account's row, or
    *  Settings ▸ Models at the model (else the first ChatGPT-account model for sign-in-chatgpt, else the head and Add model).

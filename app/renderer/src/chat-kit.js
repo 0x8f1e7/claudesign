@@ -64,7 +64,7 @@ export function readingWords(read, readmes = null) {
   return `Reading ${readWords(read, readmes)}`;
 }
 
-const STEP_KINDS = ["read", "add", "change", "link", "review", "search"]; // search: a web search’s one kind (spec-web-research.md §3)
+const STEP_KINDS = ["read", "add", "change", "link", "review", "search", "picture"]; // search: a web search’s one kind (spec-web-research.md §3); picture: a picture’s (make-picture.js, ux gap note B3)
 /** The kind of a step saved before steps had one (canvas-progress-block-ux.md §2.3), from its label's first word: Add, Copy
  *  and Build add a screen, Link links, and anything else (Change, Fix) changes one. */
 export const kindOfLabel = (label) => { const w = String(label || "").trim().split(/\s+/)[0]; return /^(Add|Copy|Build)$/.test(w) ? "add" : w === "Link" ? "link" : "change"; };
@@ -116,11 +116,13 @@ export function headOf(m, rows = rowsOf(m), shown = (v) => v) {
   const failed = !stopped && !asked && (!!m?.error || m?.ended === "failed");
   // A web search’s block counts its searches, not steps (spec-web-research.md §3.1): “3 searches”, “Stopped · 2 searches”.
   if (n && steps.every((s) => s.kind === "search")) { const did = searchesWord(done); return { words: stopped ? `Stopped · ${did}` : failed ? `Couldn’t finish · ${did}` : did, open: stopped || failed, kinds: ["search"] }; }
+  // A picture’s block says how it ended, not its steps (ux gap note B3): folded when made, open on a stop or a failure (F16).
+  if (n && steps.every((s) => s.kind === "picture")) return { words: stopped ? "Stopped" : failed ? "Couldn’t make the picture" : "Made a picture", open: stopped || failed, kinds: ["picture"] };
   const count = `${done} of ${n} ${n === 1 ? "step" : "steps"} done`;
   const words = !n ? rows[0]?.label || "" : stopped ? `Stopped · ${count}` : asked ? `${about ? `Asked about ${shown(about)} first` : "Asked first"} · ${count}` : failed ? `Couldn’t finish · ${count}` : done === n ? `${n} ${n === 1 ? "step" : "steps"}` : count;
   return { words, open: stopped || asked || failed || done < n, kinds: [...new Set(rows.map((r) => r.kind))].slice(0, 3) };
 }
-const KIND_ICON = { read: "doc", add: "screen", change: "edit", link: "link", review: "search", search: "search" };
+const KIND_ICON = { read: "doc", add: "screen", change: "edit", link: "link", review: "search", search: "search", picture: "image" };
 const searchesWord = (n) => `${n} ${n === 1 ? "search" : "searches"}`;
 /** A web search kept after a reload (spec-web-research.md §6): its count and how it ended, with no rows (its queries aren’t
  *  kept), so the header has no chevron. "" for none. */
@@ -168,6 +170,7 @@ export function chatKit(h, shown = (v) => v) {
   // the change; a redraw within the motion carries it on from where it is (a negative delay), and after it draws nothing new (L1).
   const seen = new WeakMap();
   let ran = new Set(); // the requests running at the last speak(), so an answer is told once, as it settles
+  const spoke = new WeakMap(); // a running request → the words last said for it, so with two at once only what changed is said (B4)
   const told = new Map(); // a live region → the words it is to hold at the end of this task (tell)
   const motion = (m, rows) => {
     const was = seen.get(m), now = Date.now(), at = rows.map((r, i) => {
@@ -260,13 +263,23 @@ export function chatKit(h, shown = (v) => v) {
     /** What a chat's one live region should hold now, or null to leave it as it is. While a request runs, its live words; when one
      *  that was running at the last call has settled, its settledWords, once; otherwise null, so a redraw, a file opened again or an
      *  answer that settled out of view writes nothing (team ruling, 2026-12-16). */
+    // A picture runs beside a request (make-picture.js; ux gap note B4): with more than one at work or ending, each change is
+    // said, whichever run it belongs to: the words of every message that changed since the last call, in the chat's order,
+    // joined (“Making the picture. Changing Login.”); one that didn't change says nothing again. One alone, as before.
     speak(list) {
       const all = Array.isArray(list) ? list : [], was = ran;
       ran = new Set(all.filter((m) => m?.pending));
-      const run = all.findLast((m) => m?.pending);
-      if (run) return liveWords(run, undefined, shown, true);
-      const end = all.findLast((m) => was.has(m));
-      return end ? settledWords(end, shown) : null;
+      const runs = all.filter((m) => m?.pending), ends = all.filter((m) => was.has(m) && !m?.pending);
+      if (runs.length + ends.length <= 1) {
+        if (runs.length) { const w = liveWords(runs[0], undefined, shown, true); spoke.set(runs[0], w); return w; }
+        return ends.length ? settledWords(ends[0], shown) : null;
+      }
+      const said = [];
+      for (const m of all) {
+        if (m?.pending) { const w = liveWords(m, undefined, shown, true); if (spoke.get(m) !== w) { spoke.set(m, w); said.push(w); } }
+        else if (was.has(m)) said.push(settledWords(m, shown));
+      }
+      return said.length ? said.filter(Boolean).map((w, i, a) => (i < a.length - 1 && !/[.!?…]$/.test(w) ? `${w}.` : w)).join(" ") : null;
     },
     /** The note under an answer (owner, 2026-12-02: short, details on hover). Shown are Baker's word on the run, the model,
      *  the time and the price; the rest is a card that opens on hover or focus: the tokens as a bar, the reading, the components used.

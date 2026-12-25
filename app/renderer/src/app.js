@@ -14,8 +14,11 @@ import { Engine } from "./props/engine.mjs";
 import { initNewFlow } from "./newflow.js";
 import { initDashboard } from "./dashboard.js";
 import { initSystemEditor } from "./system-editor.js";
-import { webPages as makeWebPages, BUTTON as ADD, droppedOf as droppedWeb } from "./web-pages.js"; // “Add a web page…”: the “+” menu, the field, the page chips and their preview (spec-add-a-page.md)
-import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
+import { webPages as makeWebPages, BUTTON as WEB_ADD, droppedOf as droppedWeb } from "./web-pages.js"; // “Add a web page…”: the “+” menu, the field, the page chips and their preview (spec-add-a-page.md)
+import { makePicture, PLUS_WORDS, CARD_WORDS as PICTURE_CARD, BLOCK_WORDS as PICTURE_BLOCK, assetSrc, altOf } from "./make-picture.js"; // “Make a picture…”: its row in the “+” menu, its field, its block and card (image-making-ux-2026-12-22.md §11)
+// A design file’s “+” also makes a picture: its name and title say so (ux gap note, C). A design system’s composer keeps web-pages.js’s own.
+const ADD = { ...WEB_ADD, title: PLUS_WORDS.title, label: PLUS_WORDS.label };
+import { chatKit, takeProgress, usedBy, duration } from "./chat-kit.js";
 import { icon, ICONS } from "./icons.js";
 import { locked } from "./frame-lock.mjs"; // the frame a picture is drawn in has the frame lock too (D10)
 import { viewRect, zoomOf } from "./view-rect.js";
@@ -623,13 +626,13 @@ async function start() {
     // A system that was set aside: its tab goes with it.
     systemGone: (id) => { const front = (state.view === "system" && state.system === id) || state.host?.id === id; tabs = tabs.filter((r) => r !== DS + id); systemEditors.delete(id); if (front) { state.system = null; showDashboard(); dashboard.show({ systems: true }); } forgetHosts(id); },
     modelsChanged: refreshModels,
-    drafts: systemDrafts, saveFiles: saveOpenFiles, hush: hushRefusals, savingChat: () => chatSaving, unsavedFiles: () => unsavedFiles(), restarted: () => serverRestarted(), home: () => showDashboard(), log: logToBaker, // Shell 3.4: Settings saves what is unsaved before the files folder changes; 3.3: openAction logs an unknown action
+    drafts: systemDrafts, saveFiles: saveOpenFiles, hush: hushRefusals, pictures: picturesMaking, modelAt: modelWorking, savingChat: () => chatSaving, unsavedFiles: () => unsavedFiles(), restarted: () => serverRestarted(), home: () => showDashboard(), log: logToBaker, // Shell 3.4: Settings saves what is unsaved before the files folder changes; 3.3: openAction logs an unknown action
     dialog: $("manage"), post, getJson, refusal, notify, withReason, asSentence, refresh: refreshProjects, busy: busyFlows, busyWhy: (test) => busyOf(test)?.why ?? null, moved: flowMoved, gone: flowsGone,
   });
   for (const b of $("theme").children) b.addEventListener("click", () => { state.mode = b.dataset.mode; build(); });
   // Changing the screen size redraws every frame at the new size. It is kept with the file at
   // once (it is a setting of the file, not an edit to a screen), and the screens' markup is untouched.
-  $("device").addEventListener("change", async (e) => {
+  const sizePicked = async (e) => {
     const id = e.target.value, res = await whileBusy(e.target, () => written(post("/api/flow/device", { flow: state.flow, device: id }).catch(() => null)));
     if (!res) { e.target.value = state.device.id; return notify("The screen size could not be changed: Claudesign did not answer. Check that it is still running."); }
     if (!res.ok) { e.target.value = state.device.id; return notify(`The screen size could not be changed: ${await refusal(res)}`); }
@@ -639,7 +642,8 @@ async function start() {
     for (const s of state.screens) s.bitmaps = {}; // a rendered bitmap shows another size
     build();
     canvas.fit();
-  });
+  };
+  $("device").addEventListener("change", (e) => sizePicked(e).finally(holdSwitches())); // a file switch pressed meanwhile waits: the answer is drawn in this file
   tabs = store.get("baker.tabs", []).filter((r) => typeof r === "string");
   setLeft(store.get("baker.left", "chat") === "layers");
   const known = state.projects.flatMap((p) => p.flows.map((f) => `${p.id}/${f}`));
@@ -2039,7 +2043,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
     if (!VIEW && !chats.has(name)) {
       const read = getJson(`/api/chat?flow=${encodeURIComponent(name)}`).catch(() => null);
       late = !!switchHold && name !== state.flow && (await Promise.race([read.then(() => false), gives()])); // a change at hand: no longer than a kept press
-      const kept = late ? null : await read, messages = Array.isArray(kept?.messages) ? kept.messages : [];
+      const kept = late ? null : await read, messages = serverCards(Array.isArray(kept?.messages) ? kept.messages : []);
       if (!late) chats.set(name, messages); // else given up below: its next open reads it
       if (kept) chatSaver.loaded(name, messages.map(chatItem), kept.rev, undefined, kept.mark); // unread, its rev and mark stay unknown: the first write’s answer gives them, and it reads the chat again
     }
@@ -2323,7 +2327,7 @@ function frameMenu(item, x, y, back = null) { // back: what has the keyboard aga
   // A frame selected (§3.2): Create component above Rename.
   const frameRow = edits && !layered && state.sel?.item === item && !state.sel.el && frameOf(item.frame.screen.file) ? createRow() : null;
   // Add variant (§4.2): below Create component's place, on a component's frame or one of its variant frames; flat, no key.
-  const variantRow = edits && !state.host && !layered && state.sel?.item === item && !state.sel.el && addsVariant(item) ? go("Add variant", () => { madeFrom("add variant", "layer menu", item); addVariant(item); }) : null;
+  const variantRow = edits && !state.host && !layered && state.sel?.item === item && !state.sel.el && addsVariant(item) ? go("Add variant", () => { madeFrom("add variant", "layer menu", item); written(addVariant(item)); }) : null;
   const menu = h("div", { class: "menu page-menu frame-menu", role: "menu" },
     ...layerRows, frameRow, variantRow,
     item && canRename() && (state.host ? off("Rename", keys("⌘", "R"), HOST_SAYS.page) : item.held && !frameOf(item.frame.screen.file) ? off("Rename", keys("⌘", "R")) : go("Rename", () => startRename(), keys("⌘", "R"))), // a held app screen: off, why in its tooltip (held-gaps §3)
@@ -2515,7 +2519,8 @@ function pageMenu(page, at, point = null) { // point: where a right-click was; e
 let pageBusy = false;
 const PAGE_BUSY = "Still changing the page. Try again in a moment."; // ⌥⌘K, ⌘Z, ⇧⌘Z or ⌫ on a frame while a page step runs (canvas-next-specs.md §3, B4–B6)
 // design.bake writes in flight (a page's or a section's name, a frame's, pages, sections and frames made, deleted or brought
-// back, their undo and redo, a page's start and preview device, the file's device): saveOpenFiles waits for them, so a quit
+// back, their undo and redo, a page's start and preview device, the file's device), and the whole of what makes frames in steps
+// (Create component, Add variant, pictures dropped on the empty canvas): saveOpenFiles waits for them, so a quit
 // answered on its save never leaves before the write is on disk (H5, F6; check-quit-page 2, WebKit, 2026-12-16; Canvas's review).
 const writing = new Set();
 const written = (p) => { writing.add(p); p.finally(() => writing.delete(p)).catch(() => {}); return p; };
@@ -2527,7 +2532,7 @@ async function saveBeforeGone() {
   clearTimeout(saveTimer); saveTimer = 0; // stopped, so autosave's retry is set anew after (canvas-savetry)
   while (saving) await saving.catch(() => {});
   writeOutComponents(); // as ⌘S does: a component saved now reaches its instances in the same save
-  const work = unsaved().filter((s) => !givesWay(s)).map((screen) => ({ screen, html: serialize(screen) }));
+  const work = unsaved().filter((s) => !givesWay(s) && !s.leaves).map((screen) => ({ screen, html: serialize(screen) })); // leaves: a frame never saved, taken away by ⌘Z (frameGone)
   if (!work.length) return "";
   tellBuiltOver(state.flow, work.map((x) => x.screen));
   let why = "";
@@ -2584,7 +2589,7 @@ async function pageStep(step, forward) {
     if (!at || i < 0) return;
     if (!forward) { if (i === at.done) at.done++; } else if (i < at.done) { if (i < at.done - 1) hist.splice(i, 1); at.done--; }
   };
-  try { if (!(await written(step.heldStep ? heldSet(step, forward) : step.variantAdd ? variantAddSet(step, forward) : step.variantStep ? variantSet(step, forward) : step.componentStep ? componentSet(step, forward) : step.picturesStep ? picturesSet(step, forward) : step.frameEdit ? frameSet(step, forward) : step.startStep ? startSet(step, forward) : step.frameStep ? (forward ? frameGone(step) : frameBack(step)) : forward ? pageGone(step) : pageBack(step)))) refused(); else renderEdits(); }
+  try { if (!(await written(step.pictureRemove ? picture.stepSet(step, forward) : step.heldStep ? heldSet(step, forward) : step.variantAdd ? variantAddSet(step, forward) : step.variantStep ? variantSet(step, forward) : step.componentStep ? componentSet(step, forward) : step.picturesStep ? picturesSet(step, forward) : step.frameEdit ? frameSet(step, forward) : step.startStep ? startSet(step, forward) : step.frameStep ? (forward ? frameGone(step) : frameBack(step)) : forward ? pageGone(step) : pageBack(step)))) refused(); else renderEdits(); }
   catch { // a post that threw (the server gone) wrote nothing: history steps back with the disk, and says so (D6, F6; Canvas's review, 2026-12-17)
     refused();
     notify(`Claudesign couldn’t ${forward ? "redo" : "undo"} that, so nothing changed. Try again once Claudesign is running.`);
@@ -2894,25 +2899,25 @@ async function addVariant(item) {
       for (const n of [s.doc.body, ...s.doc.body.querySelectorAll("[id]")]) n.removeAttribute("id");
       s.layers = null; s.touched = true;
     } };
-    let copy, unread = false, failed = "";
+    let copy, unread = false, failed = "", had, then;
     try {
       await openFlow(flow, true, true); // the new frame, as the server has it; the view stays (L5)
       copy = state.screens.find((s) => s.file === made.file);
       if (!copy || !filled.has(copy)) unread = true;
       else {
+        had = copy.saved; then = stepsNow();
         failed = (await save({ auto: true }))?.failed || ""; // a save failed outright: its reason
         copy = state.screens.find((s) => s.file === made.file) || copy;
       }
     } finally { makingMain = null; }
     if (unread) return void (await undone("it couldn’t be read back. Try again."));
-    if (serialize(copy) !== copy.saved) { const why = refusedWhy(copy) || failed; return void (await undone(`it couldn’t be saved.${why ? ` ${why}` : ""}`)); }
-    copy.writtenFrom = null; // written: its first save makes no write-out
+    const unkept = serialize(copy) !== copy.saved && copy.saved === had; // its save didn't go through; one changed since a save that did is unsaved as any edit is
+    if (unkept && !workedIn(copy)) { const why = refusedWhy(copy) || failed; return void (await undone(`it couldn’t be saved.${why ? ` ${why}` : ""}`)); } // changed meanwhile, it stays; the save has said it isn't saved
+    copy.writtenFrom = serialize(copy) === copy.saved ? null : serialize(copy); // written: its first save makes no write-out
     const now = state.pages.find((p) => p.id === page.id) || page, frame = frameOf(made.file), sec = now.sections.find((x) => x.id === section.id);
-    state.history.length = state.done;
-    state.history.push({ pageStep: true, variantAdd: true, label: `Add variant ${name}`, frame, page: page.id, section: section.id, index: sec ? Math.max(0, sec.frames.indexOf(frame)) : 0, screen: copy, from: f.file, main: at.main, setMade });
-    state.done++;
+    const busyIn = pushMade({ pageStep: true, variantAdd: true, label: `Add variant ${name}`, frame, page: page.id, section: section.id, index: sec ? Math.max(0, sec.frames.indexOf(frame)) : 0, screen: copy, from: f.file, main: at.main, setMade, ...(unkept && { unkept: had }) }, then);
     renderEdits();
-    selectFrameFile(made.file);
+    if (!busyIn) selectFrameFile(made.file); // at work on something since, the designer keeps their selection
   } finally { pageBusy = false; free(); }
 }
 /** Add variant undone (forward false: the frame goes to the file's history, then the set if it came with it; the frame it came from
@@ -3675,6 +3680,7 @@ async function sectionChangeNow(url, body, done) { // read the file again after:
 const SIZES = [["Phone", () => [DEVICE.width, DEVICE.height]], ["Card", () => [360, 240]], ["Banner", () => [360, 120]], ["Tablet", () => [768, 1024]], ["Desktop", () => [1440, 900]]];
 /** A new frame on a section: its name and size asked in a small dialog. */
 function addFrame(section) {
+  const flow = state.flow, page = state.page; // the file it was asked in: another may come in front before it is added
   const dialog = h("dialog", { id: "frame-dialog", "aria-label": "New frame" });
   const name = h("input", { type: "text", id: "frame-name", maxlength: "80", placeholder: "What it is, like “A · Số thưởng làm nổi bật”", "aria-label": "Frame name" });
   const w = h("input", { type: "number", id: "frame-w", min: "40", max: "4000", value: "360", "aria-label": "Width" }), hh = h("input", { type: "number", id: "frame-h", min: "40", max: "4000", value: "240", "aria-label": "Height" });
@@ -3683,11 +3689,17 @@ function addFrame(section) {
   for (const x of [w, hh]) x.addEventListener("input", () => { preset.value = SIZES.find(([, f]) => f().join() === `${w.value},${hh.value}`)?.[0] || "custom"; });
   const error = h("p", { class: "error", hidden: true });
   dialog.append(h("form", { method: "dialog", onsubmit: (e) => { e.preventDefault(); whileBusy($("frame-create"), async () => {
-    const out = await written(post("/api/frame/create", { flow: state.flow, page: state.page, section: section.id, name: name.value.trim(), width: Number(w.value), height: Number(hh.value) }));
+    const out = await written(post("/api/frame/create", { flow, page, section: section.id, name: name.value.trim(), width: Number(w.value), height: Number(hh.value) }));
     if (!out.ok) { error.textContent = await refusal(out); error.hidden = false; return; }
     const made = await out.json(); dialog.close();
-    if (unsaved().length) await save({ auto: true });
-    await openFlow(state.flow, true);
+    if (inEditorOf(flow) && unsaved().length) await save({ auto: true });
+    await readAgain({ flow, left: sessions.get(flow) }); // left meanwhile, its next open reads it: nothing is chosen in another file
+    if (!inEditorOf(flow)) { // said where the designer is now, with the way there (ux, 2026-12-24)
+      const file = flowTitle(flow), said = (cut) => `“${cut28(made.name, cut)}” added to “${cut28(file, cut)}”.`;
+      leadAdd({ text: said(true), full: said(false), action: { label: "Open", name: `Open “${file}”`, run: () => pressed(() => openFlow(flow, false, false, { by: "its toast" })) } });
+      return sayLead(); // after a toast of the file opened meanwhile, never in its place
+    }
+    if (!state.screens.some((s) => s.file === made.file)) return;
     const item = canvas.items.find((it) => it.frame.screen.file === made.file);
     if (item) { select(item); canvas.focus(item); }
     // The chat only when a model is ready to be asked (C3 §2): otherwise nothing about the chat, a model or a reason (M1, M2).
@@ -3802,6 +3814,10 @@ const CREATE_WORDS = {
   // departure from Figma, where a hidden layer can be made a component: here the main's size is the layer's drawn box.
   hidden: "This layer isn’t shown on the screen, so it can’t be made a component.",
   unread: "This layer wasn’t made a component: Claudesign couldn’t read it from its screen in time. Try again.", // a read not answered (ux, 2026-12-21; F6, C20)
+  // The main changed by the designer while its first save ran, so it stays, and the layer is as it was (ux, 2026-12-24).
+  unkept: (name) => `${name}’s main is in “${COMPONENTS_TITLE}” with your changes, but it isn’t saved, so the layer wasn’t made an instance.`,
+  placeGone: (name) => `${name} is a component now. Its main is in “${COMPONENTS_TITLE}”, but the layer it was made from is no longer on the screen.`,
+  stays: (name) => `${name} is a component now. Its main is in “${COMPONENTS_TITLE}”. The layer it was made from changed meanwhile, so it stays a layer.`, // into what no instance can hold (ownSince)
 };
 /** A component's name from a layer's name (§5): accents off, each word capitalised and joined, at most 40 characters, “Component”
  *  when nothing is left or it starts with a digit; then made unique in the file (TabBar2, TabBar3…). */
@@ -3841,6 +3857,27 @@ function createOff(sel = state.sel) {
 }
 /** ⌥⌘K and the menus' Create component: the selected layer made a component, or the selected frame. Nothing is written when it
  *  is refused, and the reason is said where the designer is looking (F6, F7). */
+/** Whether the designer has worked in a frame Baker has just made and shown, while its first save ran: a step of its own, or a text open in it.
+ *  Such a frame is never deleted because that save didn't go through (found fault, 2026-12-24): it stays, unsaved, with its undo step. Whether it
+ *  went through is what the save answered (it sets `saved`), not whether the frame is still as it was sent. */
+const workedIn = (s) => typing?.screen === s || state.history.some((x) => x.screen === s && !x.followed);
+/** The step of frames just made, put where they were drawn: under what the designer did since, each a step of its own, so ⌘Z takes that first and
+ *  then the frames (as Figma, V8). On top of it, ⌘Z would next undo a change on a frame that is gone, and show nothing (F6). `then`: the steps at
+ *  their first draw (stepsNow), known by themselves and not by a number, as a read of the file can drop some. What joined an older step, a save's
+ *  follow, and a change on a screen the step itself writes stay under it; so does what a save wrote out on that screen over a later change (layNew):
+ *  the step put another layer in that place since. Returns whether the designer did anything since, a text open too.
+ *  It goes by a step's group: every edit has one; a page's or a frame's step has none and would land wrong, but none can be made meanwhile (pageBusy). */
+const stepsNow = () => new Set(state.history.slice(0, state.done));
+function pushMade(step, then) {
+  state.history.length = state.done;
+  const writes = new Set((step.edits || []).map((x) => x.screen)), on = (o) => o.laid && writes.has(o.screen), old = new Set(state.history.filter((x) => then.has(x) || writes.has(x.screen)).map((x) => x.group));
+  const since = new Set(state.history.filter((x) => !then.has(x) && !x.followed && !x.gap && !old.has(x.group)).map((x) => x.group)), over = state.history.filter((x) => !then.has(x) && since.has(x.group));
+  const under = state.history.filter((x) => !over.includes(x)), at = under.at(-1) || state.history, moved = over.flatMap((x) => (x.over || []).filter(on));
+  if (moved.length) { for (const x of over) if (x.over) x.over = x.over.filter((o) => !on(o)); at.over = [...(at.over || []), ...moved]; }
+  state.history.splice(0, state.history.length, ...under, step, ...over); // in place: a request counting its own steps keeps the same history
+  state.done = state.history.length;
+  return over.length > 0 || !!typing;
+}
 /** The main being made by createFromLayer, while the file is read again and saved: { flow, file, fill(screen), done }. */
 let makingMain = null;
 /** A read of the file (openFlowNow) puts the main's layer into its screen before anything is drawn: once per screen object. */
@@ -3904,7 +3941,9 @@ async function createFromLayer(item, screen, el) {
     // empty in Chromium. One stays filled until it is saved: a re-read meanwhile fills its own copy too.
     const source = el, sheets = sheetsFor(screen.doc, el), decls = INHERITS.map((p) => [p, inherits?.[p]]).filter(([, v]) => v);
     const filled = new WeakSet();
+    let copied = null; // the layer as the main was filled from it
     makingMain = { flow, file: made.file, done: filled, fill: (s) => {
+      copied = source.cloneNode(true);
       s.doc.body.replaceChildren(s.doc.importNode(source, true));
       if (decls.length) s.doc.body.setAttribute("style", [...declarations(s.doc.body.getAttribute("style") || "").filter(([p]) => !INHERITS.includes(p)), ...decls].map(([p, v]) => `${p}: ${v}`).join("; "));
       // Copied once, here, verbatim; a link the main's head already has (the system's own, from its shell) isn't copied again.
@@ -3913,6 +3952,27 @@ async function createFromLayer(item, screen, el) {
       s.layers = null; s.touched = true;
     } };
     const placeIn = () => { const x = state.screens.find((s) => s.file === screen.file); return x && lid ? x.doc.querySelector(`[${LAYER}="${CSS.escape(lid)}"]`) : null; };
+    // What the designer changed in the layer since, as an instance of that main holds it: its own overrides, {} when it reads as it did, null for what
+    // none can hold (a layer added, taken out or moved, a word beside a layer). An instance inside may have followed its component meanwhile, as the main's has;
+    // changed otherwise, it is null too: asInstanceOf puts the component's own there.
+    const ownSince = (now) => {
+      if (now.outerHTML === copied.outerHTML) return {};
+      const [at, was, put] = [now.cloneNode(true), copied, null].map((x) => { const box = now.ownerDocument.createElement("div"); if (x) box.append(x); return box; });
+      const look = (el) => JSON.stringify([...el.querySelectorAll("*")].map(partLook));
+      const shape = (el) => [el.localName, el.getAttribute(LAYER), ...(el.hasAttribute(INSTANCE) ? [] : [...el.children].filter((c) => c.localName !== "br").map(shape))];
+      const alike = (a, b) => JSON.stringify([partLook(a), look(a)]) === JSON.stringify([partLook(b), look(b)]);
+      for (const n of [...at.querySelectorAll(`[${INSTANCE}]`)].filter((x) => !partOf(x))) {
+        const [then, its] = [was, master.doc.body].map((r) => r.querySelector(`[${LAYER}="${CSS.escape(n.getAttribute(LAYER) || "")}"]`));
+        if (!then || !(alike(n, then) || (its && alike(n, its)))) return null;
+        n.replaceWith(then.cloneNode(true));
+      }
+      if (JSON.stringify(shape(at)) !== JSON.stringify(shape(was))) return null;
+      if (look(at) === look(was)) return {};
+      put.append(asInstanceOf(at.firstElementChild, was, name).el);
+      const own = overridesOf(put.firstElementChild, null);
+      for (const x of [at, put]) for (const c of x.querySelectorAll("*")) for (const a of [OF, INSTANCE, OVERRIDES]) c.removeAttribute(a);
+      return look(put) === look(at) ? own : null;
+    };
     // Made but not kept (its save refused, or not there after the read): the frame taken back, the file read again, and said with
     // what is left, if anything (F6; ux, 2026-12-21). No undo step; the selection and the view stay.
     const undone = async (why) => {
@@ -3920,30 +3980,49 @@ async function createFromLayer(item, screen, el) {
       if (gone) await openFlow(flow, true, true);
       notify(gone ? `${name} wasn’t made, and nothing was changed: ${why}` : `${name} wasn’t made: ${why} An empty frame “${name}” is left in “${COMPONENTS_TITLE}”. Delete it.`);
     };
-    let master, place, unread = false, failed = "";
+    let master, place, unread = false, failed = "", had, then;
     try {
       await openFlow(flow, true, true); // the new frame and section, as the server has them; the view stays (L5)
       master = state.screens.find((s) => s.file === made.file);
       if (!master || !filled.has(master) || !placeIn()) unread = true;
       else {
+        had = master.saved; then = stepsNow();
         failed = (await save({ auto: true }))?.failed || ""; // a save failed outright: its reason
         master = state.screens.find((s) => s.file === made.file) || master; // a re-read during the save filled its own copy
         place = placeIn();
       }
     } finally { makingMain = null; }
-    if (!unread && serialize(master) !== master.saved) { const why = refusedWhy(master) || failed; return void (await undone(`its main couldn’t be saved.${why ? ` ${why}` : ""}`)); }
+    // The page as the read above has it (openFlow puts the server's pages in place of the ones taken before it), so the frame's
+    // and the section's places are where the server put them: a redo brings them back there (an index of -1 put them second last).
+    const stepWith = (edits) => {
+      const now = state.pages.find((p) => p.id === page.id) || page, f = frameOf(made.file), sec = now.sections.find((x) => x.id === made.section);
+      return { pageStep: true, componentStep: true, label, frame: f, page: page.id, section: made.section, index: sec ? Math.max(0, sec.frames.indexOf(f)) : 0, screen: master, edits,
+        madeSection: before.has(made.section) ? null : { id: made.section, title: sec?.title ?? COMPONENTS_TITLE, index: sec ? now.sections.indexOf(sec) : now.sections.length } };
+    };
+    const unkept = !unread && serialize(master) !== master.saved && master.saved === had; // its save didn't go through; one changed since a save that did is unsaved as any edit is
+    const at = state.screens.find((s) => s.file === screen.file), keptMain = !unread && !unkept && !!place;
+    if (keptMain && typing?.screen === at) { commitEdit(); place = placeIn(); } // a text open in the layer is one of its changes; one beside it, a step of its own, not part of this one (replace would write it after "from" is taken)
+    const own = keptMain ? ownSince(place) : null;
+    // Changed meanwhile, it stays: the layer is not made an instance of a main the file hasn't, nor of one that can't hold what it is now.
+    if (keptMain ? !own : !unread && workedIn(master)) {
+      master.writtenFrom = serialize(master) === master.saved ? null : serialize(master);
+      pushMade({ ...stepWith([]), ...(unkept && { unkept: had }) }, then);
+      renderEdits();
+      return void notify(unkept ? [CREATE_WORDS.unkept(name), refusedWhy(master) || failed].filter(Boolean).join(" ") : (place ? CREATE_WORDS.stays : CREATE_WORDS.placeGone)(name)); // no Undo here: ⌘Z takes the change back first
+    }
+    if (unkept) { const why = refusedWhy(master) || failed; return void (await undone(`its main couldn’t be saved.${why ? ` ${why}` : ""}`)); }
     if (unread || !place) return void (await undone("its main couldn’t be read back. Try again."));
-    const at = state.screens.find((s) => s.file === screen.file);
-    master.writtenFrom = null; // written: its first save makes no write-out (§6)
-    // The place: the first instance, in the layer form, with no overrides, its own id (§3.1). Its states follow where identical.
+    master.writtenFrom = serialize(master) === master.saved ? null : master.saved; // written: its first save makes no write-out (§6). Changed since, a save asked for meanwhile has counted that change as followed: this instance has yet to
+    const main = savedBody(master); // as written: what the designer changed in it since reaches the instance with the next save, as any change of it does
+    // The place: the first instance, in the layer form, its own id, with no overrides but what the layer was given since (§3.1). Its states follow where identical.
     const wrap = place.cloneNode(true);
     wrap.setAttribute(INSTANCE, name);
     for (const a of ["data-bk-src", "data-bk-variant"]) wrap.removeAttribute(a); // made of an instance: the old one's source and variant aren't the new component's (asInstanceOf); its main holds them
     // Tied by its main's key as the layer form is, so it is filled as an instance already in that form: its own attributes are its
     // main's, not overrides (a model's placeholder's own become overrides; suite42: aria-label “Main” was one).
-    const key = rootKeyOf(master.doc.body);
+    const key = rootKeyOf(main);
     if (key !== null) wrap.setAttribute(OF, key);
-    const next = fillInstance(wrap, master.doc.body, {}, { form: "layer" }).el, from = state.done;
+    const next = fillInstance(wrap, main, own, { form: "layer" }).el, from = state.done;
     // Its states' sentence joins the toast below, so one notice says both (§3.1 step 5, §11 check 13): written as a batch, drawn after.
     const b = (batch = { screens: new Set(), states: 0 });
     let done;
@@ -3951,15 +4030,11 @@ async function createFromLayer(item, screen, el) {
     for (const s of b.screens) refresh(s, s === at ? next : null, s === at, s !== at);
     if (!done) return;
     // The place's change and the states that followed are one step with the frame: taken out of the history into a page step.
-    // The page as the read above has it (openFlow puts the server's pages in place of the ones taken before it), so the frame's
-    // and the section's places are where the server put them: a redo brings them back there (an index of -1 put them second last).
-    const now = state.pages.find((p) => p.id === page.id) || page;
-    const edits = state.history.splice(from), f = frameOf(made.file), sec = now.sections.find((x) => x.id === made.section);
-    const step = { pageStep: true, componentStep: true, label, frame: f, page: page.id, section: made.section, index: sec ? Math.max(0, sec.frames.indexOf(f)) : 0, screen: master, edits,
-      madeSection: before.has(made.section) ? null : { id: made.section, title: sec?.title ?? COMPONENTS_TITLE, index: sec ? now.sections.indexOf(sec) : now.sections.length } };
-    state.history.push(step); state.done = from + 1;
+    const step = stepWith(state.history.splice(from));
+    state.done = from;
+    const busyIn = pushMade(step, then);
     renderEdits();
-    notify(b.states ? `${CREATE_WORDS.made(name)} ${alsoIn(b.states)}` : CREATE_WORDS.made(name), ["⌘Z", "Undo"]);
+    notify(b.states ? `${CREATE_WORDS.made(name)} ${alsoIn(b.states)}` : CREATE_WORDS.made(name), busyIn ? null : ["⌘Z", "Undo"]); // no Undo where ⌘Z takes a later change first
   } finally { pageBusy = false; free(); }
 }
 /** Create component undone (forward false) or done again: the frame goes to the file's history and comes back with the same file,
@@ -4297,7 +4372,12 @@ const frameLabel = (f) => f.name || readable(f.file.replace(/\.html$/, ""));
 /** Deleting a frame: a step of the file's history (⌘Z brings it back). The page's start goes with its frame and comes back
  *  with it, as the server answers (proto-spec.md step 5, M). */
 async function frameGone(step) {
-  const why = await saveBeforeGone();
+  // A frame whose first save didn't go through (unkept: what the disk had of it then) isn't saved before it goes: that would be refused again, and
+  // ⌘Z would not take it away. What it holds stays in the step's screen, which redo puts back, unsaved. Once a save of it has gone through, it is
+  // saved first as any other.
+  step.screen.leaves = "unkept" in step && step.screen.saved === step.unkept;
+  let why;
+  try { why = await saveBeforeGone(); } finally { delete step.screen.leaves; }
   if (why) { notify(`“${frameLabel(step.frame)}” wasn’t deleted. ${why}`); return false; }
   const res = await written(post("/api/frame/delete", { flow: state.flow, file: step.frame.file }));
   if (!res.ok) { notify(`“${frameLabel(step.frame)}” wasn’t deleted. ${await refusal(res)}`); return false; }
@@ -4825,7 +4905,7 @@ async function sendOwn(url, request) {
 // WebKit before macOS 15 gives up after 60 seconds without a byte (dev-server.mjs, keptOpen). The real answer is the last
 // line; it is made into the response again here, so whoever asked reads it as any other. Before it, lines that start with
 // "\u001e" say what the model is doing (what it read, what it is at): they go to onProgress as they come.
-const LONG_REQUESTS = [...ASKS_A_MODEL, "/api/model/test", "/api/artifact/sync", "/api/artifact/pull", "/api/artifact/comments", "/api/web/search"]; // a web search: not a model of the composer’s choosing (no `model`), kept open for its steps
+const LONG_REQUESTS = [...ASKS_A_MODEL, "/api/model/test", "/api/artifact/sync", "/api/artifact/pull", "/api/artifact/comments", "/api/web/search", "/api/picture"]; // a web search: not a model of the composer’s choosing (no `model`), kept open for its steps; a picture the same (ChatGPT through Codex, its own steps)
 async function keptAnswer(res, onProgress, model = false) {
   if (!/^application\/x-baker-wait\b/.test(res.headers.get("content-type") || "")) return res;
   let text = "", seen = 0;
@@ -5069,7 +5149,8 @@ const chat = () => { if (!chats.has(state.flow)) chats.set(state.flow, []); retu
 /** A model request is at work on this file, open or not: a whole-file or several-screen request, a layer's or a screen's prompt,
  *  a finding's fix, a build or an extend (and a review or a search in its chat). Each says a pending answer into that file's chat
  *  and settles it however it ends (F15); a chat save never writes a pending one (chatPut), so none outlives the page. For the
- *  dashboard's Move and Trash, refused while it works (owner, 2026-12-20, option b; Shell wires it into busyFlows). */
+ *  dashboard's Move and Trash, refused while it works (owner, 2026-12-20, option b; Shell wires it into busyFlows). A picture being
+ *  made counts too (make-picture.js): Move or Trash under it would lose it (`gone`), though it never holds the composer (ux gap note, A4). */
 export function requestIn(ref) { return typeof ref === "string" && (chats.get(ref) || []).some((m) => m.role === "model" && m.pending); }
 const say = (message) => {
   if (message.role === "you") tellEdits(); // what was done by hand since comes before the request, in the order it happened
@@ -5084,7 +5165,7 @@ const say = (message) => {
 const chatTimers = new Map(); // flow → its pending save: each file waits only on itself, so a save queued for one never cancels another's
 // A message in its saved form (chatItem), with its id (made once, the first time it is kept; never in what a model is given:
 // conversation()). chatData: a file's chat in that form, pending answers left out.
-const chatData = (flow) => (chats.get(flow) || []).filter((m) => !m.pending).map(chatItem), chatItem = (m) => m.kind === "research" ? { id: (m.id ||= newId()), ...webPages.kept(m) } : ({ id: (m.id ||= newId()), role: m.role, text: m.text, ...(m.role === "edit" && m.detail && { detail: m.detail }), ...(Number.isFinite(m.cost) && { cost: m.cost }), ...(m.scope && { scope: m.scope }), ...(m.role === "you" && m.pages?.length && { pages: m.pages }), ...(m.role === "you" && m.research?.length && { research: m.research }), ...(m.meta && { meta: m.meta }), ...(m.role === "model" && m.of && { of: m.of }), ...(m.at && { at: m.at }), ...(m.error && { error: true }), ...(m.unsent === true && { unsent: true }),
+const chatData = (flow) => (chats.get(flow) || []).filter((m) => !m.pending).map(chatItem), chatItem = (m) => m.kind === "research" ? { id: (m.id ||= newId()), ...webPages.kept(m) } : m.kind === "picture" ? { id: (m.id ||= newId()), ...picture.kept(m) } /* exactly the server’s card form, no `removed` (ux gap note, A5) */ : ({ id: (m.id ||= newId()), role: m.role, text: m.text, ...(m.role === "edit" && m.detail && { detail: m.detail }), ...(Number.isFinite(m.cost) && { cost: m.cost }), ...(m.scope && { scope: m.scope }), ...(m.role === "you" && m.pages?.length && { pages: m.pages }), ...(m.role === "you" && m.research?.length && { research: m.research }), ...(m.meta && { meta: m.meta }), ...(m.role === "model" && m.of && { of: m.of }), ...(m.at && { at: m.at }), ...(m.error && { error: true }), ...(m.unsent === true && { unsent: true }),
   ...(notesOf(m).length && { notes: notesOf(m) }), ...(m.steps?.length && { steps: m.steps.map(({ label, status, reason, kind }) => ({ label, status, ...(reason && { reason }), ...(typeof kind === "string" && kind && { kind }) })) }), ...(m.reads?.length && { reads: m.reads }),
   ...(m.role === "model" && typeof m.left === "string" && m.left && { left: m.left }), // the instances it left not following (§4.2), its first sentence
   ...(m.role === "model" && Array.isArray(m.kept) && m.kept.length && { kept: m.kept.map(({ file, note, built }) => ({ file, note, built: built === true })) }), // notes a full brief didn't take (keptWords); never in a request's conversation
@@ -5112,14 +5193,18 @@ function queueChatSave(of, wait = 400) {
  *  answer stays out until its screens are saved (writeScreens queues the chat again then); what came after it goes at once. */
 function chatPut(flow) {
   if (answerUnsaved(flow)) chatHeld.add(flow);
-  return chatSaver.want(flow, { url: "/api/chat", base: { flow }, title: flowTitle(flow), reread: () => chatReread(flow) }, (chats.get(flow) || []).filter((m) => !m.pending && !m.unsaved).map(chatItem)); // chatData's, less the held answers
+  return chatSaver.want(flow, { url: "/api/chat", base: { flow }, title: flowTitle(flow), reread: () => chatReread(flow) }, (chats.get(flow) || []).filter((m) => !m.pending && !m.unsaved && !m.keptBy).map(chatItem)); // chatData's, less the held answers; less a picture card the server wrote (it alone writes it again, with its `removed`) or a picture run that ended with none (keptBy, make-picture.js)
 }
 /** Another window wrote this file's chat: it is read again, and its messages join this page's where the server put them. */
 async function chatReread(flow) {
   const r = await getJson(`/api/chat?flow=${encodeURIComponent(flow)}`);
-  const list = chats.get(flow), messages = Array.isArray(r?.messages) ? r.messages : [];
+  const list = chats.get(flow), messages = serverCards(Array.isArray(r?.messages) ? r.messages : []);
   if (!list) return;
-  if (chatSaver.took(flow, list, messages, r.rev, chatItem) && state.view === "editor" && state.flow === flow) renderChat();
+  // Another window’s picture run (ux §12.2) is followed: its card held here as `making` takes the server’s newer copy (kept, failed,
+  // stopped, unfinished). Only those: a held message keeps this page’s copy (chat-save.js took), and a run card is never put (A5).
+  let swapped = false;
+  for (const s of messages) { const i = s?.kind === "picture" && s.id ? list.findIndex((x) => x.id === s.id && x.status === "making" && !x.pending) : -1; if (i >= 0 && s.status !== "making") { list[i] = s; swapped = true; } }
+  if ((chatSaver.took(flow, list, messages, r.rev, chatItem) || swapped) && state.view === "editor" && state.flow === flow) renderChat();
 }
 /** Back in the file already loaded, from the dashboard or a design system's page, with its chat stopped as gone or replaced: its
  *  chat is read afresh, as at any other open (chatAfresh). True when another file is at its address now, whose screens are then read
@@ -5140,12 +5225,15 @@ async function chatAfresh(name) {
   if (running()) return;
   const r = await getJson(`/api/chat?flow=${encodeURIComponent(name)}`).catch(() => null);
   if (!r || running() || !chatSaver.stopped(name)) return; // unread: it stays as it was, already said
-  const messages = Array.isArray(r.messages) ? r.messages : [];
+  const messages = serverCards(Array.isArray(r.messages) ? r.messages : []);
   if (chatSaver.reopen(name, r.mark) === "same") { if (chats.has(name)) chatSaver.took(name, chats.get(name), messages, r.rev, chatItem); queueChatSave(name, 0); return "same"; }
   chats.set(name, messages);
   chatSaver.loaded(name, messages.map(chatItem), r.rev, undefined, r.mark);
   return "other";
 }
+/** A chat as the server gave it: each picture card in it is on the server, so the page never puts it again and Remove’s mark stays
+ *  the server’s (A5; make-picture.js keptOf). Every read of a file’s chat goes through it. Beside chatAfresh, which check-chat-save-node runs with what follows it. */
+function serverCards(messages) { for (const m of messages) if (m && m.kind === "picture") m.keptBy = "server"; return messages; } // a declaration: an open reads a chat before this line has run
 // The files folder the page started on, read once (the server refuses a chat write meant for another folder: 409, “folder”).
 // If it couldn't be read then, it is read again before the next write.
 let chatPlace = null;
@@ -5296,6 +5384,7 @@ function editsFor(screen) {
   for (const m of [...chat()].reverse()) {
     if (m.pending) continue;
     if (m.kind === "research") continue; // a web search holds no edits and answers nothing: what was done by hand before it still goes
+    if (m.kind === "picture") continue; // nor does a picture (ux gap note, A6)
     if (m.role === "model") break;
     if (m.role === "edit") lines.unshift(...(m.detail ?? m.text).split("\n").map(quietCode)); // the model's words; an old note has its text only; a refused value named only (D12)
   }
@@ -5339,6 +5428,7 @@ function chatMessage(m, top) {
   // What was done by hand: a quiet note, not a request (tellEdits). The model is told it with the next request.
   if (m.role === "edit") return h("div", { class: cls, title: "Told to the model with your next request" }, h("div", { class: "edit-head" }, icon("edit"), h("span", {}, "By hand")), h("ul", {}, ...m.text.split("\n").map((l) => h("li", {}, m.detail ? l : shownText(l))))); // an old note (no detail) has file words: its screens are drawn with names
   if (m.kind === "research") return webPages.message(m); // a web search: its block, its card (spec-web-research.md §3, §4, §6)
+  if (m.kind === "picture") return picture.message(m); // a picture: its words, its block, its card or why it ended without one (ux gap note, B6)
   if (m.role === "you") return h("div", { class: cls },
     ((m.scope && m.scope !== "Whole file") || m.files?.length || m.pages?.length || m.research?.length) && h("div", { class: "ctx" }, m.scope && m.scope !== "Whole file" && h("span", { class: "on" }, shownText(m.scope)), // what it was about, when something was selected (kept as the model reads it, drawn with names)
       ...(m.files || []).map((n) => h("span", { class: "file" }, icon("doc"), h("span", { class: "name" }, n))), ...(m.pages?.length ? webPages.pills(m.pages) : []), ...webPages.researchPills(m.research)), // its web pages, after its files (§8), its site, then its answers
@@ -5860,6 +5950,13 @@ function reviewFolds(m) {
 // chat scrolls smoothly, and a redraw in the middle of that (a step of a build, a read of the design system) would take the
 // way there for reading further up. Within 60 px of the end is the end.
 let chatFollow = true, chatHand = 0; // chatHand: when the reader last moved the list themselves (Infinity while holding the scrollbar)
+const chatNodes = new WeakMap(); // a message's node in the chat → its message, for the place kept above (chatAnchor)
+/** The first message at least partly in view, and its top from the list's top, or null. */
+function chatAnchor(box) {
+  const top = box.getBoundingClientRect().top;
+  for (const c of box.children) { const r = c.getBoundingClientRect(); if (r.bottom > top && chatNodes.has(c)) return { m: chatNodes.get(c), top: r.top - top }; }
+  return null;
+}
 function renderChat() {
   const box = $("chat"), list = state.flow ? chat() : [];
   const top = state.history[state.done - 1];
@@ -5872,7 +5969,10 @@ function renderChat() {
   // A control kept across the redraw (a Fix all, at work or not) keeps the keyboard, and its ring (§14.1, F2).
   const had = box.contains(document.activeElement) ? document.activeElement : null, ring = !!had?.matches(":focus-visible");
   const fold = had ? [...box.querySelectorAll(".run summary")].indexOf(had) : -1; // a block's header or row has the keyboard: the same one after (§2.4)
-  box.replaceChildren(...(list.length ? list.map((m) => chatMessage(m, top))
+  // Reading further up, the first message in view stays where it is on screen, so a card that lands above it (a picture's, which
+  // grows its message after the run) never pushes it down (L1; ux gap note, B7). At the end, the view follows as before.
+  const anchor = !(atEnd || mine) ? chatAnchor(box) : null;
+  box.replaceChildren(...(list.length ? list.map((m) => { const n = chatMessage(m, top); chatNodes.set(n, m); return n; })
     : [h("div", { class: "chat-start" },
         h("strong", {}, "What should change?"),
         h("p", { class: "empty" }, "Select a screen or a layer on the canvas, then say what to change. You can attach pictures, documents (PDF, Word, Excel) or code to show what you mean; a long paste becomes a snippet."),
@@ -5887,6 +5987,7 @@ function renderChat() {
   for (const n of box.querySelectorAll(".screen-note summary .name")) if (n.scrollWidth > n.clientWidth) n.title = n.textContent; // a cut name, whole (V2)
   if (atEnd || mine) { box.scrollTop = box.scrollHeight; chatFollow = true; }
   else if (box.scrollTop !== was) { box.style.scrollBehavior = "auto"; box.scrollTop = was; box.style.scrollBehavior = ""; } // put back at once, never smoothly: nothing moves under the reader (L1)
+  if (anchor) { const n = [...box.children].find((c) => chatNodes.get(c) === anchor.m), d = n ? n.getBoundingClientRect().top - box.getBoundingClientRect().top - anchor.top : 0; if (d) { box.style.scrollBehavior = "auto"; box.scrollTop += d; box.style.scrollBehavior = ""; } }
   $("chat-jump").hidden = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
   renderPrompt(); // the send button is the way to stop what is running
   const spent = list.reduce((n, m) => n + (Number.isFinite(m.cost) ? m.cost : 0), 0);
@@ -6045,6 +6146,7 @@ function renderPrompt() {
   const scope = promptScope(), text = $("prompt-text");
   // A question from Claude belongs to what was selected when it was asked.
   if (ask.thread.length && ask.flow === state.flow && ask.about !== scope?.el) ask.thread = []; // in another file it waits for its own
+  const owed = owedFiles(scope); if (owed.length !== owedShown.length || owed.some((f, i) => f !== owedShown[i])) renderAttached(); // a question asked, answered or left with the selection: its files' chips come and go
   $("prompt-scope").textContent = scope && scope.kind !== "all" ? scope.name : ""; // nothing selected is the plain case: only a selection is named
   if (scope?.title) $("prompt-scope").title = scope.title; else $("prompt-scope").removeAttribute("title");
   text.disabled = !scope || scope.kind === "none";
@@ -6059,9 +6161,11 @@ function renderPrompt() {
   $("prompt-send").replaceChildren(icon(running ? "stop" : "send"), h("span", { class: "sr" }, running ? "Asking…" : "Send"));
   paintOff(running, scope); // Send's state and title, and the reason's line (C3 §1)
   // The “+” (spec-add-a-page.md §1): off as Attach was, aria-disabled and never disabled, so its reason shows in WebKit (F7).
-  const add = $("prompt-attach"), addOff = ask.busy ? sayFor("busy-here") : text.disabled ? boxReason(scope) : null; // Send's words, busy or not
+  // A request running leaves it live (ux gap note, A3): its web rows are off with busy-here (web-pages.js openMenu), and “Make a picture…”
+  // keeps its own reasons, since a picture runs beside a request (§4).
+  const add = $("prompt-attach"), addOff = text.disabled ? boxReason(scope) : null; // Send's words
   if (addOff) { add.setAttribute("aria-disabled", "true"); add.title = addOff; webPages.closeMenu(); }
-  else { add.removeAttribute("aria-disabled"); add.title = ADD.title; }
+  else { add.removeAttribute("aria-disabled"); add.title = ADD.title; webPages.menuRedraw(); } // a request started or ended under the open menu: its rows say so in place
   if (state.models) showModelMore(); // the model and effort kept for this kind of selection
   // The chip's row is there whenever the composer has something to talk to, so the text box never moves when the selection
   // changes (L1; the composer is 30 px taller with nothing selected, owner 2026-12-07).
@@ -6069,6 +6173,7 @@ function renderPrompt() {
   renderReviewButton(); // after the row is shown or hidden: Review and the room it leaves the chip
   paintFixes(); // a request started or ended: a review answer's Fix waits for it
   if (requestRunning() !== fixBarsBusy) { fixBarsBusy = requestRunning(); paintFixBars(); } // and a build answer's Fix all (C2 step 6), only when that changes: this runs on every key typed
+  picture.selected(); picture.paintCards(); // the field's offer follows the selection; a card's Use on and Add follow the canvas (§5.2)
 }
 /** Review sits on the chip's row, at its right: the chip may run up to 8 px short of it. Its group's width in CSS px, zoom aside. */
 function reviewRoom() {
@@ -6086,9 +6191,40 @@ const ATTACH = { count: 20, image: 3 * 1024 * 1024, text: 400 * 1024, pdf: 8 * 1
   // Documents whose words Baker reads on the server: by ending, the type a request names them with.
   office: { docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", odt: "application/vnd.oasis.opendocument.text", epub: "application/epub+zip", rtf: "application/rtf" },
   officeNames: { docx: "a Word file", xlsx: "an Excel file", odt: "an OpenDocument file", epub: "an EPUB", rtf: "an RTF file" }, texts: /\.(md|markdown|txt|csv|tsv|json|html?|css|svg|xml|ya?ml|pen|bake)$/i }; // .pen: a pen.dev design, to rebuild with a design system's components
+// “Make a picture…” (make-picture.js; image-making-ux-2026-12-22.md §11): a picture runs beside a request, in the chat it was typed
+// in, and never holds the composer (ux gap note, A4). What it needs of the canvas is here, so the canvas’s own rules stay in one place.
+const pictureRuns = new WeakMap(); // a picture’s message → the file whose chat holds it
+const picture = makePicture({ h, kit, post, notify, duration, id: "prompt", about: () => ({ flow: state.flow }), button: () => $("prompt-attach"),
+  changed: () => renderAttached(), focusText: () => $("prompt-text").focus(),
+  host: {
+    begin: (m, where) => { // the message itself goes in, never a copy, so its Stop and its card stay its own
+      const flow = where?.flow ?? state.flow, list = chats.get(flow) || chats.set(flow, []).get(flow);
+      m.at ||= new Date().toISOString(); list.push(m); pictureRuns.set(m, flow);
+      const twin = m.id ? list.findIndex((x) => x !== m && x.id === m.id) : -1; // its run card, read in by a chat reread before `accepted` reached this page: one block, this one (F15)
+      if (twin >= 0) list.splice(twin, 1);
+      if (flow === state.flow && state.view === "editor") renderChat(); else queueChatSave(flow);
+      return m; },
+    redraw: (m) => { if (state.flow === pictureRuns.get(m) && state.view === "editor") renderChat(); },
+    end: (m) => {
+      const flow = pictureRuns.get(m), here = flow === state.flow && state.view === "editor", list = chats.get(flow) || [];
+      const twin = m.id ? list.findIndex((x) => x !== m && x.id === m.id) : -1;
+      if (twin >= 0) list.splice(twin, 1); // the card the server wrote, read in by a chat reread before its answer came: one card, this one
+      if (here) renderChat(); else if (flow) queueChatSave(flow);
+      if (m.ended !== "done" || !flow) return;
+      // Ready where the designer is (§4): in another file, a toast that opens it; here, a toast only when the card is out of view.
+      if (!here) return void notify(PICTURE_BLOCK.readyIn(cut28(flowTitle(flow), true)), null, { label: PICTURE_BLOCK.open, run: () => pressed(() => openFlow(flow, false, false, { by: "its toast" })) }, flowTitle(flow));
+      const node = picture.cardNode(m), box = $("chat"), r = node?.getBoundingClientRect(), b = box.getBoundingClientRect();
+      if (node && (document.body.dataset.left === "layers" || r.bottom <= b.top || r.top >= b.bottom)) notify(PICTURE_BLOCK.ready, null, { label: PICTURE_BLOCK.show, run: () => { if (document.body.dataset.left === "layers") setLeft(false); picture.cardNode(m)?.scrollIntoView({ block: "nearest" }); } });
+    } },
+  canvas: { target: pictureTarget, offer: pictureOffer, useOff: pictureUseOff, placeOff: picturePlaceOff, use: pictureUse, add: pictureAdd, hold: holdSwitches, // Remove and Put back hold a file switch while their post runs
+    live: (step) => { const i = state.history.indexOf(step); return i >= 0 && i < state.done; },
+    push: (step) => { state.history.length = state.done; state.history.push(step); state.done++; renderEdits(); },
+    undoTop: (step) => { if (pageBusy || state.history[state.done - 1] !== step) return false; undo(); return true; },
+    unsaved: () => unsavedNow().map((s) => ({ file: s.file, html: serialize(s) })) } });
 // The web pages added to the next request (“Add a web page…” in the “+” menu): chips after the files, read as text by Baker.
 const webPages = makeWebPages({ h, post, about: () => ({ flow: state.flow }), button: () => $("prompt-attach"), attach: () => $("prompt-file").click(),
   changed: () => renderAttached(), focusText: () => $("prompt-text").focus(), settled: () => renderPrompt(), id: "prompt", kit, notify,
+  busy: () => ask.busy, picture: VIEW || DS_VIEW ? null : picture, // with a request running, the web rows are off and the picture row isn’t (ux gap note, A3)
   // A web search (spec-web-research.md §3): one pending message in the chat of the file it was typed in, holding the composer’s
   // one request (F15) until it ends, whichever file is open by then; Send is its Stop.
   research: { busy: () => ask.busy, begin: (fields, where) => { // in the chat it was typed in (where, at Enter), even if another file is open now (§2.2)
@@ -6098,18 +6234,25 @@ const webPages = makeWebPages({ h, post, about: () => ({ flow: state.flow }), bu
     redraw: (m) => { if (state.flow === researchRuns.get(m)?.flow) renderChat(); },
     end: (m) => { const r = researchRuns.get(m); researchRuns.delete(m); if (r) freeComposer(r.seat); if (r && state.flow === r.flow) renderChat(); else if (r) queueChatSave(r.flow); renderPrompt(); } } });
 const researchRuns = new Map(); // a web search’s message → its file and its seat on the composer
+/** The files the open question's answer takes along, for what is selected now: the whole file's and a group's (ask.open), a layer's or a screen's own (ask.thread). */
+function owedFiles(scope = promptScope()) {
+  const open = ask.open.get(state.flow);
+  return (answers(scope) ? ask.thread.files : ["all", "many"].includes(scope?.kind) && open && chat().includes(open) ? talkFiles.get(open) : null) || [];
+}
+let owedShown = []; // those drawn as chips
 function renderAttached() {
-  $("prompt-files").replaceChildren(...attached.map((a, i) => h("span", { class: "file" },
+  const owed = owedFiles(); owedShown = [...owed];
+  $("prompt-files").replaceChildren(...[...owed, ...attached].map((a) => h("span", { class: "file" },
     a.kind === "image" ? h("img", { src: `data:${a.type};base64,${a.data}`, alt: "" }) : icon("doc"),
     h("span", { class: "name", title: a.kind === "text" ? a.data.slice(0, 400) : a.name }, a.name),
-    h("button", { type: "button", "aria-label": `Remove ${a.name}`, title: "Remove", onclick: () => { attached.splice(i, 1); renderAttached(); } }, icon("close", { size: 12 })))),
+    h("button", { type: "button", "aria-label": `Remove ${a.name}`, title: "Remove", onclick: () => { for (const list of [owed, attached]) if (list.includes(a)) list.splice(list.indexOf(a), 1); renderAttached(); } }, icon("close", { size: 12 })))),
     ...webPages.chips()); // the page chips, then the address field while it is open
 }
-const attach = async (files) => { await takeFiles(files, attached); renderAttached(); };
+const attach = async (files) => { await takeFiles(files, attached, owedFiles()); renderAttached(); };
 /** Read the files someone chose into a list of attachments, leaving out (and saying) what cannot go with a request. */
-async function takeFiles(files, attached) {
+async function takeFiles(files, attached, owed = []) { // owed: what goes with them already (owedFiles), counted too
   for (const f of files) {
-    if (attached.length >= ATTACH.count) { notify(`Up to ${ATTACH.count} files can go with a prompt.`); break; }
+    if (owed.length + attached.length >= ATTACH.count) { notify(`Up to ${ATTACH.count} files can go with a prompt.`); break; }
     const image = ATTACH.pictures.includes(f.type), pdf = !image && (f.type === ATTACH.PDF || /\.pdf$/i.test(f.name));
     // A document Baker reads the words of: known by its ending, or by the type the system gives it (text/rtf is RTF, not a text file).
     const ext = image || pdf ? "" : Object.keys(ATTACH.office).find((x) => new RegExp("\\." + x + "$", "i").test(f.name) || f.type === ATTACH.office[x] || (x === "rtf" && f.type === "text/rtf")) || "", docx = !!ext;
@@ -6119,7 +6262,7 @@ async function takeFiles(files, attached) {
     const limit = image ? ATTACH.image : pdf ? ATTACH.pdf : ext === "epub" ? ATTACH.epub : docx ? ATTACH.officeSize : ATTACH.text;
     if (f.size > limit) { notify(`${f.name} is too large to attach: ${image ? "a picture can be up to 3 MB" : pdf ? "a PDF can be up to 8 MB" : docx ? `${ATTACH.officeNames[ext]} can be up to ${limit / 1048576} MB` : "a code or text file can be up to 400 KB"}.`); continue; }
     // Everything attached goes in one request: together it has a size too.
-    if (attached.reduce((n, a) => n + a.data.length * (a.kind === "text" ? 1 : 0.75), 0) + f.size > ATTACH.total) { notify(`${f.name} was not attached: together the files can be up to 13 MB.`); continue; }
+    if ([...owed, ...attached].reduce((n, a) => n + a.data.length * (a.kind === "text" ? 1 : 0.75), 0) + f.size > ATTACH.total) { notify(`${f.name} was not attached: together the files can be up to 13 MB.`); continue; }
     const data = image || pdf || docx ? await new Promise((done) => { const r = new FileReader(); r.onload = () => done(String(r.result).split(",")[1] || ""); r.onerror = () => done(""); r.readAsDataURL(f); }) : await f.text().catch(() => "");
     if (data) attached.push({ name: f.name || (image ? "picture" : "file"), kind: image ? "image" : pdf || docx ? "document" : "text", type: pdf ? ATTACH.PDF : docx ? ATTACH.office[ext] : f.type || "text/plain", data }); else notify(`${f.name} could not be read.`);
   }
@@ -6136,7 +6279,7 @@ $("prompt-text").addEventListener("paste", (e) => {
   const pasted = e.clipboardData?.getData("text/plain") || "";
   if (pasted.length <= ATTACH.paste && pasted.split("\n").length <= 8) return;
   e.preventDefault();
-  if (attached.length >= ATTACH.count) return notify(`Up to ${ATTACH.count} files can go with a prompt.`);
+  if (owedFiles().length + attached.length >= ATTACH.count) return notify(`Up to ${ATTACH.count} files can go with a prompt.`);
   if (pasted.length > ATTACH.text) return notify("That is too long to paste: a snippet can be up to 400 KB.");
   const n = attached.filter((a) => /^Pasted text/.test(a.name)).length + 1;
   attached.push({ name: `Pasted text${n > 1 ? " " + n : ""}`, kind: "text", type: "text/plain", data: pasted });
@@ -6212,6 +6355,7 @@ async function sendPrompt() {
   const instruction = kept ? kept.text : typed;
   let seat; // the composer's seat, taken first thing in the try
   const files = attached.splice(0), pages = webPages.take(), talk = conversation(scope.kind === "layer" ? 5 : 13, false, ask.thread.length ? ask.from : null); // what was said before this request (a layer is given the least), one more than the server keeps, so it can say what it left out (M-2)
+  files.unshift(...(ask.thread.files || [])); // an answer goes with its question's files
   renderAttached();
   const you = say({ role: "you", text: typed, scope: scope.about ?? scope.name, ...(files.length ? { files: files.map((f) => f.name) } : {}), ...(pages.shown.length ? { pages: pages.shown } : {}), ...webPages.said(pages) });
   if (!ask.thread.length) ask.from = you;
@@ -6240,7 +6384,7 @@ async function sendPrompt() {
     // (C7, V8). Its cost still counts.
     if (out.action === "ask") {
       ask.thread.push({ said: typed, question: out.summary }); // after a switch too: kept with its file and layer for the answer
-      ask.about = scope.el; ask.flow = flow;
+      ask.about = scope.el; ask.flow = flow; ask.thread.files = files; // they go with the answer
       return done({ text: out.summary, meta });
     }
     ask.thread = [];
@@ -6436,6 +6580,7 @@ async function sendToMany(typed, scope) {
   // An open question's request in this file is marked in every call of this one, its answer (ask.open): taken here, only while it
   // is still in this file's chat; kept by a second question, and back when the model never took the answer (the finally below).
   const open = ask.open?.has(flow) && chat().includes(ask.open.get(flow)) ? ask.open.get(flow) : null; ask.open?.delete(flow);
+  if (open) files.unshift(...(talkFiles.get(open) || [])); // an answer goes with its question's files
   const talk = conversation(13, false, null, open); // what was said before this request, one more than the server keeps (M-2)
   renderAttached();
   let seat; ask.thread = []; // the composer's seat, taken first thing in the try
@@ -6496,13 +6641,13 @@ async function sendToMany(typed, scope) {
       }
     }
     if (reply.dropped) reply.dropped = reply.dropped.slice(0, 40);
-    if (asked) ask.open?.set(flow, typed.length > TALK_CAP ? you : open || you); // its answer is the next request; the long words are the ones kept (ask.open)
+    if (asked) { ask.open?.set(flow, typed.length > TALK_CAP ? you : open || you); talkFiles.set(typed.length > TALK_CAP ? you : open || you, files); } // its answer is the next request; the long words are the ones kept (ask.open)
     finish({ text: asked || `${run.stop ? "Stopped. " : ""}Changed ${done} of ${list.length}.`, notes: notes.slice(0, 40), meta: `$${cost.toFixed(2)}`, cost });
   } catch (e) {
     finish(e.name === "AbortError" ? { text: "Stopped. Nothing more was changed." } : { text: failedWhy(e, "Something went wrong in Claudesign, so this wasn’t finished.") || `It could not be finished: ${e.message}`, error: true });
   } finally {
     freeComposer(seat); // a throw in finish itself never keeps the lock
-    if (!run.answered && open && !ask.open?.has(flow)) ask.open?.set(flow, open); // an answer the model never took leaves the question open, as the layer's thread stays
+    if (!run.answered && open && !ask.open?.has(flow)) { ask.open?.set(flow, open); renderPrompt(); } // an answer the model never took leaves the question open, as the layer's thread stays, its files' chips back
   }
 }
 /** One screen changed by a prompt, as part of a larger request. Says what became of it; never throws for a refusal. */
@@ -6690,23 +6835,22 @@ async function startQuick({ request, project, profile, device, files = [] }) {
   sendToFile(request); // true once the file is made: the new-file page lets go of the request then, while the model is asked
   return true;
 }
-// What was attached to the talk with a file goes with every message of that talk, not only the one it came with: an
-// answer to the model's question is about the same spreadsheet. Kept in this page only (nothing attached is stored), so
-// after a reload it has to be attached again.
-const talkFiles = new Map(); // flow → the files of its talk
+// What is attached goes with the request it was added to, and with the answer to that request's own question, never with a later
+// request (owner, 2026-12-25, superseding “every message of that talk”; as a web page does, M4). While the question waits, its files
+// are chips in the composer (owedFiles): what will go is seen, and can be taken out. Kept in this page only, gone at a reload.
+const talkFiles = new WeakMap(); // the message an open question is about (ask.open) → that request's files; a layer's or a screen's: ask.thread.files
 async function sendToFile(typed) {
   tellEdits(); // before the talk is read, so what was done by hand is in it
   const text = $("prompt-text"), fresh = attached.splice(0), flow = state.flow, named = (f) => f.replace(/\.html$/, ""), open = ask.open?.has(flow) && chat().includes(ask.open.get(flow)) ? ask.open.get(flow) : null, talk = conversation(13, true, null, open), said = conversation(13, false, null, open); // one more than the server keeps (M-2); said: for the model changing the screens (no hand edits: each screen gets its own)
   // An open question's request in this file (open, above) is marked in every call of this one, its answer (ask.open): taken here,
   // only while it is still in this file's chat; kept by a second question, and back when the model never took the answer (finally).
   ask.open?.delete(flow);
-  if (fresh.length) talkFiles.set(flow, fresh); else if (!talk.length) talkFiles.delete(flow); // a new talk starts with nothing
-  const files = fresh.length ? fresh : talkFiles.get(flow) || [], answering = ask.asked.has(flow) && talk.length > 0, pages = webPages.take(flow, answering); // its pages and answers go with this request only (M4), and with the answer to its question
+  const files = [...((open && talkFiles.get(open)) || []), ...fresh], answering = ask.asked.has(flow) && talk.length > 0, pages = webPages.take(flow, answering); // its pages and answers go with this request only (M4), and with the answer to its question
   renderAttached();
   let seat; ask.thread = []; ask.asked.delete(flow); // the composer's seat, taken first thing in the try
   // The blank stays on the canvas while the model is asked (4b.1 §7): it leaves only when this file's build claims it
   // (hiddenBlank), and comes back if that build ends with it not built.
-  const you = say({ role: "you", text: typed, scope: "Whole file", ...(files.length ? { files: files.map((f) => f.name) } : {}), ...(pages.shown.length ? { pages: pages.shown } : {}), ...webPages.said(pages) }); // with what was attached before, if the talk goes on
+  const you = say({ role: "you", text: typed, scope: "Whole file", ...(files.length ? { files: files.map((f) => f.name) } : {}), ...(pages.shown.length ? { pages: pages.shown } : {}), ...webPages.said(pages) });
   const run = { stop: false, ctl: new AbortController(), build: {}, talk: said, pages };
   const reply = say({ role: "model", text: "Thinking…", pending: true, since: Date.now(), stop: () => { run.stop = true; run.ctl?.abort(); run.build.stop?.(); } });
   run.progress = progressTo(reply);
@@ -6752,7 +6896,7 @@ async function sendToFile(typed) {
     if (!run.answered && !run.stop && answering) ask.asked.add(flow); // refused or not reached: an answer stays the answer, whichever file is in front, so its retry carries the question's pages (F6)
     freeComposer(seat);
     try { blankBack(); Object.assign(reply, changed()); } catch (e) { logToBaker("request end", String(e?.stack || e).slice(0, 4000)); }
-    try { if (!run.answered && !run.stop && state.flow === flow) webPages.restore(pages); } catch (e) { logToBaker("request end", String(e?.stack || e).slice(0, 4000)); } // refused or not reached: its pages and answers back in the composer (F6)
+    try { if (!run.answered && !run.stop && state.flow === flow) { webPages.restore(pages); if (fresh.length) { attached.unshift(...fresh); renderAttached(); } } } catch (e) { logToBaker("request end", String(e?.stack || e).slice(0, 4000)); } // refused or not reached: its files, pages and answers back in the composer (F6)
     staleIfAway(flow); // what it wrote while another file was open is read at this file's next open
     renderChat(); renderPrompt(); if (state.flow !== flow) queueChatSave(flow);
   };
@@ -6773,7 +6917,7 @@ async function sendToFile(typed) {
     const fills = adds.length ? steps.filter((a) => a.kind === "edit" && blank(a)) : [];
     const empty = new Set(steps.filter((a) => a.kind === "edit" && !fills.includes(a) && blank(a))); // a blank filled on its own, as before
     if (out.dropped) notes.push(`${out.dropped} ${out.dropped === 1 ? "thing it proposed was" : "things it proposed were"} left out: not something Claudesign can do to this file.${(out.droppedWhy || []).length ? " " + out.droppedWhy.join("; ") + "." : ""}`);
-    if (!steps.length) { if (/\?/.test(out.reply)) { ask.asked.add(flow); ask.open?.set(flow, typed.length > TALK_CAP ? you : open || you); } return finish({ text: out.reply, notes, meta: usedBy(out), cost }); } // a question: the next message is its answer
+    if (!steps.length) { if (/\?/.test(out.reply)) { ask.asked.add(flow); ask.open?.set(flow, typed.length > TALK_CAP ? you : open || you); talkFiles.set(typed.length > TALK_CAP ? you : open || you, files); } return finish({ text: out.reply, notes, meta: usedBy(out), cost }); } // a question: the next message is its answer
     // The plan, as a checklist that follows the work: each action of the model's is a step.
     const stepOf = new Map(steps.map((a) => [a, { kind: a.kind === "link" ? "link" : ["add", "copy", "frame"].includes(a.kind) ? "add" : "change", ...(typeof a.file === "string" && a.file && { file: a.file }), label: a.kind === "add" ? `Add ${named(a.file)}` : a.kind === "copy" ? `Copy ${named(a.from)} as ${named(a.file)}` : a.kind === "frame" ? `Add the frame ${a.name}` : a.kind === "link" ? `Link ${named(a.file)} → ${a.to === "back" ? "back" : a.to}` : `Change ${named(a.file)}`, status: "waiting" }]));
     reply.steps = [...stepOf.values()];
@@ -6914,7 +7058,7 @@ async function sendToFile(typed) {
       }
     }
     if (question) ask.asked.add(flow); // this file's next message is the answer
-    if (question) ask.open?.set(flow, typed.length > TALK_CAP ? you : open || you); // its answer is the next request; the long words are the ones kept (ask.open)
+    if (question) { ask.open?.set(flow, typed.length > TALK_CAP ? you : open || you); talkFiles.set(typed.length > TALK_CAP ? you : open || you, files); } // its answer is the next request, with this one's files; the long words are the ones kept (ask.open)
     // The reply is the model's, in the designer's language; what Baker says about the run (how far it got) is in the note under it.
     finish({ text: `${out.reply}${question ? `\n\n${question.text}` : ""}`, notes: notes.slice(0, 40), cost, ...(made.length && { kind: "build", built: made, ...(takenFiles(builtRows).length && { taken: takenFiles(builtRows) }) }),
       meta: [run.stop && "Stopped", `Done: ${done} of ${steps.length} ${steps.length === 1 ? "step" : "steps"}`, question && `asks before going on${question.file ? ` with ${question.file}` : ""}`, out.model, money()].filter(Boolean).join(" · ") });
@@ -6922,7 +7066,7 @@ async function sendToFile(typed) {
     finish(e.name === "AbortError" ? { text: "Stopped. Nothing more was changed." } : { text: failedWhy(e, "Something went wrong in Claudesign, so this wasn’t finished.") || `It could not be finished: ${e.message}`, error: true });
   } finally {
     freeComposer(seat);
-    if (!run.answered && open && !ask.open?.has(flow)) ask.open?.set(flow, open); // an answer the model never took leaves the question open, as the layer's thread stays
+    if (!run.answered && open && !ask.open?.has(flow)) { ask.open?.set(flow, open); renderPrompt(); } // an answer the model never took leaves the question open, as the layer's thread stays, its files' chips back
   }
 }
 
@@ -8754,6 +8898,90 @@ function useAsset(screen, layerEl_, asset) {
   run(() => edit(screen, el, `Image ${asset.name}`, () => el.setAttribute("src", src)));
 }
 
+// ── “Make a picture…”’s canvas side (make-picture.js deps.canvas; image-making-ux-2026-12-22.md §3, §5.1, §5.2) ──
+const PICTURE_LAYER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/; // a target’s layer as the server keeps it on the card (dev-server.mjs PICTURE_CARD_RULES)
+/** Whether a layer can be a picture’s target (§3): one that shows a picture or a fill, never a text, an icon, a video or the like,
+ *  a layer inside an instance (C17) or a part a system’s script draws (C15). An instance root can (its write is an override, C24). */
+const pictureHost = (el) => !!el && !outsideScreen(el) && !partOfInstance(el) && textOf(el) !== el && !/^(svg|video|audio|iframe|canvas|object|embed|input|textarea|select|button|br|hr)$/.test(el.localName);
+/** The one selected layer, recorded at Enter as the picture’s target (§3, by its own layer id, D4), or null. */
+function pictureTarget() {
+  if (looking() || state.multi?.length > 1) return null;
+  const el = state.sel?.el, screen = state.sel?.item?.frame?.screen, layer = el?.getAttribute?.(LAYER);
+  if (!screen || !pictureHost(el) || !layer || !PICTURE_LAYER.test(layer) || heldOf(screen.file)) return null;
+  return { file: screen.file, layer, name: findLayer(layersOf(screen), el)?.name || "" };
+}
+/** The selected layer’s own picture, offered as a reference (§2 row 2b): an img’s, or a picture’s img’s. Its src as written. */
+function pictureOffer() {
+  const el = state.sel?.el, screen = state.sel?.item?.frame?.screen;
+  if (!el || !screen || looking() || state.multi?.length > 1) return null;
+  const img = el.localName === "img" ? el : el.localName === "picture" ? el.querySelector("img") : null, src = img?.getAttribute("src");
+  return src ? { src, name: findLayer(layersOf(screen), el)?.name || "" } : null;
+}
+/** Why a card can’t place a picture now (§5.2), for Add and Use on alike, or null. */
+function picturePlaceOff() { return focus ? PICTURE_CARD.play : state.ui === "comments" ? PICTURE_CARD.comments : looking() ? DROP_WORDS.viewer : null; } // a declaration: the picture deps name it before this line runs
+/** The card’s target now: its layer’s current name (a rename follows it) and why Use on is off (§5.2), or null when it is on. */
+function pictureUseOff(m) {
+  const t = m.target, screen = t && state.screens.find((s) => s.file === t.file), el = screen ? layerById(screen, t.layer) : null;
+  const name = (el && findLayer(layersOf(screen), el)?.name) || m.targetName || "";
+  if (!el) return { name, why: name ? PICTURE_CARD.gone(name) : PICTURE_CARD.goneUnnamed };
+  if (heldOf(screen.file)) return { name, why: DROP_WORDS[unchecked(heldOf(screen.file)?.why) ? "unchecked" : "held"](screenLabel(screen)) };
+  const item = canvas.items.find((it) => it.frame.screen === screen);
+  if (item && (item.frame.stuck || item.frame.unloaded)) return { name, why: DROP_WORDS.stuck(screenLabel(screen)) };
+  const part = partOfInstance(el);
+  if (part) return { name, why: PICTURE_CARD.part(name, part.getAttribute(INSTANCE)) };
+  if (!pictureHost(el) || (el.localName === "picture" && !el.querySelector("img"))) return { name, why: PICTURE_CARD.cant(name) };
+  // A1 (coordinator, 2026-12-24): Use on writes an img or a picture only. A box, a frame or a screen is the target of a fill, which
+  // the Design tab can’t show yet (V8). Image fills (Features’ step 7) turn it on here: a box then gets background-image, cover, centre.
+  if (!/^(img|picture)$/.test(el.localName)) return { name, why: PICTURE_CARD.box };
+  return { name, why: null };
+}
+/** Use on (§5.1): the img’s src, or a picture’s img’s with its srcset, sizes and sources set aside, in one step. The selection stays
+ *  (quiet edit). An instance root’s write is an override (C24). → { said, step } or { why }; {} when the edit said why itself. */
+function pictureUse(m) {
+  const u = pictureUseOff(m);
+  if (u.why) return { why: u.why };
+  const screen = state.screens.find((s) => s.file === m.target.file), el = layerById(screen, m.target.layer);
+  const img = el.localName === "picture" ? el.querySelector("img") : el, src = assetSrc(m.picture.name), said = PICTURE_CARD.used(u.name);
+  if (img.getAttribute("src") === src && !img.hasAttribute("srcset") && !img.hasAttribute("sizes") && !el.querySelector("source")) return { said }; // the same picture: nothing written (V11)
+  const done = state.done, run = el.hasAttribute(INSTANCE) ? asPart : (f) => f();
+  run(() => edit(screen, el, `Image ${altOf(m.words)}`, () => {
+    for (const s of el.localName === "picture" ? el.querySelectorAll("source") : []) s.remove();
+    img.removeAttribute("srcset"); img.removeAttribute("sizes"); img.setAttribute("src", src);
+  }, null, true));
+  return state.done > done ? { said, step: state.history[state.done - 1] } : {};
+}
+/** Add as a new layer (§5.1, ux gap note B8): as a drop at the centre of the view. A drawn frame takes it Absolute and centred; the
+ *  empty canvas, a new frame; a screen in flow, after the layer selected on it, else it is refused with DROP_WORDS.root. */
+async function pictureAdd(m) {
+  const off = picturePlaceOff();
+  if (off) return { why: off };
+  const st = $("stage").getBoundingClientRect(), point = { x: st.left + st.width / 2, y: st.top + st.height / 2 };
+  const place = dropPlaceAt(point.x, point.y) || pictureCentre(point);
+  if (place.words) return { why: place.words };
+  let at = null;
+  if (place.kind === "flow") {
+    const screen = place.item.frame.screen, el = state.sel?.item?.frame?.screen === screen ? state.sel.el : null;
+    if (!el || !el.parentElement || el.parentElement === screen.doc.body) return { why: DROP_WORDS.root(screenLabel(screen)) }; // nothing selected there, or its root: no place in flow
+    at = { mode: "after", el };
+  }
+  const kept = [{ src: assetSrc(m.picture.name), alt: altOf(m.words), name: m.picture.name, natural: { w: m.picture.width, h: m.picture.height } }];
+  const done = state.done, was = state.history[done - 1];
+  await placePictures(place, kept, point, at);
+  if (state.done === done && state.history[state.done - 1] === was) return {}; // not placed: placePictures said why
+  return { said: place.kind === "canvas" ? PICTURE_CARD.addedFrame : PICTURE_CARD.addedTo(screenLabel(place.item.frame.screen)), step: state.history[state.done - 1] };
+}
+/** The view’s centre when something is drawn over the stage there (a toast, a panel), read as dropPlaceAt reads the canvas. */
+function pictureCentre(point) {
+  const st = $("stage").getBoundingClientRect(), item = canvas.itemAt(point.x - st.left, point.y - st.top);
+  if (dropBusy) return { words: DROP_WORDS.busy };
+  if (!item) return { kind: "canvas", item: null };
+  const screen = item.frame.screen;
+  if (item.held || heldOf(screen.file)) return { words: DROP_WORDS[unchecked(heldOf(screen.file)?.why) ? "unchecked" : "held"](screenLabel(screen)) };
+  if (item.frame.stuck || item.frame.unloaded) return { words: DROP_WORDS.stuck(screenLabel(screen)) };
+  const f = frameOf(screen.file), free = !!f && !f.component && !f.variant;
+  return { kind: free ? "frame" : "flow", item };
+}
+
 function assetSection(screen, layer) {
   const { icons, images } = ownedMedia(layer);
   if (!icons.length && !images.length && !layer.proto) return null;
@@ -8876,19 +9104,27 @@ async function restore(screen, id, label) {
   // the canvas's, in the version's places (the version's own where the canvas has none): a save writes them.
   if (typing?.screen === screen) commitEdit(); // a text being edited is a step of its own, before this one
   const read = new DOMParser().parseFromString(html, "text/html"), kids = (b, scripts) => [...b.children].filter((c) => (c.localName === "script") === scripts), body = screen.doc.body, next = screen.doc.importNode(read.body, true);
+  // A component can't be put inside itself, as Insert and Create component have it: read by what the version's components hold now.
+  const f = frameOf(screen.file), component = f?.component || (f?.variant && variantPlace(f)?.component);
+  if (component && componentsHeld(next).has(component)) return void notify(`That version wasn’t restored. ${CREATE_WORDS.self(component)}`);
+  // Its instances show their components as they are now, with what the designer changed on each, as those of a file that is opened do (owner,
+  // 2026-12-24): as the version had them, the next save kept the components' older words and look as the instances' own, unsaid.
+  const opened = Object.assign(Object.create(screen), { doc: next, ids: new WeakMap(), shownFrom: null }), notes = Object.assign([], { older: (master) => master.older || [] });
+  keyParts(opened); fillPlaceholders(opened, notes); followComponents(opened, notes);
   const around = (b) => JSON.stringify([b.cloneNode(false).outerHTML, ...[...b.childNodes].map((n) => (n.nodeType === 3 ? n.data.trim() : n.nodeType === 1 && n.localName !== "script")).filter(Boolean)]); // all but the layers' own markup
   const now = kids(body, false), then = kids(next, false), one = now.length === 1 && around(next) === around(body), own = kids(body, true).map((s) => s.cloneNode(true)), at = state.done;
   // A body lost whole left the system's script to be read into the head: where the version brings it back in the body, the head's goes, in the same step.
   const head = screen.doc.head, had = kids(read.head, true).map((s) => s.getAttribute("src")), stray = !one && !own.length && kids(next, true).length ? kids(head, true).filter((s) => s.getAttribute("src") && !had.includes(s.getAttribute("src"))) : [];
   if (!one && own.length) { for (const s of kids(next, true)) own.length ? s.replaceWith(own.shift()) : s.remove(); next.append(...own); }
   if (one ? !replace(screen, now[0], then[0], `Restore ${label}`, null) : next.outerHTML === body.outerHTML) return void notify("The canvas already shows that version.");
-  const f = frameOf(screen.file), component = f?.component || (f?.variant && variantPlace(f)?.component), many = !one && component && instancesOf(component); // a component with instances keeps one top layer (Q-b), its variants too; with none, the next save would empty them
+  const many = !one && component && instancesOf(component); // a component with instances keeps one top layer (Q-b), its variants too; with none, the next save would empty them
   if (many && !then.length) return void notify("That version has no screen in it.");
   if (many && then.length > 1 && now.length < 2) return void notify(`That version wasn’t restored. It has more than one top layer, and ${component} has instances, so it can have only one.`); // ux, 2026-12-24
   if (!one) { snapshot(screen, body); edit(screen, body, `Restore ${label}`, () => { for (const a of [...body.attributes]) body.removeAttribute(a.name); for (const a of [...next.attributes]) body.setAttribute(a.name, a.value); body.replaceChildren(...next.childNodes); }); }
-  if (state.done > at && stray.length) { snapshot(screen, head); const was = editGroup; editGroup = state.history[state.done - 1].group; try { edit(screen, head, `Restore ${label}`, () => { for (const s of stray) s.remove(); }, null, true); } finally { editGroup = was; } }
+  if (state.done > at && stray.length) { snapshot(screen, head); const was = editGroup; editGroup = state.history[state.done - 1].group; try { const n = state.done; edit(screen, head, `Restore ${label}`, () => { for (const s of stray) s.remove(); }, null, true); if (state.done > n) state.history[state.done - 1].followed = true; } finally { editGroup = was; } }
   if (state.done === at) return; // refused, and said
   const g = state.history[state.done - 1].group; for (let i = state.done - 1; i >= 0 && state.history[i].group === g; i--) state.history[i].restored = true; queueNotice(); // a restored version may show a system component's older copy: the notice reads the markup again, and again at its undo and redo (part 2 §2)
+  openTold.get(flow)?.delete("lost"); tellOpenNotes(flow, notes); // left as written, or changes kept and not shown: said as an open says it, what isn't shown at each Restore, each change once (freshLost)
   const left = sessions.get(flow); if (left?.history === state.history) left.done = state.done; // a tab pressed, its file not shown yet: this one is kept with the step (stash)
   delete screen.mend; delete screen.unsaid; // an older version is on it: what a save damaged in it is repaired at its next save (mendScreens)
 }
@@ -10221,7 +10457,7 @@ function answerAbout(screen) {
   return null;
 }
 /** Whether the latest answer of all shows this screen's refusal: the designer is looking at the chat, so autosave says nothing (§4). */
-const shownInChat = (screen) => { const last = state.flow ? [...chat()].reverse().find((m) => m.role === "model" && !m.pending && m.kind !== "research") : null; /* a web search answers no screen */ return !!last && answerAbout(screen) === last; };
+const shownInChat = (screen) => { const last = state.flow ? [...chat()].reverse().find((m) => m.role === "model" && !m.pending && m.kind !== "research" && m.kind !== "picture") : null; /* a web search answers no screen, nor does a picture */ return !!last && answerAbout(screen) === last; };
 /** The line an answer's row (or a prompt answer with no rows) shows while its screen is refused (§4), or "". */
 const refusedRow = (screen) => (screen?.refused && stillUnsaved(screen) ? keptWhy(screen) || [`Not saved: ${screen.refused.words ? WORDS_WHY : unchecked(screen.refused.why) ? "Claudesign couldn’t check it." : "it holds code that could run when it’s opened again."}`, reasonLine(screen.refused.why), KEEP_ONE].filter(Boolean).join(" ") : "");
 /** Several refused screens (ux, 2026-12-23): their names, three at most; and a tooltip's lines, one for each with its own reason, ten at most. */
@@ -10658,7 +10894,68 @@ const KEPT_MINE = {
 /** What a save says when the server never answered (the fetch was rejected: Baker stopped or is restarting). */
 const NO_ANSWER = "Claudesign isn’t answering. Wait a moment, then try again.";
 /** A model is at work on this open file: a request, a build or a fix that may still change its screens. */
-const modelAt = (ref) => (chats.get(ref) || []).some((m) => m.pending) || (fixing && (ref === state.flow ? state.screens : sessions.get(ref)?.screens || []).some((s) => s.fixLog?.some((e) => e.status === "fixing")));
+// A picture being made isn’t one: it changes no screen, and the quit and the folder change ask about it first (picturesMaking).
+const modelAt = (ref) => (chats.get(ref) || []).some((m) => m.pending && m.kind !== "picture") || (fixing && (ref === state.flow ? state.screens : sessions.get(ref)?.screens || []).some((s) => s.fixLog?.some((e) => e.status === "fixing")));
+/** The pictures being made, in any file, its tab closed too (ux §12.1): the quit and the folder change ask about them before
+ *  anything is saved. Each: its file’s name ("" when the file isn't known: the words leave it out, W3), and either `done` (how it
+ *  ended: "done", "failed", "stopped") with `stop()`, its own Stop, or, for another window's run, `watch(open)` and no Stop. */
+async function picturesMaking() { // declarations: Settings is given them before these lines run
+  const titleOf = (ref) => (typeof ref === "string" && ref.includes("/") ? flowTitle(ref) || "" : "");
+  const mine = [...chats].flatMap(([ref, list]) => list.filter((m) => m.kind === "picture" && m.pending && m.done).map((m) => [ref, m]));
+  const u = picture.unbegun?.(); // accepted, its block not in the chat yet (up to 300 ms)
+  if (u && !mine.some(([, m]) => m === u.m)) mine.push([u.flow, u.m]);
+  const ids = new Set(mine.map(([, m]) => m.id).filter(Boolean));
+  const other = (m) => m.kind === "picture" && !m.pending && m.status === "making" && !(m.id && ids.has(m.id));
+  // A `making` card read from the server earlier (another window's run, or one lost with a reload) may have ended since: each file
+  // holding one is read once more first, at most 1 s, and a card settled there takes its place, as a reread does (ux §12.2, F6).
+  const held = [...chats].filter(([, list]) => list.some(other)).map(([ref]) => ref);
+  if (held.length) await Promise.race([Promise.all(held.map(pictureCardsAfresh)), new Promise((r) => setTimeout(r, 1000))]);
+  // Each with how it ended and its own Stop, which waits until the server has settled its card (pictureSettled).
+  const made = mine.map(([ref, m]) => ({ title: titleOf(ref), done: m.done.then(() => m.ended),
+    stop: async () => { m.pictureStop?.(); await m.done; if (m.id) await pictureSettled(ref, m.id); } }));
+  // Still `making`: quitting stops it all the same (the server ends it), and this page has no Stop for it. While the question is
+  // open, its card is read every second, and its end closes the question as one of this page's does.
+  const others = [...chats].flatMap(([ref, list]) => list.filter(other).map((m) => ({ title: titleOf(ref), stop: null, watch: (open) => pictureWatched(ref, m.id, open) })));
+  return [...made, ...others];
+}
+/** A file's chat, read only: nothing of it is kept here. */
+const pictureChat = (ref) => getJson(`/api/chat?flow=${encodeURIComponent(ref)}`).catch(() => null);
+/** A file's picture cards held here as `making` that the server has settled (kept, failed, stopped, unfinished) take the server's
+ *  copy, so the chat shows how they ended; nothing else changes and nothing is written. True when one did. */
+async function pictureCardsAfresh(ref) {
+  const r = await pictureChat(ref), list = chats.get(ref);
+  if (!list || !Array.isArray(r?.messages)) return false;
+  let swapped = false;
+  for (const s of serverCards(r.messages.filter((x) => x && typeof x === "object"))) {
+    const i = s.kind === "picture" && s.id ? list.findIndex((x) => x.id === s.id && x.status === "making" && !x.pending) : -1;
+    if (i >= 0 && s.status !== "making") { list[i] = s; swapped = true; }
+  }
+  if (swapped && state.view === "editor" && state.flow === ref) renderChat();
+  return swapped;
+}
+/** Another window's run, followed while `open()` holds: read every second; resolves with how its card ended ("done" for a kept
+ *  card, else its status, "failed" for unfinished). Past the question it stops reading and never resolves. */
+async function pictureWatched(ref, id, open) {
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 1000));
+    if (!open()) return new Promise(() => {});
+    await pictureCardsAfresh(ref);
+    const card = (chats.get(ref) || []).find((x) => x.id === id);
+    if (!card || card.status !== "making") return !card || !card.status ? "done" : card.status === "stopped" ? "stopped" : "failed";
+  }
+}
+/** Resolves once the server's card for this run isn't `making` any more, read every 150 ms for at most 1.5 s (settings.js stopAll
+ *  waits 1 s). A read, never kept: the chat in the page is untouched. */
+async function pictureSettled(ref, id) {
+  for (const end = Date.now() + 1500; Date.now() < end;) {
+    const r = await pictureChat(ref);
+    const card = Array.isArray(r?.messages) ? r.messages.find((x) => x?.id === id) : null;
+    if (!card || card.status !== "making") return;
+    await new Promise((res) => setTimeout(res, 150));
+  }
+}
+/** The open file a model works on (not a picture), by name, or null: the quit names it with the picture in one question (§12.1). */
+function modelWorking() { const r = tabs.filter((x) => !x.startsWith(DS)).find(modelAt); return r ? flowTitle(r) : null; }
 /** A file behind another tab before its save (save, saveOpenFiles): what was typed on its instances is stored on them, against the version of their
  *  component each shows (writeOutComponents, recordOnly). Without it that word was saved with nothing storing it, and the next open wrote the
  *  component's back over it, without a word (found fault, 2026-12-22). Its own state and its system's layer rule stand in for the front one's
@@ -11150,6 +11447,10 @@ async function shareDialog(ref = state.flow, at = null) {
   let shown = null; // what the dialog shows now, to paint again when the destinations or the model state move
   const here = location.hostname === "127.0.0.1" || location.hostname === "localhost";
   const alive = () => d.open && d.querySelector("#share-said") === said; // this Share, still open
+  // What ends with this Share. A close event can come after Share was opened again (Esc, then ⇧⌘S, at once), and #manage is every dialog's: one
+  // that comes before this Share is painted, or while it is open, is an earlier one's (found fault, 2026-12-24; Settings' own rule, settings.js).
+  let opened = false;
+  const atClose = (end) => d.addEventListener("close", function heard() { if (opened && !alive()) { d.removeEventListener("close", heard); end(); } });
   const when = (at) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
   // ── Publish to: the places the server lists (app/destinations/), in its order (owner, 2026-12-06: "Alphabetical") ──
@@ -11196,7 +11497,7 @@ async function shareDialog(ref = state.flow, at = null) {
     for (const [id, x] of held) if (!x.el.isConnected || !alive()) { held.delete(id); x.done(); }
     for (const id of spun) { const dest = dests?.find((y) => y.id === id); if (!dest || !busyOf(dest)) spun.delete(id); }
   };
-  d.addEventListener("close", () => { for (const x of held.values()) x.done(); held.clear(); }, { once: true });
+  atClose(() => { for (const x of held.values()) x.done(); held.clear(); });
   /** A button of an entry that can be busy: the one pressed is held busy (above), never disabled, so it keeps the focus (F2;
    *  busy.js); the entry's others are disabled meanwhile, with why (F7). */
   const busyButton = (dest, what, props, text) => {
@@ -11306,7 +11607,7 @@ async function shareDialog(ref = state.flow, at = null) {
     for (const id of [...waiting]) { const el = entryOf(dests?.find((x) => x.id === id)); if (!el) waiting.delete(id); else if (el !== pressing) repaintEntry(id); }
   });
   const pressEnds = new AbortController();
-  d.addEventListener("close", () => pressEnds.abort(), { once: true });
+  atClose(() => pressEnds.abort());
   const on = { signal: pressEnds.signal, capture: true };
   d.addEventListener("pointerdown", (e) => { if (e.button === 0 && alive()) pressing = e.target.closest?.(".share-dest") || null; }, on);
   // Space presses a button on its key's release (Enter on the key's press, so it needs no hold).
@@ -11442,7 +11743,7 @@ async function shareDialog(ref = state.flow, at = null) {
     if (!alive()) return unwatchModel();
     for (const dest of dests || []) if (reasonSig(whyOf(dest)) !== (reasons.get(dest.id) ?? "")) repaintEntry(dest.id);
   });
-  d.addEventListener("close", () => unwatchModel(), { once: true });
+  atClose(() => unwatchModel());
   const paint = (share) => {
     shown = share;
     if (!share) return d.replaceChildren(h("form", { method: "dialog" }, h("h2", {}, "Share"), h("p", { class: "error" }, "This file could not be read."), h("div", { class: "buttons" }, h("button", { type: "submit", class: "primary" }, "Close"))));
@@ -11646,7 +11947,7 @@ async function shareDialog(ref = state.flow, at = null) {
   const [share, quick] = await Promise.all([loadComments(ref), getJson(`/api/destinations?flow=${encodeURIComponent(ref)}&quick=1`).then((o) => o.destinations, () => null)]);
   destsRead = !!quick;
   if (quick) { take(quick); dests = quick; }
-  paint(share);
+  opened = true; paint(share);
   if (!d.open) d.showModal();
   // The page's copy of the model state can be up to 30 s old (model-state.js reads it every 30 s): a state the server learned
   // and left meanwhile (a call that said Claude Code was signed out, then its own check found it signed in) would keep Sync off
@@ -11741,6 +12042,7 @@ function serverRestarted() {
   let settled = false;
   for (const list of chats.values()) for (const m of list) {
     if (!m.pending) continue;
+    if (m.kind === "picture") { m.pictureStop?.("restarted"); continue; } // its own Stop, with the restart's words (make-picture.js); its text stays empty
     // The restart's words win, whichever path the stopped run then settles on (its Stop words, a build's count): the designer
     // didn't press Stop (F15, F6; Canvas's ruling, 2026-12-17). Its text and error are held, so a later assignment changes nothing.
     for (const [key, value] of [["text", "Claudesign stopped while this was running."], ["error", true]]) Object.defineProperty(m, key, { get: () => value, set: () => {}, enumerable: true, configurable: true });
@@ -13023,7 +13325,7 @@ function frameSection(f, item) {
       return [
         f.variant && at ? h("div", { class: "row" }, h("span", {}, "Component"), h("span", { title: SET_WORDS.componentTip(at.component) }, at.component)) // a variant frame is its component's, not one of its own
           : h("div", { class: "row" }, h("span", {}, "Component"), field("Component name", f.component || "", (v) => setComponent(f, v.trim()), { id: "frame-component-field", maxlength: "40", placeholder: "Not a component", spellcheck: "false" })),
-        at && addsVariant(item) && h("div", { class: "row" }, h("span", {}), h("button", { type: "button", class: "quiet", id: "add-variant", onclick: () => { madeFrom("add variant", "Design panel", item); addVariant(item); } }, "Add variant")),
+        at && addsVariant(item) && h("div", { class: "row" }, h("span", {}), h("button", { type: "button", class: "quiet", id: "add-variant", onclick: () => { madeFrom("add variant", "Design panel", item); written(addVariant(item)); } }, "Add variant")),
         set && h("div", { class: "row" }, h("span", {}, "Property"), field("Property", set.props[0].name, (v) => renameProperty(f, v), { id: "variant-property-field", spellcheck: "false" })),
         set && own && h("div", { class: "row" }, h("span", {}, "Value"), field("Value", own.value, (v) => renameVariant(f, v), { id: "variant-value-field", spellcheck: "false" })),
       ];
@@ -13516,7 +13818,7 @@ async function addPictures(place, list, point, flowAt, why = {}) {
     // No place under the drop point on that screen: said, by its cause, in the pill's words (F6), and nothing is stored.
     if (place.kind === "flow" && !at) return void notify(flowWords({ result: null, why: { cause: why.cause || "root", name: why.name || screenLabel(place.item.frame.screen) } }));
     const names = list.filter((f) => !f.folder).map((f) => pictureAlt(f.file.name) || shownFileName(f.file.name));
-    await whileBusy(dropChip(point, names.length ? names : [shownFileName("")]), async () => {
+    await written(whileBusy(dropChip(point, names.length ? names : [shownFileName("")]), async () => { // from the first one sent until they are placed: a quit waits, and saves them
       for (const { file, folder } of list) {
         const name = shownFileName(file.name);
         if (folder) { refused.push({ kind: "folder", name }); continue; }
@@ -13536,7 +13838,7 @@ async function addPictures(place, list, point, flowAt, why = {}) {
       if (kept.length && state.flow === flow && state.view === "editor") await placePictures(place, kept, point, at, measured);
       else if (kept.length && state.flow === flow) picturesAway = { flow, place, kept, point, at, measured }; // the dashboard, a system's tab
       else if (kept.length) unplaced = kept.map((p) => p.alt);
-    });
+    }));
   } finally { dropBusy = false; }
   // Said where the designer is now, with what was refused (one toast): what Baker recorded of the file's leaving (leftAs) since
   // the drop, else wording that claims no act.
@@ -13578,16 +13880,16 @@ function picturesLeft(from, by = "") {
 // rewrite) would put it out of sight, or it would put the open's out (F6). notify has no queue, so it is kept (openLead) and said
 // when the last open ends (openFlow's end), at once if no toast is showing, or once the toast showing has closed: its own time,
 // so each is seen whole. A later toast meanwhile is waited for the same way. Several are joined, as pictureRefusals joins.
-let openLead = null, opensRunning = 0; // openLead: { text, full }
+let openLead = null, opensRunning = 0; // openLead: { text, full, action }; joined, one action stays, and none when they open different files
 function openBegins() { opensRunning++; }
-function leadAdd(t) { openLead = openLead ? { text: `${openLead.text} ${t.text}`, full: `${openLead.full} ${t.full}` } : { text: t.text, full: t.full }; }
+function leadAdd(t) { const l = openLead, a = l?.action, b = t.action; openLead = l ? { text: `${l.text} ${t.text}`, full: `${l.full} ${t.full}`, action: a && b && a.name !== b.name ? null : b || a } : { text: t.text, full: t.full, action: b }; }
 function sayLead(ending = false) {
   if (ending) opensRunning = Math.max(0, opensRunning - 1);
   if (opensRunning) return; // an open still running: its end says it
   const l = openLead, t = $("toast");
   openLead = null;
   if (!l) return;
-  const say = () => notify(l.text, null, null, l.full !== l.text ? l.full : "");
+  const say = () => notify(l.text, null, l.action || null, l.full !== l.text ? l.full : "");
   if (t.hidden) return void say();
   const watch = new MutationObserver(() => { if (t.hidden) { watch.disconnect(); say(); } });
   watch.observe(t, { attributes: true, attributeFilter: ["hidden"] });
@@ -13601,7 +13903,7 @@ function pictureEl(doc, p, style) {
 /** Each stored picture placed where it was dropped (§2.2–§2.4): one step, everything new selected, the view unmoved. */
 async function placePictures(place, kept, point, at, measured = null) {
   const label = DROP_WORDS.step(kept.map((p) => p.alt || p.name));
-  if (place.kind === "canvas") return placeAsFrames(kept, point, label);
+  if (place.kind === "canvas") return written(placeAsFrames(kept, point, label)); // a quit waits for the whole (written)
   const item = place.item, screen = item.frame.screen;
   if (!state.screens.includes(screen) || heldOf(screen.file)) return void notify(INSERT_WORDS.gone); // read again meanwhile: the place is gone
   const doc = screen.doc;
@@ -13703,20 +14005,25 @@ async function placeAsFrames(kept, point, label) {
     const done = new WeakSet();
     makingPictures = { flow, files, done };
     let screens, failed = "";
+    const had = new Map(); // file → what the disk had of it before its save
+    let then; // the steps when they were first drawn (pushMade)
     try {
       await openFlow(flow, true, true); // the new frames as the server has them; the view stays (L5)
       screens = made.map((m) => state.screens.find((s) => s.file === m.file));
+      for (const s of screens) if (s) had.set(s.file, s.saved);
+      then = stepsNow();
       if (screens.every((s) => s && done.has(s))) failed = (await save({ auto: true }))?.failed || "";
       screens = made.map((m) => state.screens.find((s) => s.file === m.file));
     } finally { makingPictures = null; }
-    if (!screens.every((s) => s && serialize(s) === s.saved)) { const why = refusedWhy(screens.find((s) => s && serialize(s) !== s.saved)) || failed; return void (await undone(`it couldn’t be saved.${why ? ` ${why}` : ""}`)); }
+    const unkept = (s) => serialize(s) !== s.saved && s.saved === had.get(s.file); // its save didn't go through; one changed since a save that did is unsaved as any edit is
+    const bad = screens.find((s) => s && unkept(s));
+    // One of them changed meanwhile, they stay, in the one step; the save has said which isn't saved.
+    if (!screens.every(Boolean) || (bad && !screens.some(workedIn))) { const why = refusedWhy(bad) || failed; return void (await undone(`it couldn’t be saved.${why ? ` ${why}` : ""}`)); }
     const now = state.pages.find((p) => p.id === page.id) || page;
-    const frames = made.map((m, i) => { const f = frameOf(m.file), sec = now.sections.find((x) => x.id === m.section); return { frame: f, page: page.id, section: m.section, index: sec ? Math.max(0, sec.frames.indexOf(f)) : 0, screen: screens[i] }; });
-    state.history.length = state.done;
-    state.history.push({ pageStep: true, picturesStep: true, label, frames, keep });
-    state.done++;
+    const frames = made.map((m, i) => { const f = frameOf(m.file), sec = now.sections.find((x) => x.id === m.section); return { frame: f, page: page.id, section: m.section, index: sec ? Math.max(0, sec.frames.indexOf(f)) : 0, screen: screens[i], ...(unkept(screens[i]) && { unkept: screens[i].saved }) }; });
+    const busyIn = pushMade({ pageStep: true, picturesStep: true, label, frames, keep }, then);
     renderEdits();
-    selectFrames(new Set(made.map((m) => m.file)));
+    if (!busyIn) selectFrames(new Set(made.map((m) => m.file))); // at work on something since, the designer keeps their selection
     dropSaid.textContent = DROP_WORDS.added(kept.map((p) => p.alt || p.name));
   } finally { pageBusy = false; free(); }
 }

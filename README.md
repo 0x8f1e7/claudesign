@@ -30,6 +30,7 @@ Everything runs on your own computer. There is no hosted server.
 - **Publish a file to a Claude artifact.** Send a file to a Claude artifact and update it later.
 - **Pull an artifact’s comments.** Bring the comments left on a published file back onto its screens.
 - **Publish a file as a ChatGPT Site.** Send a file to a ChatGPT Site and update it later, one way.
+- **Make a picture with ChatGPT.** Describe a picture in a file’s chat, with a reference if you like. Your own Codex makes it on your ChatGPT plan, and you put it on a screen by hand.
 - **Other models.** Add ChatGPT or another model and pay with your own credits.
 
 ## How it works with Claude

@@ -16,6 +16,7 @@
 //   /api/revisions, /api/revision  the saved versions of one screen
 //   /api/export?flow=              the flow's saved screens as one self-contained HTML file (x-baker-missing: what it couldn't carry, see missingHeader)
 //   POST /api/file/asset           keep one picture in the file's own assets/ folder (pictures.mjs); → { src: "/_asset/<name>", … }
+//   POST /api/picture              make one picture with ChatGPT through Codex, from the designer's words and one reference (picture-make.mjs)
 //   /_asset/<name>                 a picture a file keeps, by its name (its hash), for any screen that names it
 //   /api/destinations?flow=        Share's destinations for a file (app/destinations/), each with its state and last sync (&quick=1: without asking whether each can be used)
 //   POST /api/destination/sync     publish the file to one of them; POST /api/destination/forget, /done, /connect
@@ -93,7 +94,7 @@ import { pictureName, checkPicture, pictureRefs, replacePictureRefs, pictureSrc,
 import { drawInstances, wordsInside, ownLayersIn, withInsideRecorded, untakenIn, mainOf, versionOf, systemCopies, copyMarkup, onlyCopyChanges } from "./instance-fill.mjs"; // what Baker draws for instances, for the HTML export (the page's own rule); a system component's main, its version and the file's checked copies (canvas-ds-library-contract.md)
 import { neutralRoles } from "./profiles/neutral.mjs";
 import { loadProviders, describe, canAddKey, needsKey, forgetKey, keyScript, runModel, PRESETS, allowedHosts, locked, hasFile, addProvider, removeProvider, makeDefault, startSignIn, CLAUDE_MODELS, CLAUDE_EFFORTS, ANTHROPIC_MODELS, CLAUDE_SIGNED_OUT, CLAUDE_LIMIT, CLAUDE_OLD, CLAUDE_OFFLINE, CLAUDE_TLS, limitUntil,
-  modelState, PROGRAM_IDS, checkNow, forceCheck, refreshIfStale, recheckProvider, forgetClaude, setBusy, refusalOf, offlineGate, claudeIdentity, programGate, failureReason, learnClaudeCode, claudeUpdated, watchClaudeCode,
+  modelState, PROGRAM_IDS, checkNow, forceCheck, refreshIfStale, recheckProvider, forgetClaude, setBusy, refusalOf, offlineGate, codexForPictures, claudeIdentity, programGate, failureReason, learnClaudeCode, claudeUpdated, watchClaudeCode,
   programOff, providerOff, terminalOff, modelSpawn, accountMismatch, accountNow, accountOfRecord, fingerprintOf, trustThisMac, familyOf, runResearch } from "./models.mjs"; // MS-7: real model calls are off unless Baker is told
 import { MODEL_WORDS, REFUSED_SAID, sayFor } from "./renderer/src/model-words.mjs"; // the words for every refusal and failure of a model (MS-3 §4)
 import { stripCode, runsCode, heldByText, onlyRecords, wordsInText, joinRuns, quietCode, quietReference } from "./strip-code.mjs"; // what a model may not put in a screen: code that runs (one rule with Shell's import gate); heldByText, #39's text rule (one rule with the page's round check); quietCode, what a model is told of a hand edit (D12, one rule with the page)
@@ -101,6 +102,10 @@ import { mendText } from "./renderer/src/mend.mjs"; // what a save damaged until
 import { heldPreviews, markedPreviews, heldComponentsSaid, markedComponentsSaid, heldPages, heldPagesSaid } from "./system-held.mjs"; // what a system's save takes into a component (S1, S2)
 import { systemAskInput } from "./system-ask.mjs";
 import { readPage, webAddress, readPages, pagesText, chatPages } from "./web-read.mjs"; // a web page the designer added to a request, read as text (web access, phase 1; M4)
+import { PICTURE_MAKE, MAKE_STATUS, makeSaid, checkWords, checkReference, referenceBytes, pictureMessage } from "./picture-make.mjs";
+import { runPicture, confirmCodex, pictureSeconds } from "./picture-run.mjs";
+import { placesUsingSoon, namesWhich, pictureNamesIn, removeSaid, REMOVE_SAID } from "./picture-remove.mjs"; // Remove a picture: the use check and its words (ux §5.4) // the run itself: its own folder, the read-closing profile, no shell, the picture taken from Codex’s thread folder
+import { codexPath, codexHome } from "./destinations/chatgpt-site.mjs"; // where Codex is, and its own folder (named to its profile, never read) // making a picture with ChatGPT through Codex (PLAN.md, “Making an image with the ChatGPT model”)
 import { RESEARCH, RESEARCH_FAILURES, checkQuestion, shapeResearch, readResearch, researchText, chatResearch, researchMessage } from "./web-research.mjs"; // web research, phase 2 (M4, M5)
 import { zipStore, unzip } from "./zip.mjs";
 import { served, storedType } from "./served.mjs"; // the rules every answer goes out under, but Baker's own pages
@@ -921,7 +926,7 @@ const json = (res, data) => send(res, 200, JSON.stringify(data), TYPES[".json"])
 // answer starts at once, a space follows every 5 seconds, and the real answer (its status, type and body) comes last, as
 // one line of JSON, which the page makes into the response again (app.js, post). The handler writes to a stand-in and does
 // not know the difference; the page giving up still reaches it as "close".
-const LONG_REQUESTS = new Set(["/api/prompt", "/api/prompt/many", "/api/repair", "/api/critique", "/api/brief", "/api/build", "/api/build/flow", "/api/system/ask", "/api/file/ask", "/api/model/test", "/api/artifact/sync", "/api/artifact/pull", "/api/artifact/comments", "/api/web/search"]);
+const LONG_REQUESTS = new Set(["/api/prompt", "/api/prompt/many", "/api/repair", "/api/critique", "/api/brief", "/api/build", "/api/build/flow", "/api/system/ask", "/api/file/ask", "/api/model/test", "/api/artifact/sync", "/api/artifact/pull", "/api/artifact/comments", "/api/web/search", "/api/picture"]);
 // While it waits, the request also carries what the model is doing, one line each ("\u001e" and JSON: what it read, what it is
 // at), so the page can show it as it happens (owner, 2026-12-03). The answer is still the last line.
 function keptOpen(res) {
@@ -1078,7 +1083,10 @@ async function writeScreenOn(flow, page, file, html, by, exact = false) {
       const may = there.why !== WHY.full && !(await heldAmong(flow, [[file, previous]]).catch(() => [file])).length ? hashOf(previous) : "";
       if (!may || by.theirs?.over !== may) throw Object.assign(new Error(there.why), { notKept: there.why, over: may });
     }
+    // Nothing refuses past here: a save's pictures (by.ready, save's bringPictures) are brought only now, so a refused save never brings one.
+    if (by.ready) await by.ready();
     await fs.rename(tmp, target);
+    by.wrote = true; // written: what ready brought stays, whatever happens after (writeNaming)
     // A save's `theirs`: read, the version its window last read or wrote there; say, what its answer says of the one it went over. That is another
     // window's or another program's when it isn't the one read (its text, never this server's memory: it holds over a restart). One lost is said
     // though it was read (seen): the page may have told its designer that it would be in History. None named: nothing is said.
@@ -1160,18 +1168,49 @@ async function save(req, res, origin) {
   // Markup the text rule holds is refused (D9, D11): the disk keeps the last good file and no revision is added. The page's round
   // check holds the same first, so this answers only a page fault or a caller other than the page.
   if (heldByText(body.html)) return sendHeld(res, 422, [heldAs((await screenLabels(flow)).get(file) || file, body.html)]);
-  // The pictures it names that the file doesn't keep yet are copied in first (a paste from another file); one found nowhere is
+  // The pictures it names that the file doesn't keep yet are copied in (a paste from another file); one found nowhere is
   // given as data for the page's words (missingPictures: [{ screen, src, shown }], ux's toast), and the screen is still saved:
   // nothing the designer did is lost (V12).
-  const missing = await bringPictures(flow, body.html);
   // x-baker-new-version: a version of its own in the history. x-baker-pressed: the one ⌘S was pressed on since this window's last write.
   const pressed = REVISION_ID.test(req.headers["x-baker-pressed"] || "") ? req.headers["x-baker-pressed"] : "";
   // x-baker-disk: the version of this screen the page last read or wrote (diskId). x-baker-told: a build or a pull there it told its designer of. x-baker-over:
   // the one the designer said to save over (a refusal's own x-baker-over).
   const theirs = { read: /^[0-9a-f]{32}$/.test(req.headers["x-baker-disk"] || "") ? req.headers["x-baker-disk"] : "", told: req.headers["x-baker-told"] === "1", over: req.headers["x-baker-over"], say: null };
-  let revision, unkept = "";
-  try { revision = await writeScreen(flow, file, body.html, { theirs, unkept: async (e) => { unkept = await diskWhy(e, flow, "save"); return null; }, by: byOf(req.who), auto: body.auto === true, apart: req.headers["x-baker-new-version"] === "1", pressed, window: CHAT_WINDOW.test(req.headers["x-baker-window"] || "") ? req.headers["x-baker-window"] : "", mark: body.mark }); } catch (e) { if (e?.held) return sendHeld(res, 422, e.held); if (e?.pagesRefused?.[1] === WHY.deleted && (await screenFiles(flow).catch(() => null))) return send(res, ...SCREEN_GONE); if (e?.notKept) return send(res, ...notKept(e.notKept, e.over)); throw e; }
+  let unkept = "", written;
+  // The guard first, the pictures after, all in the file's picture order (writeNaming).
+  try {
+    written = await writeNaming(flow, file, body.html, { theirs, unkept: async (e) => { unkept = await diskWhy(e, flow, "save"); return null; }, by: byOf(req.who), auto: body.auto === true, apart: req.headers["x-baker-new-version"] === "1", pressed, window: CHAT_WINDOW.test(req.headers["x-baker-window"] || "") ? req.headers["x-baker-window"] : "", mark: body.mark });
+  } catch (e) { if (e?.held) return sendHeld(res, 422, e.held); if (e?.pagesRefused?.[1] === WHY.deleted && (await screenFiles(flow).catch(() => null))) return send(res, ...SCREEN_GONE); if (e?.notKept) return send(res, ...notKept(e.notKept, e.over)); throw e; }
+  const { revision, missing } = written;
   json(res, { saved: true, revision, ...theirs.say, ...(unkept && { unkept }), ...(missing.length ? { missingPictures: missing.map((name) => ({ screen: file, src: pictureSrc(name), shown: pictureShown(body.html, name, { bare: true }) })) } : {}) });
+}
+
+/** A screen written with the pictures it names, in the file's picture order (pictureWrites), for a save and a put-back:
+ *  - The guard first, the pictures after: writeScreen decides every refusal (a page being deleted, another file, held text, a version
+ *    History can't take) before its `ready`, which brings the pictures (bringPictures) just before the screen is written.
+ *  - What ready brought is taken out again when the screen isn't written: a refusal on writeScreen's ENOENT retry, or a rename that
+ *    failed. Once written (by.wrote), it stays, whatever comes after. So a refused write leaves no picture it brought.
+ *  - One brought back from the file's own stash (Remove) leaves the stash once the screen is written; its card is unmarked by the caller
+ *    (back), outside the order, as Undo does.
+ *  - In the order with Remove (re-read S-c): a Remove either sees this screen on disk and keeps the picture, or has moved it first, and
+ *    then this write brings it back from the stash. Neither writeScreen nor bringPictures takes the order again (no wait on itself); a
+ *    refusal ends this turn of the order, which goes on to the next, and is answered after it.
+ *  → { revision, missing, back } */
+function writeNaming(flow, file, html, by, exact = false) {
+  const copied = [], back = [], opts = { ...by, ready: async () => { opts.missing = await bringPictures(flow, html, copied, back); } };
+  let unmark = [];
+  const outOfStash = async () => { for (const name of back) for (const f of [name, `${name}.json`]) await fs.rm(path.join(STASH(flow), f), { force: true }).catch(() => {}); unmark = back; };
+  const unmarked = async () => { for (const name of unmark) await markCards(flow, name, false).catch(() => 0); };
+  return inPictureOrder(flow, async () => {
+    let revision;
+    try { revision = await writeScreen(flow, file, html, opts, exact); }
+    catch (e) {
+      if (!opts.wrote) { for (const name of copied) await fs.rm(inFiles(flow, "assets", name), { force: true }).catch(() => {}); throw e; }
+      await outOfStash(); throw e; // written by a first pass that its retry then refused: the screen names them, so they are back
+    }
+    await outOfStash();
+    return { revision, missing: opts.missing || [], back };
+  }).then(async (out) => { await unmarked(); return out; }, async (e) => { await unmarked(); throw e; });
 }
 
 // Every save of a screen is kept: <files>/<project>/<flow>/history/<screen>/<id>.html, where the
@@ -1328,9 +1367,12 @@ async function putBack(req, res, origin) {
   if (text == null) return send(res, 409, NOT_KEPT, "text/plain; charset=utf-8", { "x-baker-reason": "not-kept" });
   // What is on the disk now is kept, or nothing is written. The text put back is one Baker has already, so a History that can't take it again is no failure.
   let revision;
-  try { revision = await writeScreen(flow, file, text, { by: byOf(req.who), auto: false, keep: true, unkept: () => null }, true); }
+  // The pictures it names are brought as a save's are (writeNaming): from the file's own stash first, so a version put back that names a
+  // removed picture has it again.
+  let missing;
+  try { ({ revision, missing } = await writeNaming(flow, file, text, { by: byOf(req.who), auto: false, keep: true, unkept: () => null }, true)); }
   catch (e) { if (!e?.notKept) throw e; return send(res, 409, `The version on the disk couldn’t be kept in History. ${e.notKept}`, "text/plain; charset=utf-8", { "x-baker-reason": "not-kept" }); }
-  json(res, { saved: true, revision });
+  json(res, { saved: true, revision, ...(missing.length ? { missingPictures: missing.map((name) => ({ screen: file, src: pictureSrc(name), shown: pictureShown(text, name, { bare: true }) })) } : {}) });
 }
 
 /** "20261129T101112345Z-ab12cd" → an ISO date string. */
@@ -1396,6 +1438,7 @@ const warningOf = (m) => (m.role === "model" && typeof m.warning === "string" &&
  *  PROMPT_LIMITS.instruction), built true or false; at most LIMITS.states, the rest left out. */
 const keptNotes = (list) => list.slice(0, 4 * LIMITS.states).filter((k) => k && typeof k === "object" && typeof k.file === "string" && STATE_FILE.test(k.file) && typeof k.note === "string" && k.note.trim() && k.note.length <= PROMPT_LIMITS.instruction)
   .slice(0, LIMITS.states).map((k) => ({ file: k.file, note: k.note, built: k.built === true }));
+const PICTURE_CARD_RULES = { screenFile: (f) => STATE_FILE.test(f) || FRAME_FILE.test(f), layerId: (l) => LAYER_ID.test(l) };
 function cleanChat(messages) {
   if (!Array.isArray(messages)) return null;
   const out = [];
@@ -1406,6 +1449,10 @@ function cleanChat(messages) {
     // A web search (spec-web-research.md §6): its question, its sources' titles, its search count, how long and how it ended.
     // Never the answer, the unsure text, the queries or an address (D7); one with no question is left out.
     if (m && typeof m === "object" && m.role === "model" && m.kind === "research") { const r = researchMessage(m, RESEARCH_KNOWN); if (r) out.push(m.unsent === true ? { ...r, unsent: true } : r); continue; }
+    // A picture's card (PLAN.md, “Making an image with the ChatGPT model”; picture-make.mjs pictureMessage): its words, the picture
+    // by its stored name and size, its reference's name, the layer it was asked for. Read through the same check on every read and
+    // every write, whoever wrote it; one that isn't a card is left out.
+    if (m && typeof m === "object" && m.role === "model" && m.kind === "picture") { const c = pictureMessage(m, PICTURE_CARD_RULES); if (c) out.push(c); continue; }
     if (!m || typeof m !== "object" || !["you", "model", "edit"].includes(m.role) || (typeof m.text !== "string" && detail === null)) return null;
     const kept = { role: m.role, text: (typeof m.text === "string" ? m.text : detail).slice(0, 4000) };
     if (detail !== null) kept.detail = detail.slice(0, 8000);
@@ -1525,10 +1572,33 @@ function chatMerge(list, puts, window, cap) {
     const at = list.findIndex((m) => m.id === p.id);
     if (at < 0) { chatInsert(list, { ...p.kept, id: p.id, w: window, vs: chatSeen(null, window, p.v) }); ids.push(p.id); touched.push(p.id); continue; }
     const was = list[at];
+    if (was.w === PICTURE_WINDOW && window !== PICTURE_WINDOW) {
+      // A picture's card is the server's: no page's put changes it, with one exception. When the kept card couldn't be written over
+      // the run's `making` card (the answer's card: null), the page puts the kept card itself under that id (make-picture.js); it is
+      // taken only over a `making` card, only as a kept card (a picture, no status or run, checked as every card is on its way in),
+      // only for the same words, and keeps the server's time and authorship, so nothing else can be put over a card.
+      const k = p.kept;
+      if (!(was.status === "making" && k.kind === "picture" && k.picture && k.status === undefined && k.run === undefined && k.words === was.words)) { same.push(p.id); continue; }
+      list[at] = { ...k, at: was.at, id: p.id, w: PICTURE_WINDOW, vs: chatSeen(was.vs, window, p.v) }; ids.push(p.id); touched.push(p.id); continue;
+    }
     if (p.v > (was.vs[window] || 0)) { list[at] = { ...p.kept, id: p.id, w: window, vs: chatSeen(was.vs, window, p.v) }; ids.push(p.id); touched.push(p.id); } else same.push(p.id);
   }
   const over = Math.max(0, list.length - cap), dropped = new Set(list.splice(0, over).map((m) => m.id));
   return { ids: ids.filter((id) => !dropped.has(id)), same, gone: touched.filter((id) => dropped.has(id)), pending, changed: touched.length > 0 || over > 0 };
+}
+/** The server's own change to messages already in a chat: edit(m) gives the changed message (checked as any message is), or null to
+ *  leave it. A changed one is written as from `window`, its copy count one up, so a page's later copy of it is weighed as any is. */
+function chatEdit(list, edit, window) {
+  const ids = [];
+  for (let i = 0; i < list.length; i++) {
+    const was = list[i], next = edit(was);
+    if (!next) continue;
+    const { id, w, vs, ...m } = next, kept = fileChatMessage(m);
+    if (!kept) continue;
+    list[i] = { ...kept, id: was.id, w: window, vs: chatSeen(was.vs, window, (was.vs?.[window] || 0) + 1) };
+    ids.push(was.id);
+  }
+  return { ids, same: [], gone: [], pending: [], changed: ids.length > 0 };
 }
 /** The whole-chat form (a page from before this): what it has that the disk hasn't is added; a message it matches (role and
  *  time, or role and text without a time) is replaced only if it wrote it or it was saved without ids. Nothing else is touched. */
@@ -1648,6 +1718,38 @@ async function chatMarkCheck(flow, want) {
   const st = await chatFileState(flow);
   return st && st !== "gone" ? { failed: await diskWhy(st, flow, "save") } : { gone: true };
 }
+/** The one way a file's chat is written: in its queue, merged by message, the file's mark checked before and after, an unreadable
+ *  chat kept beside it first. `what`: { messages } (the whole-chat form) or { puts, window }. → null (the file is gone), { replaced },
+ *  { failed: words }, or what the answer says (ids, same, gone, pending, count, before, rev, mark). saveChat and a picture's card
+ *  (makePicture) both write through it. */
+function writeFileChat(flow, what, wantMark) {
+  const target = under(FILES, `${flow}/chat.json`), old = "messages" in what, messages = what.messages, puts = what.puts, body = { mark: wantMark, window: what.window };
+  const edit = typeof what.edit === "function" ? what.edit : null; // the server's own change to messages already there (a picture's card marked removed)
+  return inChatQueue(target, async () => {
+    const still = await chatFileState(flow);
+    if (still === "gone") return null; // moved, removed or put in the Trash while it waited
+    if (still) return { failed: await diskWhy(still, flow, "save") };
+    const first = await chatMarkCheck(flow, body.mark); // the file at this address replaced, or gone, while it waited
+    if (first.gone) return null;
+    if (!("mark" in first)) return first;
+    const mark = first.mark;
+    const read = await readChatFile(target);
+    if (read.error) return { failed: await diskWhy(read.error, flow, "save") };
+    const text = read.text;
+    let raw = null;
+    try { raw = text == null ? [] : JSON.parse(text); } catch {}
+    const unreadable = text != null && !Array.isArray(raw); // kept beside it before anything replaces it
+    const list = chatOnDisk(raw, fileChatMessage), before = chatRev(text);
+    const said = edit ? chatEdit(list, edit, body.window) : old ? { changed: chatMergeOld(list, messages, CHAT_KEPT) } : chatMerge(list, puts, body.window, CHAT_KEPT);
+    if (!said.changed) return { ...said, count: list.length, before, rev: before, mark }; // nothing new: nothing written
+    if (body.mark) { const m = await chatMarkCheck(flow, body.mark); if (m.gone) return null; if (!("mark" in m)) return m; } // replaced or gone while its chat was read: nothing written into the new file
+    const k = unreadable ? await keepUnreadableChat(target, text, "a file's chat") : null;
+    if (k) return { failed: await diskWhy(k, flow, "save") };
+    const next = JSON.stringify(list, null, 1) + "\n", e = await writeChatFile(target, next);
+    if (e) return (await chatFileState(flow)) === "gone" ? null : { failed: await diskWhy(e, flow, "save") }; // the file left meanwhile, or the disk refused
+    return { ...said, count: list.length, before, rev: chatRev(next), mark };
+  });
+}
 async function saveChat(req, res, origin) {
   // `mark` (optional, the new form only): the file's mark from when the page read its chat (GET /api/chat); a write whose mark
   // isn't the file's now is refused (404, replaced), nothing written. A file moved in Baker keeps its mark.
@@ -1667,31 +1769,7 @@ async function saveChat(req, res, origin) {
     if (m.gone) return chatGone(res, "No such flow");
     if (m.failed) return chatNotWritten(res, m.failed);
   }
-  const target = under(FILES, `${flow}/chat.json`);
-  const out = await inChatQueue(target, async () => {
-    const still = await chatFileState(flow);
-    if (still === "gone") return null; // moved, removed or put in the Trash while it waited
-    if (still) return { failed: await diskWhy(still, flow, "save") };
-    const first = await chatMarkCheck(flow, body.mark); // the file at this address replaced, or gone, while it waited
-    if (first.gone) return null;
-    if (!("mark" in first)) return first;
-    const mark = first.mark;
-    const read = await readChatFile(target);
-    if (read.error) return { failed: await diskWhy(read.error, flow, "save") };
-    const text = read.text;
-    let raw = null;
-    try { raw = text == null ? [] : JSON.parse(text); } catch {}
-    const unreadable = text != null && !Array.isArray(raw); // kept beside it before anything replaces it
-    const list = chatOnDisk(raw, fileChatMessage), before = chatRev(text);
-    const said = old ? { changed: chatMergeOld(list, messages, CHAT_KEPT) } : chatMerge(list, puts, body.window, CHAT_KEPT);
-    if (!said.changed) return { ...said, count: list.length, before, rev: before, mark }; // nothing new: nothing written
-    if (body.mark) { const m = await chatMarkCheck(flow, body.mark); if (m.gone) return null; if (!("mark" in m)) return m; } // replaced or gone while its chat was read: nothing written into the new file
-    const k = unreadable ? await keepUnreadableChat(target, text, "a file's chat") : null;
-    if (k) return { failed: await diskWhy(k, flow, "save") };
-    const next = JSON.stringify(list, null, 1) + "\n", e = await writeChatFile(target, next);
-    if (e) return (await chatFileState(flow)) === "gone" ? null : { failed: await diskWhy(e, flow, "save") }; // the file left meanwhile, or the disk refused
-    return { ...said, count: list.length, before, rev: chatRev(next), mark };
-  });
+  const out = await writeFileChat(flow, old ? { messages } : { puts, window: body.window }, body.mark);
   if (!out) return chatGone(res, "No such flow");
   if (out.replaced) return chatReplaced(res);
   if (out.failed) return chatNotWritten(res, out.failed);
@@ -2066,17 +2144,31 @@ async function servePicture(res, name) {
   const p = await findPicture(name);
   return p ? sendStored(res, p.data, PICTURE_TYPES[p.kind], PICTURE_HEADERS) : send(res, 404, "Not found");
 }
-/** At a save: each picture the screen names that the file doesn't keep yet is copied in from where Baker keeps it (a paste or a
- *  replace from another file). → the names found nowhere (or that couldn't be copied), for the save to say (F6). */
-async function bringPictures(flow, html) {
+/** At a save or a put-back (writeNaming): each picture the screen names that the file doesn't keep yet is copied in, from the file's
+ *  own stash first (a picture Remove took, which a version put back names again), else from where Baker keeps it (a paste or a
+ *  replace from another file). Each name copied in goes in `copied`, and one from the stash in `back` too; the stash itself is left
+ *  as it is here. → the names found nowhere (or that couldn't be copied), for the write to say (F6). */
+async function bringPictures(flow, html, copied = [], back = []) {
   const missing = [];
-  for (const name of pictureRefs(html, { bare: true })) { // assets/<name> too: the file's own folder named relative (pictures.mjs)
+  // Every spelling Remove reads (pictureNamesIn: %XX, character references, CSS escapes), each a whole name of the store's form (no
+  // path, no other folder); assets/<name> too: the file's own folder named relative (pictures.mjs).
+  for (const name of pictureNamesIn(html)) {
+    if (!PICTURE_NAME.test(name)) continue; // pictureNamesIn keeps only these; asked again here, where it names a path
     if ((await fs.lstat(inFiles(flow, "assets", name)).catch(() => null))?.isFile()) continue; // kept here: only asked whether it is there (a save is never slowed by reading it)
-    const p = await findPicture(name);
+    const stashed = await stashedPicture(flow, name), p = stashed || (await findPicture(name));
     if (!p) { missing.push(name); continue; }
-    try { await keepPicture(flow, { name, hash: pictureKey(name).split(".")[0], kind: p.kind }, p.data, true); } catch { missing.push(name); }
+    try {
+      const kept = await keepPictureNow(flow, { name, hash: pictureKey(name).split(".")[0], kind: p.kind }, p.data, true); // already inside the file's picture order (writeNaming)
+      if (!kept.existed) { copied.push(name); if (stashed) back.push(name); }
+    } catch { missing.push(name); }
   }
   return missing;
+}
+/** A picture in this file's stash (.baker/removed/<name>) that is what its name says, kind and hash: { data, kind }, or null. */
+async function stashedPicture(flow, name) {
+  if (!PICTURE_NAME.test(name)) return null;
+  const p = await pictureAt(path.join(STASH(flow), name), name);
+  return p && crypto.createHash("sha256").update(p.data).digest("hex").slice(0, 16) === pictureKey(name).split(".")[0] ? p : null;
 }
 /** POST /api/file/asset { flow, name, base64 }: keep one picture in the file's assets/. name is the picture's own file name, for
  *  its slug and the words only. → 200 { src: "/_asset/<name>", name, kind, bytes, existed } (existed: the file held these bytes
@@ -2097,7 +2189,12 @@ async function storePicture(req, res, origin) {
 /** Keep the bytes in the file's assets/, one at a time per file. One already there with the same hash and kind is used, whatever
  *  its slug, unless `exact` (a save's copy keeps the very name the screen uses). */
 function keepPicture(flow, named, bytes, exact = false) {
-  const run = (pictureWrites.get(flow) || Promise.resolve()).then(() => keepPictureNow(flow, named, bytes, exact)), tail = run.catch(() => {});
+  return inPictureOrder(flow, () => keepPictureNow(flow, named, bytes, exact));
+}
+/** Run `work` in the file's one order of picture writes (pictureWrites): a picture kept, a save that brings and names pictures, a
+ *  Remove, an Undo. One at a time per file, so a save can't name a picture while Remove moves it (re-read S-c). */
+function inPictureOrder(flow, work) {
+  const run = (pictureWrites.get(flow) || Promise.resolve()).then(work), tail = run.catch(() => {});
   pictureWrites.set(flow, tail);
   tail.then(() => { if (pictureWrites.get(flow) === tail) pictureWrites.delete(flow); });
   return run;
@@ -2111,6 +2208,7 @@ async function keepPictureNow(flow, { name, hash, kind }, bytes, exact) {
   const temp = path.join(dir, `.${name}.${crypto.randomBytes(4).toString("hex")}.part`);
   try { await fs.writeFile(temp, bytes, { flag: "wx" }); await fs.rename(temp, path.join(dir, name)); } catch (e) { await fs.rm(temp, { force: true }).catch(() => {}); throw e; }
   notePicture(path.join(dir, name), name);
+  clearOldRemoved(flow); // a picture arrived, a write on the file's pictures: removed ones past their 7 days go (Remove), after this write
   return { name, existed: false };
 }
 
@@ -3944,6 +4042,330 @@ async function searchWeb(req, res, origin) {
     modelBusy = false;
     setBusy(null);
   }
+}
+
+// ── Make a picture (PLAN.md, “Making an image with the ChatGPT model”; picture-make.mjs) ──────────────────────────────────
+// One picture at a time in this Baker, beside a normal request (owner, 2026-12-22, “OK”; coordinator, 2026-12-23): its own flag,
+// never modelBusy, so a request and a picture don't hold each other. A reload or a server restart loses a picture in progress
+// (decided); the flag lives in memory only.
+let pictureBusy = null; // the file a picture is being made for ("<folder>/<file>"), or null
+const pictureRuns = new Set(); // the runs alive in this server, by their card's `run`, until their card is settled: a `making` card of any other run is read as unfinished
+/** A picture request refused: JSON { reason, message, ...extra }, the reason in x-baker-reason too (as research's). */
+function pictureRefused(res, reason, said = {}, extra = {}) {
+  send(res, MAKE_STATUS[reason] || FAILED_STATUS[reason] || 502, JSON.stringify({ reason, message: makeSaid(reason, said), ...extra }), TYPES[".json"], { "x-baker-reason": reason });
+}
+/** POST /api/picture { flow, words, reference?, target? }: make one picture with ChatGPT through Codex, from the designer's words and
+ *  at most one reference (picture-make.mjs checkReference: { asset } from this file's assets/, or { name, base64 }). target: the
+ *  layer the picture was asked for, { file, layer }, kept on its card for “Use on {layer}” (ux §3). Every check that needs
+ *  nothing started comes first, then the model state's gates in ux §1's order (models off, offline, Codex, a key, a picture
+ *  already being made), then the Codex version (proven, or Baker's own self-test). Nothing is written and nothing is started
+ *  before all of them pass. On arrival the picture, rewritten with only its drawing, is kept in the file's assets/ as a dropped
+ *  one is, and its card goes into the file's chat through the chat's one path. → { picture: { src, name, width, height,
+ *  seeThrough, clear, bytes }, card: { id } or null, worked }. */
+async function makePicture(req, res, origin) {
+  const body = await ownRequest(req, res, origin, "flow,words", PICTURE_BODY + 8192, ["reference", "target"], "This picture is too large. A reference can be up to 10 MB.");
+  if (!body) return;
+  const flow = flowRef(body.flow);
+  if (!flow) return pictureRefused(res, "fields");
+  const t = body.target;
+  if (t !== undefined && (!t || typeof t !== "object" || Object.keys(t).sort().join() !== "file,layer" || !PICTURE_CARD_RULES.screenFile(t.file) || typeof t.layer !== "string" || !PICTURE_CARD_RULES.layerId(t.layer))) return pictureRefused(res, "fields");
+  const w = checkWords(body.words);
+  if (!w.words) return pictureRefused(res, w.reason, { count: w.count });
+  let ref = checkReference(body.reference);
+  if (ref.reason) return pictureRefused(res, ref.reason, ref);
+  if (!(await ownFlow(flow))) return send(res, 404, "This file is not there any more.");
+  req.bakerFlow = flow;
+  if (ref.asset) ref = await fileReference(flow, ref.asset);
+  if (ref.reason) return pictureRefused(res, ref.reason, ref);
+  // The model state's gates: from the state, one connection check while offline is learned (skipped while models are off, so
+  // models off is said by Codex's own gate after it), Codex asked fresh when its state is unknown or older than 8 seconds.
+  const off = await offlineGate({ type: "codex-cli" }).catch(() => null);
+  if (off) return pictureRefused(res, off.reason);
+  const codex = await codexForPictures().catch(() => "failed");
+  if (codex) return pictureRefused(res, codex);
+  if (pictureBusy) {
+    // The busy file, for the page's “for “{file}””: its address and its name as Files shows it, only to someone who may open it.
+    const busy = pictureBusy, mayOpen = !req.who || req.who.local || (await can(req.who, busy.split("/")[0], "viewer").catch(() => false));
+    return pictureRefused(res, "picture-busy", {}, mayOpen ? { busy: { flow: busy, file: await listedName(busy).catch(() => busy.split("/")[1]) } } : {});
+  }
+  pictureBusy = flow;
+  // The run's card (ux §12.2): written `making` at `accepted`, then the kept card or `failed`/`stopped` under the same id, so a run
+  // lost with Baker (a quit the page couldn't ask about, a crash) leaves a card that reads as unfinished. Its time is the start's, in
+  // every version, so an older page's whole-chat copy of it matches it and is never taken for a new message (chatMergeOld).
+  const run = crypto.randomBytes(6).toString("hex"), id = `p${crypto.randomBytes(8).toString("hex").slice(0, 15)}`, at = new Date().toISOString();
+  const runCard = (more) => pictureMessage({ role: "model", kind: "picture", words: w.words, ...(ref.none ? {} : { reference: ref.name }), ...(t ? { target: t } : {}), at, ...more }, PICTURE_CARD_RULES);
+  const putCard = async (v, card) => { const out = card ? await writeFileChat(flow, { puts: [{ id, v, kept: card }], window: PICTURE_WINDOW }).catch(() => null) : null; return !!(out && !out.failed && !out.replaced && out.ids?.includes(id)); };
+  pictureRuns.add(run);
+  const started = Date.now(), stops = [];
+  let closed = false, version = null, accepted = false, released = false;
+  res.on("close", () => { if (!res.writableEnded) { closed = true; for (const stop of stops.splice(0)) stop(); } });
+  try {
+    const bin = codexPath();
+    if (!bin) return pictureRefused(res, "codex-not-installed");
+    // The version: one the read-closing profile is proven on, or one that passes Baker's own self-test (picture-run.mjs). The
+    // 5-minute cap starts here, so a self-test counts within it, and a Stop ends it too.
+    const deadline = Date.now() + pictureSeconds() * 1000, onAbort = (fn) => (closed ? fn() : stops.push(fn));
+    // A version not proven runs Baker's self-test first (up to a minute): said as a step, and a Stop or close ends it.
+    const ok = await confirmCodex(bin, { deadline, onAbort, codexHome: codexHome(), onChecking: () => res.progress?.({ step: "checking-codex" }) }).catch(() => ({ ok: false, reason: "codex-unchecked" }));
+    version = ok.version || null;
+    if (closed) return;
+    if (!ok.ok) { logEvent("picture", { ok: false, reason: ok.reason, version, failed: ok.failed || null }); return pictureRefused(res, MAKE_STATUS[ok.reason] ? ok.reason : "codex-unchecked"); }
+    accepted = true;
+    const making = await putCard(1, runCard({ status: "making", run }));
+    res.progress?.({ accepted: true, ...(making ? { card: id } : {}) }); // every gate passed: the page closes the field and draws the block (ux §2.1, “Accepted”); card: the run's card in the chat
+    const made = await runPicture({ program: ok.id, words: w.words, reference: ref.none ? null : ref, codexHome: codexHome(), forbidden: [FILES, PROFILE_DIR, HERE],
+      deadline, onAbort, onStep: (p) => res.progress?.(p) });
+    if (closed) throw Object.assign(new Error("stopped"), { reason: "stopped" });
+    // Kept as a dropped picture is (keepPicture), named from the words; the file gone or moved meanwhile keeps nothing.
+    if (!(await ownFlow(flow))) throw Object.assign(new Error("gone"), { reason: "gone" });
+    const named = pictureName(made.bytes, w.words.slice(0, 60));
+    if (named.refuse) throw Object.assign(new Error("not a picture"), { reason: "not-picture" });
+    let kept;
+    try { kept = await keepPicture(flow, named, made.bytes); } catch (e) { throw Object.assign(e, { reason: (await ownFlow(flow)) ? "failed" : "gone" }); }
+    const worked = Date.now() - started;
+    const keptCard = runCard({ picture: { name: kept.name, width: made.info.width, height: made.info.height, seeThrough: made.info.seeThrough }, worked });
+    const carded = (await putCard(2, keptCard)) || (await putCard(3, keptCard)); // the kept card, over the run's; tried once more (v 3, so a first write that did land but answered badly is replaced, not counted as the same)
+    logEvent("picture", { ok: true, ms: worked, bytes: made.bytes.length, stripped: made.stripped, events: made.events, seeThrough: made.info.seeThrough, card: carded, reference: ref.none ? "none" : ref.kind, version, how: ok.how });
+    json(res, { picture: { src: pictureSrc(kept.name), name: kept.name, width: made.info.width, height: made.info.height, seeThrough: made.info.seeThrough, clear: made.info.clear, bytes: made.bytes.length },
+      card: carded ? { id } : null, worked });
+  } catch (e) {
+    const reason = closed ? "stopped" : MAKE_STATUS[e?.reason] ? e.reason : "failed";
+    // Only how it ended: Codex's own words never go to the log (they could echo the request or a file).
+    logEvent("picture", { ok: false, reason, ms: Date.now() - started, why: e?.why || null, extra: e?.extra || null, code: e?.code ?? null, events: e?.events ?? null, version });
+    // Codex has ended and its folder is gone: the next picture may start while this card is settled (a press just after Stop
+    // isn't refused as busy for the time of a chat write). The run stays in pictureRuns until then, so it isn't read unfinished.
+    pictureBusy = null; released = true;
+    const settled = accepted && (await putCard(2, runCard(reason === "stopped" ? { status: "stopped", run } : { status: "failed", run, reason }))); // settled, never deleted: an older page's copy can't bring a deleted card back
+    // card: the settled card's id, so a page that got no id at `accepted` (the `making` write failed) takes the server's card and
+    // drops its own line. A Stop has no answer to carry it (the page closed the request).
+    if (!res.writableEnded) pictureRefused(res, reason, { bytes: e?.bytes }, settled ? { card: id } : {});
+  } finally {
+    if (!released) pictureBusy = null; // released in the catch: a run started since then holds it now
+    pictureRuns.delete(run);
+  }
+}
+/** The name a picture's card is written under in a file's chat (a window, as the chat's merge names its writers; never a person, D7). */
+const PICTURE_WINDOW = "bakerpicture";
+
+// ── Remove a picture (ux image-making-ux-2026-12-22.md §5.4; owner, 2026-12-23 “yes”) ─────────────────────────────────────────
+// Remove takes a picture out of a file's assets/ unless a screen uses it, and Undo puts it back byte for byte. The bytes are moved,
+// not deleted, into a stash of Baker's own beside the file (<file>/.baker/removed/<name>, with <name>.json holding when it was
+// removed): never in assets/, so nothing that carries a file (its zip, Duplicate, ⌘E, a sync, a shared link) or serves a picture
+// (the index scans assets/ only) can find it, and no timing is needed to keep it out (D3, D6). Nothing is written or deleted on
+// open (C8; coordinator, 2026-12-23): a removed picture is cleared only by a write that already touches the file's pictures (one
+// arrives, one is placed by a save, one is removed), and only once it was removed more than 7 days ago. A clock that reads
+// earlier than the removal keeps it, and so does one whose time can't be read. Undo works across a restart.
+const STASH = (flow) => inFiles(flow, ".baker", "removed");
+const REMOVED_KEPT = 7 * 24 * 60 * 60 * 1000;
+/** The stash's pictures past their 7 days: [{ name, at }] (at: the record's removal time). */
+async function oldRemoved(flow) {
+  const dir = STASH(flow), now = Date.now(), old = [];
+  for (const f of await fs.readdir(dir).catch(() => [])) {
+    if (!PICTURE_NAME.test(f)) continue;
+    const rec = await readJson(path.join(dir, `${f}.json`)), at = Date.parse(rec?.removedAt);
+    if (!Number.isFinite(at) || at > now || now - at <= REMOVED_KEPT) continue; // unknown, from the future, or within 7 days: kept
+    old.push({ name: f, at });
+  }
+  return old;
+}
+// The 7 days are for a picture nothing names any more: one a screen or a version in History still names stays, so that version can be
+// put back with it (bringPictures). Reading the whole file for it costs about a second on 20 screens × 100 versions (measured
+// 2026-12-24), so it is read at most once a day per file, kept in memory (once more after a restart), and after a picture write,
+// never on its path (coordinator, 2026-12-24).
+const REMOVED_READ = new Map(); // file → when its markup was last read for the stash (ms)
+const REMOVED_READ_EVERY = 24 * 60 * 60 * 1000, REMOVED_SINCE_MARGIN = 2000;
+/** After a picture write (a picture kept, a Remove): not awaited, so the write answers at once. */
+function clearOldRemoved(flow) {
+  const last = REMOVED_READ.get(flow), now = Date.now();
+  if (last != null && now >= last && now - last < REMOVED_READ_EVERY) return;
+  clearingRemoved(flow).catch(() => {});
+}
+/** Reads the whole file outside the picture order, then clears, back inside the order for a moment, each picture past its 7 days that
+ *  nothing named, after checking only what changed since that read: its stash record still the same (not brought back, not removed
+ *  again), and every page written since (a newer version, a screen saved, a write outside the order such as a build). A put-back
+ *  writes its screen at once, so the server knows of no unsaved one. In doubt (a page that can't be read, one written as the read
+ *  began), it stays until the next day's read. A file that can't be read whole keeps them all: never dropped on a guess. */
+async function clearingRemoved(flow) {
+  const old = await oldRemoved(flow);
+  if (!old.length) return;
+  REMOVED_READ.set(flow, Date.now());
+  let cleared = 0;
+  try {
+    const since = Date.now() - REMOVED_SINCE_MARGIN, named = await namedInFile(flow, old.map((o) => o.name));
+    const loose = named ? old.filter((o) => !named.has(o.name)) : [];
+    if (!loose.length) return;
+    await inPictureOrder(flow, async () => {
+      const now = await oldRemoved(flow), still = loose.filter((o) => now.some((n) => n.name === o.name && n.at === o.at));
+      if (!still.length) return;
+      const since2 = await namedInFile(flow, still.map((o) => o.name), since);
+      if (!since2) return;
+      for (const o of still) {
+        if (since2.has(o.name)) continue;
+        await fs.rm(path.join(STASH(flow), o.name), { force: true }).catch(() => {});
+        await fs.rm(path.join(STASH(flow), `${o.name}.json`), { force: true }).catch(() => {});
+        cleared++;
+      }
+    });
+  } finally { logEvent("removed pictures read", { old: old.length, cleared }); } // counts only: the day's read ended, whichever way
+}
+/** Which of `names` some markup in the file names: its screens, their History, deleted pages kept in it, every .html in its folder
+ *  but its assets/ and the stash. Read by Remove's own rule (namesWhich): the picture's key anywhere, its address in any spelling a
+ *  save or the server reads (%XX, character references). Links are not followed. `since` (ms): only pages written or moved in since
+ *  then are read. → a Set, or null when a folder or a page can't be read. Stops reading once
+ *  every name is found. */
+async function namedInFile(flow, names, since = null) {
+  const found = new Set(), skip = new Set([inFiles(flow, "assets"), STASH(flow)]);
+  const walk = async (dir) => {
+    for (const e of await fs.readdir(dir, { withFileTypes: true })) {
+      if (found.size === names.length) return;
+      const at = path.join(dir, e.name);
+      if (e.isDirectory()) { if (!skip.has(at)) await walk(at); continue; }
+      if (!e.isFile() || !e.name.endsWith(".html")) continue;
+      if (since != null) { const st = await fs.lstat(at); if (Math.max(st.mtimeMs, st.ctimeMs) < since) continue; } // a rename or a move in sets ctime
+      for (const n of namesWhich(await fs.readFile(at, "utf8"), names.filter((x) => !found.has(x)))) found.add(n);
+    }
+  };
+  try { await walk(inFiles(flow)); } catch { return null; }
+  return found;
+}
+const REMOVE_SCREENS = { count: 400, bytes: 20 * 1024 * 1024 };
+function removeRefused(res, status, reason, message, more = {}) { send(res, status, JSON.stringify({ reason, message, ...more }), TYPES[".json"], { "x-baker-reason": reason }); }
+/** Every place of a file, in the order the designer sees them, with its markup from disk ({ kind, name, file, html } or
+ *  { …, unreadable }): each page's sections and frames (a component frame by its component's name, a variant by its main's), then
+ *  any screen on disk the page list doesn't show. null when the page list can't be read. */
+/** Every screen and frame of the file, read from disk, for Remove's use check: { out: [{ kind, name, file, page, stamp, html } or
+ *  { …, unreadable }], kindOf }, or null when the page list can't be read. `known` (page/file → stamp, from an earlier pass) marks
+ *  a screen whose disk stamp (inode, size, times) is the same as then { …, known: true }, unread: it was checked then. Such a pass
+ *  doesn't read the screens' titles (screenLabels reads every screen): its names are the frames' own or from the file name. */
+async function filePlaces(flow, known = null) {
+  let pages;
+  try { pages = await pagesOf(flow); } catch { return null; }
+  const labels = known ? new Map() : await screenLabels(flow).catch(() => new Map()), frames = framesOf(pages), byFile = new Map(frames.map((x) => [x.file, x]));
+  const kindOf = (file) => {
+    const f = byFile.get(file);
+    if (f?.component) return { kind: "component", name: f.component };
+    if (f && isObj(f.variant)) { const main = byFile.get(f.variant.of); return { kind: "variant", name: main?.component || main?.name || labels.get(f.variant.of) || "a component" }; }
+    return { kind: "screen", name: labels.get(file) || f?.name || readable(file.replace(/\.html$/, "")) || "A screen" };
+  };
+  const out = [], seen = new Set();
+  const add = async (page, file) => {
+    if (seen.has(file) || !(STATE_FILE.test(file) || FRAME_FILE.test(file))) return;
+    seen.add(file);
+    const at = inFiles(flow, "pages", page, file), st = await fs.lstat(at).catch((e) => (e.code === "ENOENT" ? "none" : null));
+    if (st === "none") return; // planned, not made: nothing there to use a picture
+    // Taken before the read: a write between the two changes the stamp, so the next pass reads it again.
+    const stamp = st?.isFile() ? `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}` : null;
+    if (stamp && known?.get(`${page}/${file}`) === stamp) { out.push({ ...kindOf(file), file, known: true }); return; }
+    const html = st?.isFile() ? await fs.readFile(at, "utf8").catch(() => null) : null;
+    out.push({ ...kindOf(file), file, page, stamp, ...(html == null ? { unreadable: true } : { html }) });
+  };
+  for (const p of pages) for (const sec of p.sections) for (const x of sec.frames || []) if (x && typeof x.file === "string") await add(p.id, x.file);
+  for (const d of await fs.readdir(inFiles(flow, "pages"), { withFileTypes: true }).catch(() => [])) {
+    if (!d.isDirectory() || !PAGE_ID.test(d.name)) continue;
+    for (const f of await fs.readdir(inFiles(flow, "pages", d.name), { withFileTypes: true }).catch(() => [])) if (f.isFile() || f.isSymbolicLink()) await add(d.name, f.name);
+  }
+  return { out, kindOf };
+}
+/** POST /api/picture/remove { flow, name, screens? }: take the picture out of the file, unless it is used. screens: the open file's
+ *  unsaved screens, [{ file, html }], checked with what is on disk (both: a use in either keeps it). Used → 409 picture-used, with
+ *  the first place and how many; unsure (a screen that can't be read, a held one, a page list that can't be read) → 409
+ *  picture-unsure; not used → the bytes moved to the stash, the cards of that picture marked removed. → { removed, cards }. */
+async function removePicture(req, res, origin) {
+  const body = await ownRequest(req, res, origin, "flow,name", REMOVE_SCREENS.bytes + 8192, ["screens"]);
+  if (!body) return;
+  const flow = flowRef(body.flow), name = body.name;
+  const sent = body.screens === undefined ? [] : body.screens;
+  if (!flow || typeof name !== "string" || !PICTURE_NAME.test(name) || !Array.isArray(sent) || sent.length > REMOVE_SCREENS.count
+    || !sent.every((x) => isObj(x) && Object.keys(x).sort().join() === "file,html" && typeof x.file === "string" && (STATE_FILE.test(x.file) || FRAME_FILE.test(x.file)) && typeof x.html === "string")) return removeRefused(res, 400, "fields", REMOVE_SAID.fields);
+  if (!(await ownFlow(flow))) return send(res, 404, "This file is not there any more.");
+  req.bakerFlow = flow;
+  // The whole check runs first, outside the file's picture order, so a save never waits behind it (measured: 1.5 s for 400
+  // screens of 20–60 KB). Inside the order only the screens whose disk stamp changed since are read again, and new ones.
+  const gone = async () => !(await fs.lstat(inFiles(flow, "assets", name)).catch(() => null))?.isFile();
+  const check = async (known = null) => {
+    const places = await filePlaces(flow, known);
+    if (!places) return { used: [], unsure: [], noAnswer: true };
+    const list = [...places.out, ...(known ? [] : sent.map((x) => ({ ...places.kindOf(x.file), file: x.file, html: x.html })))]; // the sent screens don't change
+    return { ...(await placesUsingSoon(list, name)), stamps: new Map(places.out.filter((p) => p.stamp).map((p) => [`${p.page}/${p.file}`, p.stamp])) };
+  };
+  const refused = (u) => (u.used.length ? { status: 409, reason: "picture-used", message: removeSaid(u), place: u.used[0], count: u.used.length } : { status: 409, reason: "picture-unsure", message: removeSaid(u), unsure: u.unsure.length });
+  const pass = async () => {
+    if (await gone()) return { status: 404, reason: "picture-gone", message: REMOVE_SAID.gone };
+    const first = await check();
+    return first.used.length || first.unsure.length || first.noAnswer ? refused(first) : { first };
+  };
+  const run = pass().then((p) => (!p.first ? p : inPictureOrder(flow, async () => {
+    const at = inFiles(flow, "assets", name), known = p.first.stamps;
+    if (await gone()) return { status: 404, reason: "picture-gone", message: REMOVE_SAID.gone };
+    // A refusal found here is said with the screens' own names, from a whole check (rare: a write landed since the first pass).
+    const named = async (u) => { const full = await check().catch(() => null); return refused(full && (full.used.length || full.unsure.length || full.noAnswer) ? full : u); };
+    const said = await check(known);
+    if (said.used.length || said.unsure.length || said.noAnswer) return named(said);
+    // The record first, then the move; a failure after the move puts the picture back before the failure is answered, so
+    // "failed" never leaves the picture gone (re-read S-d, F6).
+    const dir = STASH(flow), kept = path.join(dir, name), record = `${kept}.json`;
+    const dropRecord = () => fs.rm(record, { force: true }).catch(() => {});
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(record, JSON.stringify({ removedAt: new Date().toISOString() }) + "\n");
+    try { await fs.rename(at, kept); } catch (e) { await dropRecord(); throw e; }
+    let again;
+    try { again = await check(known); } // a write outside the order (a build, a pull) that landed meanwhile: put back, and say why
+    catch (e) { await fs.rename(kept, at); await dropRecord(); throw e; }
+    if (again.used.length || again.unsure.length || again.noAnswer) { await fs.rename(kept, at); await dropRecord(); return named(again); }
+    clearOldRemoved(flow); // a removal is a write on the file's pictures
+    return { removed: true };
+  })));
+  let out;
+  try { out = await run; } catch (e) { return removeRefused(res, 500, "failed", await diskWhy(e, flow, "save")); }
+  if (!out.removed) return removeRefused(res, out.status, out.reason, out.message, out.place ? { place: out.place, count: out.count } : out.unsure !== undefined ? { unsure: out.unsure } : {});
+  const cards = await markCards(flow, name, true).catch(() => 0); // removed: said as removed, whatever the cards
+  logEvent("picture-remove", { ok: true, cards });
+  json(res, { removed: true, cards });
+}
+/** The cards of a picture marked removed, or not, through the chat's one write path. → how many changed. */
+async function markCards(flow, name, removed) {
+  const out = await writeFileChat(flow, { window: PICTURE_WINDOW, edit: (m) => (m.kind === "picture" && m.picture?.name === name && (m.removed === true) !== removed ? (removed ? { ...m, removed: true } : (({ removed: _, ...rest }) => rest)(m)) : null) }).catch(() => null);
+  return out && !out.failed && !out.replaced && Array.isArray(out.ids) ? out.ids.length : 0;
+}
+/** POST /api/picture/restore { flow, name }: Undo of Remove: the stashed bytes back in assets/, byte for byte, and the cards no
+ *  longer marked removed, across a restart too. One cleared after its 7 days can't be brought back (said). One already in
+ *  assets/ (put back from another window, or added again) is refused, 409 `picture-there`, and nothing is written (ux §5.4). */
+async function restorePicture(req, res, origin) {
+  const body = await ownRequest(req, res, origin, "flow,name", 4096);
+  if (!body) return;
+  const flow = flowRef(body.flow), name = body.name;
+  if (!flow || typeof name !== "string" || !PICTURE_NAME.test(name)) return removeRefused(res, 400, "fields", REMOVE_SAID.fields);
+  if (!(await ownFlow(flow))) return send(res, 404, "This file is not there any more.");
+  req.bakerFlow = flow;
+  const run = inPictureOrder(flow, async () => {
+    const at = inFiles(flow, "assets", name);
+    if (await fs.lstat(at).catch(() => null)) return { status: 409, reason: "picture-there", message: REMOVE_SAID.there };
+    const kept = path.join(STASH(flow), name), st = await fs.lstat(kept).catch(() => null);
+    if (!st?.isFile()) return { status: 404, reason: "picture-not-kept", message: REMOVE_SAID["not-kept"] };
+    await fs.mkdir(inFiles(flow, "assets")).catch((e) => (e.code === "EEXIST" ? null : Promise.reject(e)));
+    await fs.rename(kept, at);
+    await fs.rm(`${kept}.json`, { force: true }).catch(() => {});
+    notePicture(at, name);
+    return { restored: true };
+  });
+  let out;
+  try { out = await run; } catch (e) { return removeRefused(res, 500, "failed", await diskWhy(e, flow, "save")); }
+  if (!out.restored) return removeRefused(res, out.status, out.reason, out.message);
+  const cards = await markCards(flow, name, false);
+  json(res, { restored: true, cards });
+}
+
+/** The selected layer's picture as the reference: this file's own assets/<name>, a plain file (never a link), read whole only
+ *  when within the limit. { bytes, kind, name } or { reason, name }. */
+async function fileReference(flow, name) {
+  const dir = await fs.lstat(inFiles(flow, "assets")).catch(() => null);
+  if (!dir || !dir.isDirectory()) return { reason: "ref-unreadable", name }; // an assets folder that is a link is never followed
+  const at = inFiles(flow, "assets", name);
+  const st = await fs.lstat(at).catch(() => null);
+  if (!st || !st.isFile()) return { reason: "ref-unreadable", name };
+  if (st.size > PICTURE_MAKE.reference) return { reason: "ref-size", name, bytes: st.size };
+  const bytes = await fs.readFile(at).catch(() => null);
+  return bytes ? referenceBytes(bytes, name) : { reason: "ref-unreadable", name };
 }
 
 /** A model's markup for a screen without what would run (strip-code.mjs), by Fix all's rule and in its words (repair(), its
@@ -6952,7 +7374,7 @@ async function extendFlow(req, res, origin) {
 }
 
 // ── Requests ────────────────────────────────────────────────────────────────
-const POSTS = { "/api/log": pageLog, "/api/file/ask": askFile, "/api/flow/extend": extendFlow, "/api/claude/connect": connectClaude, "/api/claude/install": installClaude, "/api/artifact": setArtifact, "/api/artifact/sync": syncArtifact, "/api/artifact/pull": pullArtifact, "/api/artifact/pulled": pulledArtifact, "/api/artifact/apply": applyPull, "/api/artifact/comments": canvasComments, "/api/artifact/comments/got": canvasCommentsGot, "/api/destination/sync": destinationSync, "/api/destination/done": destinationDone, "/api/destination/forget": destinationForget, "/api/destination/connect": destinationConnect, "/api/share": setShare, "/api/comment/resolve": resolveComment, "/api/comment/add": addOwnComment, "/api/save": writesFile("save", save), "/api/system-components/take": writesFile("save", takeSystemComponents), "/api/screen/put-back": writesFile("save", putBack), "/api/chat": saveChat, "/api/prompt": prompt, "/api/prompt/many": promptMany, "/api/repair": repair, "/api/critique": critique, "/api/brief": brief, "/api/build": build, "/api/build/flow": buildFlow, "/api/web/read": readWeb, "/api/web/search": searchWeb,
+const POSTS = { "/api/log": pageLog, "/api/file/ask": askFile, "/api/flow/extend": extendFlow, "/api/claude/connect": connectClaude, "/api/claude/install": installClaude, "/api/artifact": setArtifact, "/api/artifact/sync": syncArtifact, "/api/artifact/pull": pullArtifact, "/api/artifact/pulled": pulledArtifact, "/api/artifact/apply": applyPull, "/api/artifact/comments": canvasComments, "/api/artifact/comments/got": canvasCommentsGot, "/api/destination/sync": destinationSync, "/api/destination/done": destinationDone, "/api/destination/forget": destinationForget, "/api/destination/connect": destinationConnect, "/api/share": setShare, "/api/comment/resolve": resolveComment, "/api/comment/add": addOwnComment, "/api/save": writesFile("save", save), "/api/system-components/take": writesFile("save", takeSystemComponents), "/api/screen/put-back": writesFile("save", putBack), "/api/chat": saveChat, "/api/prompt": prompt, "/api/prompt/many": promptMany, "/api/repair": repair, "/api/critique": critique, "/api/brief": brief, "/api/build": build, "/api/build/flow": buildFlow, "/api/web/read": readWeb, "/api/web/search": searchWeb, "/api/picture": makePicture, "/api/picture/remove": removePicture, "/api/picture/restore": restorePicture,
   "/api/flow/create": createFlow, "/api/flow/blank": blankFlow, "/api/flow/device": setDevice, "/api/project/create": createProject, "/api/project/root": rootProject,
   "/api/page/create": writesFile("page", createPage), "/api/page/rename": writesFile("page", renamePage), "/api/page/update": writesFile("page", updatePage), "/api/page/duplicate": writesFile("page", duplicatePage), "/api/page/delete": writesFile("delete", deletePage), "/api/page/restore": writesFile("page", restorePage),
   "/api/section/create": writesFile("page", createSection), "/api/section/rename": writesFile("page", renameSection), "/api/section/delete": writesFile("page", deleteSection),
@@ -8117,6 +8539,8 @@ async function trashRole(who, entry, list = null) {
 const NEEDS = {
   "/api/comment/add": ["flow", "viewer"],
   "/api/artifact": ["flow", "editor"], "/api/artifact/sync": ["flow", "editor"], "/api/artifact/pull": ["flow", "editor"], "/api/artifact/pulled": ["flow", "editor"], "/api/artifact/apply": ["flow", "editor"], "/api/artifact/comments": ["flow", "editor"], "/api/artifact/comments/got": ["flow", "editor"], "/api/destination/sync": ["flow", "editor"], "/api/destination/done": ["flow", "editor"], "/api/destination/forget": ["flow", "editor"], "/api/share": ["flow", "editor"], "/api/comment/resolve": ["flow", "editor"], "/api/save": ["flow", "editor"], "/api/system-components/take": ["flow", "editor"], "/api/screen/put-back": ["flow", "editor"], "/api/chat": ["flow", "editor"], "/api/prompt": ["flow", "editor"], "/api/prompt/many": ["flow", "editor"], "/api/repair": ["flow", "editor"], "/api/critique": ["flow", "editor"],
+  "/api/picture": ["flow", "editor"], // a viewer, and a shared link's viewer, are refused
+  "/api/picture/remove": ["flow", "editor"], "/api/picture/restore": ["flow", "editor"], // Remove and its Undo: editors only
   "/api/web/read": ["flow", "editor"], // with `system` in place of `flow`: an administrator's (allowed)
   "/api/brief": ["project", "editor"], "/api/build": ["flow", "editor"], "/api/build/flow": ["flow", "editor"], "/api/file/ask": ["flow", "editor"], "/api/flow/extend": ["flow", "editor"], "/api/flow/create": ["flow", "editor"], "/api/flow/blank": ["project", "editor"], "/api/flow/device": ["flow", "editor"],
   "/api/page/create": ["flow", "editor"], "/api/page/rename": ["flow", "editor"], "/api/page/update": ["flow", "editor"], "/api/page/duplicate": ["flow", "editor"], "/api/page/delete": ["flow", "editor"], "/api/page/restore": ["flow", "editor"],
@@ -8575,7 +8999,9 @@ async function handle(req, res, port, ctx) {
     let raw = null;
     try { raw = text == null ? [] : JSON.parse(text); } catch {}
     // Each message with its id, for the page's writes (see "A chat, merged by message"); who wrote it (w, vs) is the server's own.
-    const messages = chatOnDisk(raw, fileChatMessage).slice(-CHAT_KEPT).map(({ w, vs, ...m }) => m);
+    // A picture's `making` card whose run isn't alive in this server (lost with Baker: a quit, a crash) is answered `unfinished`, in
+    // the answer only: reading never writes (C8; ux §12.2).
+    const messages = chatOnDisk(raw, fileChatMessage).slice(-CHAT_KEPT).map(({ w, vs, ...m }) => (m.kind === "picture" && m.status === "making" && !pictureRuns.has(m.run) ? { ...m, status: "unfinished" } : m));
     const mark = await fileMark(flow); // which file this is: the page sends it back with each write (fileMark)
     return json(res, { messages, rev: chatRev(text), ...(mark ? { mark } : {}) });
   }

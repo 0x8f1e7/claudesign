@@ -21,6 +21,7 @@ import { modelState, onModelState, checkNow, follow, checkPrograms } from "./mod
 import { wordsFor, sayFor } from "./model-words.mjs";
 import { initModels, sentence, chatgptSite, isMac } from "./settings-models.js";
 import { viewRect, zoomOf } from "./view-rect.js";
+import { cut28 } from "./missing-words.mjs"; // a name cut at 28 with “…” (V2)
 
 // ── Words agreed with Model (model-review-s3-strings.md, 2026-12-08), where they differ from the spec's §6. Everything else is
 // wordsFor / sayFor / MODEL_WORDS's tag as they are, or Shell's own (inline). "Codex" only where the designer installs it, acts
@@ -696,9 +697,26 @@ export function initSettings(deps) {
     let hush = null; // the autosave says nothing of a refusal this change says (F6; shell-refusal-once-ruling.md, 2026-12-20)
     return (saving ||= (async () => {
       hush = deps.hush?.() || null;
-      const systems = deps.drafts?.() || [];
-      const working = systems.find((d) => d.busy());
-      if (working) return refuse((n) => `The folder wasn’t changed: “${n}” couldn’t be saved. A model is working on it. Wait or stop it, then try again.`, working.name);
+      const systems = deps.drafts?.() || [], pics = (await deps.pictures?.()) || [];
+      // A picture being made (ux §12.1): with a model at work too, the refusal names it; alone, it is asked before anything is saved.
+      // Its name is cut at 28 in the line and whole in the tooltip, beside the whole file name (V2).
+      const too = (cut) => (pics.length ? ` The picture being made${pictureFor(pics[0].title, cut)} would stop too.` : "");
+      const busyWords = (n, cut) => `The folder wasn’t changed: “${n}” couldn’t be saved. A model is working on it. Wait or stop it, then try again.${too(cut)}`;
+      const working = systems.find((d) => d.busy())?.name || (pics.length ? deps.modelAt?.() : null);
+      if (working) return refuse((n) => busyWords(n, true), working, busyWords(working, false));
+      let stopLater = null; // “Change anyway”: the pictures stop only once the change is sure, after every save below
+      if (pics.length) {
+        let go = false;
+        try {
+          const box = quitBox();
+          try { go = await askPictures(box, "folder", pics); await go?.end?.(); } finally { box.close(true); } // its busy is only the quit's (§12.4)
+        } catch { // the question couldn't be drawn: refused, nothing changed, and the Mac app's call still gets its answer (F6)
+          const plain = (cut) => `The folder wasn’t changed: your open files couldn’t be saved. Something went wrong. Wait a moment, then try again.${too(cut)}`;
+          return refuse(() => plain(true), "", plain(false));
+        }
+        if (!go) return false; // Cancel: nothing changes, nothing is said (V11)
+        stopLater = pics;
+      }
       // The quit's bounds (F5, F6): “Saving your changes” after 1 s, a reason at 10 s. Then the folder isn't changed (V12): a hung
       // write (saveOpenFiles waits on every design.bake write) no longer holds the change with nothing said. The save goes on.
       let told = false;
@@ -715,6 +733,7 @@ export function initSettings(deps) {
         if (!d.unsaved()) continue;
         if ((await d.save()) !== "saved") return refuse((n) => `The folder wasn’t changed: “${n}” wasn’t saved.`, d.name);
       }
+      if (stopLater) await stopAll(stopLater);
       return true;
     })().finally(() => {
       saving = null;
@@ -748,23 +767,49 @@ export function initSettings(deps) {
   // An ask that ends without quitting (Cancel, OK, or the app's own sheet) lets the server-stopped dialog's Quit tell the app
   // again: its Quit during a restart takes this path, and was left doing nothing until the server was up (F6, F7; the sre's note).
   const saveBeforeQuit = (kind) => (quitting ||= quitNow(kind === "reload").then((v) => { if (v !== true && stopped) stopped.quitting = false; return v; }).finally(() => { quitting = null; }));
+  /** The quit or reload asked (quitAsk), then, only when it goes on, the pictures “Quit anyway” agreed to stop are stopped: a
+   *  Cancel later (a save refused, a system's Save dialog) leaves them running, as nothing happened (ux §12.1). Meanwhile the
+   *  question stays up, “Quit anyway” busy and Cancel off (§12.4, F5): drawn again if a later step took its place, until the stop
+   *  ends or 1 s has passed; past that the card reads as unfinished at the next open. */
   async function quitNow(reload) {
+    const asked = { pics: null, held: null, box: null };
+    const v = await quitAsk(reload, asked);
+    if (asked.held) {
+      try {
+        if (v === true) { try { asked.held.again(); } catch { /* not drawn: the stop goes on */ } await stopAll(asked.pics); }
+      } finally { await asked.held.end(); asked.box?.close(true); }
+    }
+    return v;
+  }
+  async function quitAsk(reload, asked) {
     const f = document.activeElement;
     if (f?.matches?.("input, textarea") && (f.closest("#right, #edit-pane") || f.matches(".rename-field"))) f.blur();
     await new Promise((r) => setTimeout(r, 0));
     const verb = reload ? "reload" : "quit", box = quitBox();
-    const model = (name) => box.show(`A model is working on “${name}”`, [`Stop it in the chat, then ${verb} again. ${reload ? "Reloading" : "Quitting"} now would leave its change half done.`], [["OK", false, "", true]]);
+    // With a picture being made too, the one question names it (ux §12.1).
+    const model = (name, pics = []) => box.show(`A model is working on “${name}”`, [`Stop it in the chat, then ${verb} again. ${reload ? "Reloading" : "Quitting"} now would leave its change half done${pics.length ? "" : "."}`,
+      ...(pics.length ? [", and the picture being made", ...(pics[0].title ? [" for “", named(pics[0].title), "”"] : []), " would stop."] : [])], [["OK", false, "", true]]);
     let failed = null;
     try {
+      const pics = (await deps.pictures?.()) || [];
       const working = (deps.drafts?.() || []).find((d) => d.busy());
-      if (working) { failed = { title: working.name, why: MODEL_AT_WORK }; return await model(working.name); }
+      if (working) { failed = { title: working.name, why: MODEL_AT_WORK }; return await model(working.name, pics); }
+      if (pics.length) { // asked before anything is saved (ux §12.1)
+        const at = deps.modelAt?.();
+        if (at) { failed = { title: at, why: MODEL_AT_WORK }; return await model(at, pics); }
+        // Not drawn: the app's own sheet names the picture (the catch below), never a quit that loses it unsaid (F6).
+        failed = { title: "", why: `The picture being made${pictureFor(pics[0].title, false)}${pics.length > 1 ? ` and ${pics.length - 1} more` : ""} would stop` };
+        const held = await askPictures(box, reload ? "reload" : "quit", pics);
+        if (!held) return false;
+        failed = null; Object.assign(asked, { pics, held, box }); // the question stays up, busy, until the stop (quitNow)
+      }
       for (let again = false; ; again = true) {
         let toUser; const user = new Promise((r) => { toUser = r; });
         const saving = () => { try { box.show("Saving your changes", [spinner(), h("span", {}, `Claudesign ${verb}s when they’re saved.`)], [["Cancel", false, "", true]], true).then(toUser); } catch { /* not drawn: the save goes on */ } };
         if (again) saving();
         failed = await bounded(saveOnce(), again ? null : saving, [user.then(() => "cancel")]);
         if (failed === "cancel") return false; // the save goes on as any save does
-        if (!failed) { await box.close(); break; }
+        if (!failed) { if (!asked.held || (deps.drafts?.() || []).some((d) => d.unsaved())) await box.close(); break; } // a system's Save dialog never sits over it
         if (failed !== "late" && failed.why === MODEL_AT_WORK) return await model(failed.title);
         const buttons = [[reload ? "Reload anyway" : "Quit anyway", true, "danger quiet"], [], ["Cancel", false], ["Try again", "again", "primary", true]];
         // Only a chat isn't saved, the screens are (canvas-chat-save-words.md, ux, 2026-12-22): its own title and words.
@@ -788,27 +833,64 @@ export function initSettings(deps) {
       for (const d of deps.drafts?.() || []) if (d.unsaved() && !(await (d.confirmClose ? d.confirmClose() : d.save().then((out) => out === "saved")))) return false;
       return true;
     } catch { return failed?.chat ? { title: "", why: failed.chat.sheet } : failed && failed !== "late" && failed !== "cancel" ? { title: failed.title || "", why: failed.why || "" } : { title: "", why: "" }; } // no dialog could be drawn: the app's own sheet says it
-    finally { box.close(true); }
+    finally { if (!asked.held) box.close(true); } // held: quitNow closes it after the stop
   }
+  /** “ for “{file}”” in a sentence about a picture, cut at 28 or whole; nothing when the file isn't known (W3). */
+  const pictureFor = (title, cut) => (title ? ` for “${cut28(title, cut)}”` : "");
+  /** A name in a dialog: cut at 28 with “…”, the whole in its tooltip (V2; ux §12.1). */
+  const named = (v) => h("span", { title: [...v].length > 28 ? v : null }, cut28(v, true));
+  const PICTURE_WAYS = { quit: ["Quit anyway", "If you quit now"], reload: ["Reload anyway", "If you reload now"], folder: ["Change anyway", "If you change the folder now"] };
+  /** Pictures being made, asked about before a quit, a reload or a folder change saves anything (ux §12.1; image-making-ux-2026-12-22.md):
+   *  “… anyway” is red (F13), Cancel the default and focused, Esc is Cancel. False for Cancel; else a handle to go on (“… anyway”,
+   *  or every picture done while asked, which closes the box); one that fails leaves the box as it is. Another window's run is
+   *  followed only while the question is open (watch). Nothing is stopped here: the caller stops the pictures (stopAll) only when
+   *  the quit or the change is sure, so a Cancel after it leaves them running. After “… anyway” the pressed button is busy (F5: a
+   *  spinner after 180 ms, at least 300 ms, same label and width, a second press refused, the focus kept) and Cancel is off, until
+   *  the handle's end(); again() draws the question once more, busy, if a later step took its place (§12.4). */
+  async function askPictures(box, way, pics) {
+    const [anyway, lead] = PICTURE_WAYS[way], one = pics.length === 1, title = pics[0].title;
+    const draw = () => box.show(one ? (title ? ["A picture is being made for “", named(title), "”"] : "A picture is being made") : `${pics.length} pictures are being made`,
+      [`${lead}, ${one ? "it stops" : "they stop"} and nothing is kept.`], [[anyway, true, "danger quiet"], [], ["Cancel", false, "", true]]);
+    const asked = draw();
+    let open = true, choice;
+    const done = Promise.all(pics.map((p) => (p.watch ? p.watch(() => open) : p.done))).then((ends) => (ends.every((e) => e === "done") ? "done" : new Promise(() => {})));
+    try { choice = await Promise.race([asked, done]); } finally { open = false; }
+    if (choice === "done") { await box.close(true); return { again() {}, async end() {} }; }
+    if (choice !== true) return false;
+    let release, held = Promise.resolve(), pressed = null; // pressed: this question's “… anyway”, while it is drawn
+    const until = new Promise((r) => { release = r; });
+    const busy = () => { pressed = box.button?.(true); box.button?.(false)?.setAttribute("aria-disabled", "true"); if (pressed) held = whileBusy(pressed, () => until); };
+    busy();
+    return {
+      again() { if (pressed?.isConnected) return; draw(); busy(); pressed?.focus?.({ focusVisible: true }); }, // a busy button keeps the focus (F5), not Cancel
+      async end() { release(); await held; },
+    };
+  }
+  /** Each picture stopped as its own Stop does, waited for at most 1 s so the server can settle its card “stopped”; past that, or
+   *  for one this page can't stop (another window's), the card reads as unfinished later (§12.2). */
+  const stopAll = (pics) => Promise.race([Promise.all(pics.map((p) => Promise.resolve().then(() => p.stop?.()).catch(() => {}))), new Promise((r) => setTimeout(r, 1000))]);
   /** The quit's dialog (§3): one at a time, each state drawn in place and anchored at its top (L1). show() resolves with the
    *  value of the button pressed; Esc is Cancel (OK). A Saving state, once shown, stays at least --busy-min (F5). */
   function quitBox() {
     const dialog = h("dialog", { id: "quit-save", "aria-labelledby": "quit-save-title" }), form = h("form", { method: "dialog", onsubmit: (e) => e.preventDefault() });
-    let pick = () => {}, shownAt = 0, busy = false;
+    let pick = () => {}, shownAt = 0, busy = false, byValue = new Map(); // byValue: the buttons drawn now, by the value they pick
     dialog.append(form);
     dialog.addEventListener("cancel", (e) => { e.preventDefault(); pick(false); });
     return {
       show(heading, hint, buttons, saving = false) {
         if (dialog.open) dialog.style.margin = `${dialog.getBoundingClientRect().top}px auto auto`;
-        form.replaceChildren(h("h2", { id: "quit-save-title" }, heading), h("p", { class: "hint" }, ...hint),
+        form.replaceChildren(h("h2", { id: "quit-save-title" }, ...[heading].flat()), h("p", { class: "hint" }, ...hint), // a heading: words, or words and a name (named)
           h("div", { class: "buttons" }, ...buttons.map(([label, value, cls = "", first]) => !label ? h("span", { class: "spacer" })
             : h("button", { type: "button", class: cls, "data-first": first ? "" : null, onclick: () => pick(value) }, label))));
+        byValue = new Map([...form.querySelectorAll("button")].map((b, i) => [buttons.filter(([label]) => label)[i][1], b]));
         if (!dialog.open) { document.body.append(dialog); dialog.showModal(); }
         if (saving && !busy) shownAt = performance.now();
         busy = saving;
         form.querySelector("[data-first]")?.focus({ focusVisible: true }); // ⌘Q and ⌘W are keys: the ring shows (F2)
         return new Promise((r) => { pick = r; });
       },
+      /** The button drawn now that picks this value (askPictures' busy “… anyway”). */
+      button: (value) => byValue.get(value) || null,
       async close(now = false) {
         if (!dialog.open) return;
         if (!now && busy) await new Promise((r) => setTimeout(r, shownAt + SHOWN_AT_LEAST - performance.now()));
@@ -818,11 +900,11 @@ export function initSettings(deps) {
   }
   /** Say why the folder wasn't changed (F6). `make(name)` writes the sentence around a file's or system's name. With Settings
    *  open: General, the folder row arrived at (§1.4), then the sentence in its status line; else a toast. */
-  function refuse(make, name) {
-    if (!ui) { deps.notify(make(name)); return false; }
+  function refuse(make, name, whole) { // `whole`: the tooltip and the toast, when the line cuts another name too (a picture's, V2)
+    if (!ui) { deps.notify(whole || make(name)); return false; }
     if (tab !== "general") switchTo("general", false);
     arrive("folder", dialog.dataset.ring === "key");
-    say("folder", { make, name });
+    say("folder", { make, name, whole });
     return false;
   }
   /** A status line's words in its two lines (V2, F6): a name in the sentence gives way, never the reason. The name is cut at
@@ -830,7 +912,7 @@ export function initSettings(deps) {
   function fitSaid(el, said) {
     if (!said || typeof said === "string") { el.textContent = el.title = said || ""; return; }
     const { make, name } = said, whole = make(name);
-    el.title = whole;
+    el.title = said.whole || whole;
     el.textContent = whole;
     const fits = () => el.scrollHeight <= el.clientHeight + 1;
     if (!name || !el.getClientRects().length || fits()) return; // hidden: fitted when its tab shows (switchTo)

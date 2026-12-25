@@ -632,6 +632,16 @@ function codexProgram() {
   return !c.installed ? { status: "not-installed", reason: "codex-not-installed", checkedAt: at } : c.signedIn === null ? { status: "unknown", reason: "check-failed", checkedAt: at }
     : !c.signedIn ? { status: "signed-out", reason: "codex-signed-out", checkedAt: at } : { status: "ready", reason: null, checkedAt: at };
 }
+/** Codex as “Make a picture…” needs it (PLAN.md, “Making an image with the ChatGPT model”): null when it is installed and signed
+ *  in with a ChatGPT account, else the reason (models-off, codex-not-installed, codex-signed-out, signed-in-with-key, failed).
+ *  A picture uses the plan, never a key, so a key sign-in refuses (ux §1, reason 4). Asked fresh when the state doesn't know
+ *  or is older than 8 seconds (as the Site's own check): a sign-out in Terminal since is said before a run, not after it. */
+export async function codexForPictures() {
+  if (programOff(codexBin(), "codex")) return "models-off";
+  if (!S.codex || S.codex.bin !== codexBin() || S.codex.signedIn === null || (S.codex.signedIn && !S.codex.method) || Date.now() - (S.codex.at || 0) > 8000) { S.codex = await checkCodex(); changed(); }
+  const c = S.codex;
+  return c.off ? "models-off" : !c.installed ? "codex-not-installed" : c.signedIn === null ? "failed" : !c.signedIn ? "codex-signed-out" : c.method === "key" ? "signed-in-with-key" : null;
+}
 /** Offline for this host: the network learned offline (not yet cleared), or this host failed while others answered. */
 function offlineFor(host) {
   if (!host) return null;

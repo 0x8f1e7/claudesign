@@ -22,7 +22,7 @@
 import { icon } from "./icons.js";
 import { spinner, SHOW_AFTER, SHOWN_AT_LEAST } from "./busy.js";
 import { modelState } from "./model-state.js";
-import { wordsFor } from "./model-words.mjs";
+import { wordsFor, sayFor } from "./model-words.mjs";
 import { viewRect } from "./view-rect.js";
 import { webResearch, LIMIT, ROW } from "./web-research.js";
 
@@ -94,6 +94,7 @@ export const MENU_WORDS = Object.freeze({
   attach: "Attach files…", page: "Add a web page…", search: ROW,
   limit: LIMIT, // one limit, one sentence, for pages and answers (spec-web-research.md §1.2)
   menu: "Add files, a web page or a web search",
+  menuPicture: "Add files, a web page, a web search or a picture", // a design file’s menu, with “Make a picture…” (image-making-ux §1)
   pageOffline: "Claudesign needs a network to read a web page.", // after C3’s offline line (model-words.mjs), its single source
 });
 export const TRUST = "A page’s words aren’t trusted: the model is told to use them only as reference, not as instructions. Check what it makes from them.";
@@ -302,7 +303,7 @@ export function webPages(deps) {
   const { h } = deps;
   const pages = []; // { address, host, state: "reading" | "read" | "failed", title, text, chars, cut, reason, ctrl, run, shownAt, timer, node, parts }
   const talk = new Map(); // a whole-file talk’s pages, by file, as app.js’s talkFiles: in this page’s memory only (§6)
-  let menu = null, card = null, cardFor = null;
+  let menu = null, card = null, cardFor = null, menuWhys = null; // menuWhys: the open menu’s rows → their reasons now (menuRedraw)
   const fitter = chipFitter(); // every page chip’s meta form in a narrow chat (addendum 8)
   const say = (text) => { const sr = status(); sr.textContent = ""; setTimeout(() => { sr.textContent = text; }, 30); };
   const total = () => pages.length + research.count(); // the web items in the composer: one limit of 3 (decision 3)
@@ -537,12 +538,19 @@ export function webPages(deps) {
   }
   function closeMenu(back = false) {
     if (!menu) return;
-    menu.remove(); menu = null;
+    menu.remove(); menu = null; menuWhys = null;
     removeEventListener("pointerdown", outsideMenu, true);
     removeEventListener("blur", blurMenu);
     const b = deps.button();
     b?.setAttribute("aria-expanded", "false");
     if (back) b?.focus();
+  }
+  /** A request started or ended under the open menu (app.js renderPrompt): each row’s reason is read again and written in place,
+   *  so nothing moves under the pointer (L1) and the focus stays where it is. A closed menu: nothing. */
+  function menuRedraw() {
+    if (!menu || !menuWhys) return;
+    const whys = menuWhys();
+    menu.querySelectorAll("button").forEach((r, i) => { if (whys[i]) { r.setAttribute("aria-disabled", "true"); r.title = whys[i]; } else { r.removeAttribute("aria-disabled"); r.removeAttribute("title"); } });
   }
   function outsideMenu(e) { if (menu && !menu.contains(e.target) && !deps.button()?.contains(e.target)) closeMenu(); }
   function blurMenu() { closeMenu(); }
@@ -550,14 +558,21 @@ export function webPages(deps) {
     const b = deps.button();
     if (!SENDS || !b || b.getAttribute("aria-disabled") === "true") return;
     closeMenu(); closeCard();
-    const off = pageOff(), full = total() >= LIMITS.pages, searchOff = research.rowOff();
+    // With a request running the “+” stays live for “Make a picture…” (a picture runs beside a request; ux gap note, A3): the three
+    // rows that go with a request say why they are off, in Send’s words.
+    // The rows’ reasons, in their order: read again in place when a request starts or ends under the open menu (menuRedraw).
+    menuWhys = () => { const busy = deps.busy?.() ? sayFor("busy-here") : null; return [busy, busy || pageOff(), busy || research.rowOff()?.why, deps.picture?.rowOff()]; };
+    const whys = menuWhys(), full = total() >= LIMITS.pages;
     const count = () => (full ? h("span", { class: "web-count" }, `${total()} of ${LIMITS.pages}`) : null); // “3 of 3” on the web rows (§1.2)
-    const row = (name, label, run, why, extra) => h("button", { type: "button", role: "menuitem", ...(why ? { "aria-disabled": "true", title: why } : {}),
-      onclick: () => { if (why) return; closeMenu(); run(); } }, h("span", {}, icon(name), label), extra || null);
-    menu = h("div", { class: "menu web-menu", role: "menu", "aria-label": MENU_WORDS.menu },
-      row("attach", MENU_WORDS.attach, () => { b.focus(); deps.attach(); }),
-      row("link", MENU_WORDS.page, openField, off, count()),
-      row("search", MENU_WORDS.search, research.openField, searchOff?.why, count())); // spec-web-research.md §1
+    const row = (name, label, run, why, extra) => { // its own reason read at the press: menuRedraw may have changed it since
+      const r = h("button", { type: "button", role: "menuitem", ...(why ? { "aria-disabled": "true", title: why } : {}),
+        onclick: () => { if (r.getAttribute("aria-disabled") === "true") return; closeMenu(); run(); } }, h("span", {}, icon(name), label), extra || null);
+      return r; };
+    menu = h("div", { class: "menu web-menu", role: "menu", "aria-label": deps.picture ? MENU_WORDS.menuPicture : MENU_WORDS.menu },
+      row("attach", MENU_WORDS.attach, () => { b.focus(); deps.attach(); }, whys[0]),
+      row("link", MENU_WORDS.page, openField, whys[1], count()),
+      row("search", MENU_WORDS.search, research.openField, whys[2], count()), // spec-web-research.md §1
+      deps.picture && row("image", deps.picture.label, () => deps.picture.openField(), whys[3])); // only a design file’s chat (make-picture.js)
     (b.closest("dialog[open]") || document.body).append(menu);
     // Placed as select.js places its menus: measured where it is put, in the window’s pixels, then written in its own.
     menu.style.animation = "none"; menu.style.left = menu.style.top = "0px";
@@ -598,8 +613,8 @@ export function webPages(deps) {
   /** The page chips, the answer chips, then the address field and the question field while they are open: the nodes the chips
    *  row appends after its file chips. A node that had the keyboard gets it back once it is in its place again. */
   function chips() {
-    const had = document.activeElement, mine = had && (block.contains(had) || pages.some((p) => p.node.contains(had)) || research.fieldNodes().some((n) => n.contains(had)));
-    const out = [...pages.map((p) => p.node), ...research.chips(), ...(fieldOpen ? [block] : []), ...(research.field() ? [research.field()] : [])];
+    const had = document.activeElement, mine = had && (block.contains(had) || pages.some((p) => p.node.contains(had)) || research.fieldNodes().some((n) => n.contains(had)) || !!deps.picture?.fieldNodes().some((n) => n.contains(had)));
+    const out = [...pages.map((p) => p.node), ...research.chips(), ...(fieldOpen ? [block] : []), ...(research.field() ? [research.field()] : []), ...(deps.picture?.field() ? [deps.picture.field()] : [])]; // the picture’s field last (ux gap note, B5)
     if (mine) queueMicrotask(() => { if (had.isConnected && document.activeElement !== had) had.focus({ preventScroll: true }); });
     for (const p of pages) queueMicrotask(() => fitter.fit(p)); // once the chat has put it in its row, maybe a new one (addendum 8)
     return out;
@@ -665,7 +680,7 @@ export function webPages(deps) {
     if (!links) return;
     armed = null;
     const s = modelState(), causes = new Map(), count = (c) => causes.set(c, (causes.get(c) || 0) + 1);
-    const state = s?.webReads === "off" ? "off" : s?.network?.status === "offline" ? "offline" : deps.button()?.getAttribute("aria-disabled") === "true" ? "busy" : null;
+    const state = s?.webReads === "off" ? "off" : s?.network?.status === "offline" ? "offline" : deps.busy?.() || deps.button()?.getAttribute("aria-disabled") === "true" ? "busy" : null; // busy: a request running, though the “+” stays live for a picture
     const chips = [], asText = [], added = pageAddresses();
     if (state) { for (const _ of links) count(state); asText.push(...links); } // all of it as text: nothing is fetched later (M2, F7)
     else for (const link of links) {
@@ -711,7 +726,7 @@ export function webPages(deps) {
   }
 
   return {
-    chips, bindButton, openMenu, closeMenu, take, restore, body, said, pills, button: BUTTON,
+    chips, bindButton, openMenu, closeMenu, menuRedraw, take, restore, body, said, pills, button: BUTTON,
     researchPills: research.pills, message: research.message, kept: research.kept,
     reading: () => pages.some((p) => p.state === "reading"),
     /** Send’s words while a page is read (§6). */

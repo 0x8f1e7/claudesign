@@ -7,8 +7,7 @@ export function useLayerRule(layers, standIn) { RULE = layers || { all: true }; 
 
 const SKIP = new Set(["script", "style", "br", "template"]);
 
-// Images and icons (owner, 2026-12-16: "the assets are not able to be selected on the canvas: image, icon"; Canvas spec
-// canvas-media-layers-ux.md): every <img> and every inline <svg> is a layer under any layer rule, with a class prefix or none, so
+// Images and icons: every <img> and every inline <svg> is a layer under any layer rule, with a class prefix or none, so
 // a system with a prefix behaves as one without already did. Known by the element alone, never by a class (D1). What an svg
 // draws (path, use, g) is the icon's, not a layer. An svg whose every child draws nothing (a sprite sheet: defs, symbols,
 // gradients, a style…) is no layer, under any rule. By structure only, never by size: a layer does not come and go with the
@@ -33,7 +32,7 @@ const INLINE = new Set(["b", "strong", "i", "em", "u", "s", "a", "span", "small"
 const NAMES = { label: "Label", h1: "Heading", h2: "Heading", h3: "Heading", h4: "Heading", h5: "Heading", h6: "Heading", p: "Paragraph", button: "Button", a: "Link", li: "List item" }; // as the Text section names them (app.js)
 const HTML = "http://www.w3.org/1999/xhtml";
 const words = (el) => el.namespaceURI === HTML && [...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim()); // an icon's <text> is the icon's
-/** All the words of a text, as one line: a line break (<br>) reads as a space (review, 2026-12-05: "Dòng mộtDòng hai"). */
+/** All the words of a text, as one line: a line break (<br>) reads as a space. */
 export const allWords = (el) => { const out = [], walk = (n) => { for (const c of n.childNodes) { if (c.nodeType === 3) out.push(c.data); else if (c.nodeType === 1 && !SKIP.has(c.localName)) walk(c); else if (c.nodeType === 1 && c.localName === "br") out.push(" "); } }; walk(el); return out.join("").replace(/\s+/g, " ").trim(); };
 /** A layer by the design system's own rule: its class (every element, with no prefix), a stand-in, an instance. Before texts
  *  were layers, these were the only ones: what an instance's old keys were made from (instances.js). */
@@ -95,8 +94,7 @@ export function wordsOf(el, text) {
 }
 
 /** components: [{ name, rootClass }] from the profile. Returns root layers: { el, name, known, proto, text, isText, children }.
- *  An instance's layers are every layer of its component, by the same rule (owner, 2026-12-17, Q1 of the component links spec,
- *  superseding "an instance's layers are its texts" of 2026-12-05): each can be selected, so a link can be set on it. What can
+ *  An instance's layers are every layer of its component, by the same rule: each can be selected, so a link can be set on it. What can
  *  be changed on one stays its words and its link (app.js); its structure and style are the component's. */
 export function buildLayers(doc, components) {
   const names = new Map();

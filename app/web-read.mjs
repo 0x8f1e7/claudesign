@@ -1,5 +1,4 @@
-// A web page the designer added to a request, read by Baker as text (web access, phase 1; PLAN.md "Web access for models:
-// scope" and "Add a web page: the owner’s answers"; PRINCIPLES M4). Baker reads the page itself: the model is given its text
+// A web page the designer added to a request, read by Baker as text. Baker reads the page itself: the model is given its text
 // as reference, never a way to fetch anything (no tool), and nothing is read out of chat text (the page sends only an
 // address typed in "Add a web page…").
 //
@@ -20,7 +19,7 @@
 // ("4386,4387"), and only with it a shorter time limit for the checks ("4386,4387;ms=1500"). Unset (always, outside the
 // checks), loopback is `private` like every other local address.
 //
-// Off unless Baker's real models are on (owner, 2026-12-16, "all except test", Q9): a Baker started by a squad, a check or a
+// Off unless Baker's real models are on: a Baker started by a squad, a check or a
 // demo makes no network call. With BAKER_REAL_MODELS unset (models.mjs realModels(), the one reader), a read is `off` before
 // anything is asked: no name is resolved and no connection is made, on the first address and on every redirect. Only the
 // test allowance's exact ports on 127.0.0.1 may still be read, so the checks run with models off.
@@ -32,6 +31,7 @@ import net from "node:net";
 import os from "node:os";
 import zlib from "node:zlib";
 import { realModels } from "./models.mjs";
+import { checkPicture, PICTURE_TYPES } from "./pictures.mjs";
 
 /** The limits. ms: the whole read, redirects included; bytes: what is read of a page; chars: what is kept of its text. */
 export const WEB = Object.freeze({ ms: 15000, bytes: 1024 * 1024, chars: 20000, pages: 3, redirects: 3, title: 120, address: 2000 });
@@ -193,10 +193,87 @@ export async function readPage(address, opts = {}) {
     live?.destroy();
   }
 }
+// ── A picture by its link ──────────────────────────────────────────
+/** A picture added by its link is as large as an attached one may be (dev-server.mjs ATTACH.image), since it goes with the
+ *  request as one: PNG, JPEG, GIF or WebP, known by its bytes. An SVG is never fetched (it can hold code). */
+export const WEB_PICTURE = Object.freeze({ bytes: 3 * 1024 * 1024, name: 120 });
+/** The reasons a picture's link adds nothing: the page's own (WEB_REASONS) where they apply, and these. */
+export const PICTURE_REASONS = Object.freeze(["not-a-picture", "svg", "too-large", "unreachable", "not-found", "sign-in", "timeout", "private", "offline", "off"]);
+/** Each refusal in the designer's words (F6, W1, W4). The field and its chip are item 9's spec; these are the server's draft. */
+export const PICTURE_SAID = Object.freeze({
+  "not-a-picture": "That link isn’t a picture Claudesign can add. Pictures can be PNG, JPG, GIF or WebP.",
+  svg: "That link is an SVG picture, which can hold code, so Claudesign doesn’t add it from a link.",
+  "too-large": "That picture is larger than 3 MB, the most a picture added to a request can be.",
+});
+const PICTURE_HEADERS = { ...HEADERS, accept: "image/png,image/jpeg,image/gif,image/webp;q=0.9,*/*;q=0.1" };
+/** The name a fetched picture goes by: its address's last part, decoded, with the extension its bytes say. */
+function pictureNameOf(address, kind) {
+  let last = "";
+  try { last = decodeURIComponentSafe(new URL(address).pathname.split("/").filter(Boolean).pop() || ""); } catch { /* the host below */ }
+  const base = last.replace(/[\u0000-\u001f<>"\\/]/g, " ").replace(/\.[A-Za-z0-9]{1,5}$/, "").trim().slice(0, WEB_PICTURE.name - 6) || hostOf(address) || "picture";
+  return `${base}.${kind}`;
+}
+/** Fetch one picture the designer added by its link. Baker fetches it, never a model, through the same guard as a page; nothing
+ *  is written here: it answers { address, host, picture: { name, kind: "image", type, data } }, an attachment as the page sends
+ *  one (dev-server.mjs readAttachments), which the file keeps only when an answer places it (keepUsed, item 8a); or
+ *  { address, host, reason } with one of PICTURE_REASONS. Never throws. opts: as readPage's (the checks only). */
+export async function readPicture(address, opts = {}) {
+  const host = hostOf(address), started = Date.now(), ms = TEST?.ms || WEB.ms;
+  const lookup = opts.lookup || ((name) => dns.promises.lookup(name, { all: true, verbatim: true }));
+  let timer, live = null;
+  const gate = { over: false, hold: (r) => { if (gate.over) r.destroy(); else live = r; } };
+  const deadline = new Promise((_, reject) => { timer = setTimeout(() => { gate.over = true; live?.destroy(); reject(fail("timeout")); }, ms); });
+  try {
+    if (readsOff(new URL(address))) throw fail("off");
+    if (!hasOutsideAddress()) throw fail("offline");
+    const got = await Promise.race([fetchPicture(address, lookup, opts.connected, gate), deadline]);
+    return { address, host, picture: { name: pictureNameOf(address, got.kind), kind: "image", type: PICTURE_TYPES[got.kind], data: got.bytes.toString("base64") }, ms: Date.now() - started };
+  } catch (e) {
+    return { address, host, reason: PICTURE_REASONS.includes(e?.webReason) ? e.webReason : "unreachable", ms: Date.now() - started };
+  } finally {
+    gate.over = true;
+    clearTimeout(timer);
+    live?.destroy();
+  }
+}
+async function fetchPicture(address, lookup, connected, gate) {
+  const res = await connect(address, lookup, connected, gate, PICTURE_HEADERS);
+  const type = String(res.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+  if (type === "image/svg+xml") { res.destroy(); throw fail("svg"); }
+  if (type && !type.startsWith("image/") && type !== "application/octet-stream" && type !== "binary/octet-stream") { res.destroy(); throw fail("not-a-picture"); }
+  if (Number(res.headers["content-length"]) > WEB_PICTURE.bytes) { res.destroy(); throw fail("too-large"); }
+  const { bytes, cutBytes } = await readBody(res, WEB_PICTURE.bytes);
+  if (cutBytes) throw fail("too-large");
+  const checked = checkPicture(bytes); // by the bytes, never the type the server said
+  if (checked.kind === "svg" || checked.refuse === "code") throw fail("svg");
+  if (!checked.kind || bytes.length < 16) throw fail("not-a-picture");
+  return { kind: checked.kind, bytes };
+}
+
 /** Text cut at n code units, never in the middle of a surrogate pair. */
 const cutAt = (s, n) => { let t = s.slice(0, n); if (/[\ud800-\udbff]$/.test(t)) t = t.slice(0, -1); return t.trimEnd(); };
 
 async function fetchPage(address, lookup, connected, gate) {
+  const res = await connect(address, lookup, connected, gate, HEADERS);
+  const type = String(res.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+  const kind = HTML_TYPES.has(type) ? "html" : TEXT_TYPES.has(type) ? "text" : type ? null : "sniff";
+  if (!kind) { res.destroy(); throw fail("not-a-page"); }
+  const { bytes, cutBytes } = await readBody(res);
+  if (kind === "sniff" && bytes.subarray(0, 4096).includes(0)) throw fail("not-a-page");
+  const charset = (/charset\s*=\s*"?([\w.:-]+)/i.exec(String(res.headers["content-type"] || "")) || [])[1] || (/<meta[^>]+charset\s*=\s*["']?([\w.:-]+)/i.exec(bytes.subarray(0, 2048).toString("latin1")) || [])[1] || "utf-8";
+  let body;
+  try { body = new TextDecoder(charset.toLowerCase(), { fatal: false }).decode(bytes); } catch { body = new TextDecoder("utf-8").decode(bytes); }
+  if (cutBytes) { // what the 1 MB line cut in two: a character, and a tag it ended inside (never read as words)
+    body = body.replace(/\ufffd+$/, "");
+    const lt = body.lastIndexOf("<");
+    if (lt >= 0 && lt > body.lastIndexOf(">")) body = body.slice(0, lt);
+  }
+  const looksHtml = kind === "html" || (kind === "sniff" && /<(?:!doctype|html|head|body|p|div|title)\b/i.test(body.slice(0, 4096)));
+  return { kind: looksHtml ? "html" : "text", body, cutBytes };
+}
+/** The guard's connection (the file's header): the first address and each redirect checked, the lookup pinned, at most 3
+ *  redirects, no cookie, authorization or referer. Answers the 2xx response, its body not read yet; throws fail(reason). */
+async function connect(address, lookup, connected, gate, headers) {
   let url = new URL(address);
   for (let hop = 0; ; hop++) {
     const port = Number(url.port) || (url.protocol === "https:" ? 443 : 80);
@@ -216,7 +293,7 @@ async function fetchPage(address, lookup, connected, gate) {
     const res = await new Promise((resolve, reject) => {
       const lib = url.protocol === "https:" ? https : http;
       const pinned = (h, o, cb) => { const done = typeof o === "function" ? o : cb; if (o && typeof o === "object" && o.all) done(null, [{ address: ip, family }]); else done(null, ip, family); };
-      const req = lib.request({ protocol: url.protocol, hostname: name, port, path: url.pathname + url.search, method: "GET", headers: { ...HEADERS }, agent: false, lookup: pinned,
+      const req = lib.request({ protocol: url.protocol, hostname: name, port, path: url.pathname + url.search, method: "GET", headers: { ...headers }, agent: false, lookup: pinned,
         ...(url.protocol === "https:" && !net.isIP(name) ? { servername: name } : {}) }, resolve);
       gate.hold(req);
       req.on("error", (e) => reject(fail(/ENETUNREACH|EHOSTUNREACH|ENETDOWN/.test(e?.code || "") && !hasOutsideAddress() ? "offline" : "unreachable")));
@@ -239,25 +316,11 @@ async function fetchPage(address, lookup, connected, gate) {
     if (status === 401 || status === 403 || status === 407) { res.destroy(); throw fail("sign-in"); }
     if (status === 404 || status === 410) { res.destroy(); throw fail("not-found"); }
     if (status < 200 || status >= 300) { res.destroy(); throw fail("unreachable"); }
-    const type = String(res.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
-    const kind = HTML_TYPES.has(type) ? "html" : TEXT_TYPES.has(type) ? "text" : type ? null : "sniff";
-    if (!kind) { res.destroy(); throw fail("not-a-page"); }
-    const { bytes, cutBytes } = await readBody(res);
-    if (kind === "sniff" && bytes.subarray(0, 4096).includes(0)) throw fail("not-a-page");
-    const charset = (/charset\s*=\s*"?([\w.:-]+)/i.exec(String(res.headers["content-type"] || "")) || [])[1] || (/<meta[^>]+charset\s*=\s*["']?([\w.:-]+)/i.exec(bytes.subarray(0, 2048).toString("latin1")) || [])[1] || "utf-8";
-    let body;
-    try { body = new TextDecoder(charset.toLowerCase(), { fatal: false }).decode(bytes); } catch { body = new TextDecoder("utf-8").decode(bytes); }
-    if (cutBytes) { // what the 1 MB line cut in two: a character, and a tag it ended inside (never read as words)
-      body = body.replace(/\ufffd+$/, "");
-      const lt = body.lastIndexOf("<");
-      if (lt >= 0 && lt > body.lastIndexOf(">")) body = body.slice(0, lt);
-    }
-    const looksHtml = kind === "html" || (kind === "sniff" && /<(?:!doctype|html|head|body|p|div|title)\b/i.test(body.slice(0, 4096)));
-    return { kind: looksHtml ? "html" : "text", body, cutBytes };
+    return res;
   }
 }
-/** The body, decompressed, up to WEB.bytes: what is past that is not read (cutBytes). */
-function readBody(res) {
+/** The body, decompressed, up to `limit` (WEB.bytes for a page): what is past that is not read (cutBytes). */
+function readBody(res, limit = WEB.bytes) {
   return new Promise((resolve, reject) => {
     const enc = String(res.headers["content-encoding"] || "").trim().toLowerCase();
     let stream = res;
@@ -266,8 +329,8 @@ function readBody(res) {
     else if (enc === "br") stream = res.pipe(zlib.createBrotliDecompress());
     else if (enc && enc !== "identity") { res.destroy(); return reject(fail("unreachable")); }
     const chunks = []; let size = 0, done = false;
-    const finish = (cutBytes) => { if (done) return; done = true; if (stream !== res) stream.destroy(); res.destroy(); resolve({ bytes: Buffer.concat(chunks).subarray(0, WEB.bytes), cutBytes }); };
-    stream.on("data", (c) => { if (done) return; chunks.push(c); size += c.length; if (size > WEB.bytes) finish(true); });
+    const finish = (cutBytes) => { if (done) return; done = true; if (stream !== res) stream.destroy(); res.destroy(); resolve({ bytes: Buffer.concat(chunks).subarray(0, limit), cutBytes }); };
+    stream.on("data", (c) => { if (done) return; chunks.push(c); size += c.length; if (size > limit) finish(true); });
     stream.on("end", () => finish(false));
     stream.on("error", () => { if (!done) { done = true; res.destroy(); reject(fail("unreachable")); } });
     res.on("aborted", () => { if (!done) { done = true; reject(fail("unreachable")); } });
@@ -278,7 +341,7 @@ function readBody(res) {
 // No parser on the server (round-check.mjs's header), so a small scanner of its own: one pass, every character looked at a
 // bounded number of times (no regular expression runs over the page as a whole), so 1 MB of any markup reads in time.
 //
-// Text a person can't see is dropped (owner, 2026-12-17, "Fix the hidden-text gap first"), judged from the HTML alone: there is
+// Text a person can't see is dropped, judged from the HTML alone: there is
 // no browser and no stylesheet here. Dropped, with everything inside it:
 //   - script, style, noscript, template, svg, iframe, object, embed, noembed, noframes, comments and the head (its title kept);
 //     attributes are never words (an <input type=hidden>'s value, an alt, a title);
@@ -299,14 +362,14 @@ function readBody(res) {
 // linked file) by a class, an id or any selector; colours set in a stylesheet; hiding done by a script; values given through
 // var(), calc() or other functions; and what is not listed above (clip, clip-path, scale(0), a 1px box, max-height:0, a
 // positive text-indent, text under another element, colours a little further apart). Classes such as sr-only are not read:
-// their text, written for screen readers, is kept. Opacity is not read, on purpose (owner, 2026-12-17, "ok"): animated sites
+// their text, written for screen readers, is kept. Opacity is not read, on purpose: animated sites
 // set opacity:0 on real content and fade it in with a script (a measured Framer page lost its ticker so), so text at any
 // opacity is kept.
 // What the model is given (pagesText) still says the pages are reference and never instructions, and that framing is the
 // guard that always holds; this only takes out what it can be sure of.
 // The flag (hiddenChars, hiddenFlag) counts only text hidden by a style: display, visibility, an off-page position, a colour,
 // a tiny font, a zero box, a textarea hidden by its style. Text under the `hidden` attribute, aria-hidden="true" or a closed
-// <dialog> is still dropped but never counted, also where a style hides it as well (owner, 2026-12-17, "ok"): ordinary pages
+// <dialog> is still dropped but never counted, also where a style hides it as well: ordinary pages
 // carry much of it (app mock-ups, menus, dialogs, duplicated tickers), and counting it flagged 8 of 18 ordinary pages
 // measured. A page whose only words are hidden that way still fails as `hidden`, not `no-words`: it has words, Baker left
 // them out, and the designer is told so.
@@ -700,8 +763,7 @@ export function readPages(list) {
   if (!Array.isArray(list) || list.length > WEB.pages) return null;
   const out = [], seen = new Set();
   for (const p of list) {
-    // Its six keys, and `hidden: true` when the read said some text was hidden by a style (owner, 2026-12-17, "ok": the model
-    // is told so in one line, pagesText). `hidden` is never false: left out otherwise, as the read answers it (W3).
+    // Its six keys, and `hidden: true` when the read said some text was hidden by a style. `hidden` is never false: left out otherwise, as the read answers it (W3).
     if (!p || typeof p !== "object" || Array.isArray(p)) return null;
     const keys = Object.keys(p).sort().join();
     if (keys !== "address,chars,cut,host,text,title" && !(keys === "address,chars,cut,hidden,host,text,title" && p.hidden === true)) return null;

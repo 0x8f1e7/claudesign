@@ -1,9 +1,8 @@
-// Making a picture with ChatGPT through Codex (PLAN.md, “Making an image with the ChatGPT model”, owner 2026-12-22, “Use Codex”;
-// ux: image-making-ux-2026-12-22.md). The pure part: the limits, the check of the designer's words and of the one reference
+// Making a picture with ChatGPT through Codex. The pure part: the limits, the check of the designer's words and of the one reference
 // picture, the words for each refusal, and what Codex is told. No network, no spawn: the route is dev-server.mjs's
 // /api/picture, and the run is its own call (not models.mjs runCodex: that one is read-only, schema-bound and takes no picture).
 //
-// What Codex is given (PLAN §2): Baker's fixed instruction, the designer's words, and at most one reference picture, copied into
+// What Codex is given: Baker's fixed instruction, the designer's words, and at most one reference picture, copied into
 // the run's own empty folder. Nothing of a screen, a chat, a brief or a design system.
 
 import zlib from "node:zlib";

@@ -101,7 +101,36 @@ export const modelsOffError = () => Object.assign(new Error("models off"), { rea
 /** The guarded spawn of a model program (claude, codex, ant): throws models-off instead of starting a real one. */
 export function modelSpawn(name, bin, args, opts) {
   if (programOff(bin, name)) throw modelsOffError();
+  // Claude Code keeps no session folder of a call Baker starts (~/.claude/projects): nothing in Baker resumes one. Only where the version is known and has the flag; otherwise the call is as before.
+  if (name === "claude" && args[0] === "-p" && !args.includes("--no-session-persistence") && knowsNoPersistence(bin)) args = ["-p", "--no-session-persistence", ...args.slice(1)];
   return spawn(bin, args, opts);
+}
+/** `--no-session-persistence` (print mode): on Claude Code 2.1.353, the version it was proven on (its `--help`, 2026-12-26). */
+export const NO_PERSISTENCE_SINCE = [2, 1, 353];
+const pathVersions = new Map();
+/** The version of the Claude Code program bin runs, read from where it is installed and never by starting it: a “versions” folder
+ *  in its real path (versions/2.1.353/… or versions/bundles/2.1.353@…/…), or the package.json beside it (or one folder up) when its
+ *  name is Claude Code's. [x, y, z], or null when none of these says it. Cached by the real path and its change time. */
+export function claudeVersionOf(bin) {
+  try {
+    let found = bin;
+    if (!bin.includes("/")) found = (process.env.PATH || "").split(path.delimiter).filter(Boolean).map((d) => path.join(d, bin)).find((p) => { try { fsSync.accessSync(p, fsSync.constants.X_OK); return fsSync.statSync(p).isFile(); } catch { return false; } });
+    if (!found) return null;
+    const real = fsSync.realpathSync(found), key = `${real}|${fsSync.statSync(real).mtimeMs}`;
+    if (pathVersions.has(key)) return pathVersions.get(key);
+    const parts = real.split(path.sep), at = parts.lastIndexOf("versions"), X = /^(\d+)\.(\d+)\.(\d+)(?:@|$)/;
+    let v = null;
+    if (at >= 0) { const m = X.exec(parts[at + 1] || "") || (parts[at + 1] === "bundles" ? X.exec(parts[at + 2] || "") : null); if (m) v = m.slice(1, 4).map(Number); }
+    if (!v) for (const dir of [path.dirname(real), path.dirname(path.dirname(real))]) {
+      try { const pkg = JSON.parse(fsSync.readFileSync(path.join(dir, "package.json"), "utf8")); const m = pkg?.name === "@anthropic-ai/claude-code" && typeof pkg.version === "string" ? /^(\d+)\.(\d+)\.(\d+)/.exec(pkg.version) : null; if (m) { v = m.slice(1, 4).map(Number); break; } } catch {}
+    }
+    pathVersions.set(key, v);
+    return v;
+  } catch { return null; }
+}
+export function knowsNoPersistence(bin) {
+  const v = claudeVersionOf(bin), [a, b, c] = NO_PERSISTENCE_SINCE;
+  return !!v && (v[0] - a || v[1] - b || v[2] - c) >= 0;
 }
 /** The guarded fetch to a model host: rejects with models-off instead of leaving this computer. */
 export const modelFetch = (url, init) => (hostOff(String(url)) ? Promise.reject(modelsOffError()) : fetch(url, init));
@@ -632,7 +661,7 @@ function codexProgram() {
   return !c.installed ? { status: "not-installed", reason: "codex-not-installed", checkedAt: at } : c.signedIn === null ? { status: "unknown", reason: "check-failed", checkedAt: at }
     : !c.signedIn ? { status: "signed-out", reason: "codex-signed-out", checkedAt: at } : { status: "ready", reason: null, checkedAt: at };
 }
-/** Codex as “Make a picture…” needs it (PLAN.md, “Making an image with the ChatGPT model”): null when it is installed and signed
+/** Codex as “Make a picture…” needs it: null when it is installed and signed
  *  in with a ChatGPT account, else the reason (models-off, codex-not-installed, codex-signed-out, signed-in-with-key, failed).
  *  A picture uses the plan, never a key, so a key sign-in refuses (ux §1, reason 4). Asked fresh when the state doesn't know
  *  or is older than 8 seconds (as the Site's own check): a sign-out in Terminal since is said before a run, not after it. */
@@ -864,7 +893,7 @@ export function claudeIdentity() {
   return { installed: c.installed, signedIn: c.signedIn, ...(c.installed ? { email: c.email, organization: c.organization, plan: c.plan, canPublish: c.canPublish } : {}) };
 }
 
-// ── MS-2: which Claude account (PLAN.md, "MS-2, scoped: which Claude account"; owner, 2026-12-15, "take all five") ──
+// ── MS-2: which Claude account ──
 // Baker keeps, beside a file's canvas (artifact.json) and a design system's artifact (source.json), the account that last
 // synced, pulled, published or updated it: never its email, only a one-way fingerprint of it, so a zipped, shared or exported
 // file names nobody. The account is Claude Code's own `auth status` (checkClaude), never a token, a cookie, a ~/.claude file
@@ -1099,11 +1128,10 @@ function runClaude(provider, { system, input, schema, cwd, seconds, usd, onAbort
   });
 }
 
-// ── Web research: Claude Code with WebSearch and nothing else (PLAN.md "Web research, phase 2"; M4, M5) ─────────────────────
+// ── Web research: Claude Code with WebSearch and nothing else ─────────────────────
 // One call per question, the designer's own act ("Search the web…"). It holds nothing from the file: the bare question on stdin,
 // an empty folder made for the call (the caller's), no --add-dir, no MCP, no settings, and none of Baker's own environment
-// (BAKER_*: the files folder's path, among others). It is plain Claude Code: its own default system prompt, no schema (PLAN
-// "Decision: drop the research prompt and schema", owner 2026-12-20 "Yes, drop it"); Baker adds only the tool, budget and time.
+// (BAKER_*: the files folder's path, among others). It is plain Claude Code: its own default system prompt, no schema; Baker adds only the tool, budget and time.
 // The tools are checked in the stream's first line, on every call: anything but these and the call is stopped and its answer
 // never used (F6).
 /** The built-ins a research call may list (its `system/init` tools). EndConversation is there unless the list is empty (Docs
@@ -1309,7 +1337,7 @@ async function runCodex(provider, { system, input, schema, cwd, seconds, onAbort
     // Codex is an agent: it is held to its read-only sandbox, in a folder that holds nothing but the
     // schema, and told to answer once. The instructions and the material go in on stdin ("-"). --ignore-user-config
     // leaves out the person's own Codex settings and MCP servers (lean, as Claude's --strict-mcp-config --setting-sources "");
-    // the sign-in stays (PLAN.md, the ChatGPT Site real run, 2026-12-06).
+    // the sign-in stays.
     const child = modelSpawn("codex", codexBin(), ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ignore-user-config", "--output-schema", schemaFile,
       ...(provider.model !== "default" ? ["--model", provider.model] : []), "-"], { cwd, stdio: ["pipe", "pipe", "pipe"] });
     const chunks = []; let size = 0;

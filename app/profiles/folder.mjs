@@ -9,8 +9,7 @@
 //   <profiles>/<id>/baker.json                   only what Baker needs and the layout has no place for
 //
 // So the files of a system made by Claude (or read out of its artifact) are used as they are, and
-// a system made here can go back out. Why this layout, and what each file is: PLAN.md, "Own
-// design systems". baker.json: { devices, layerPrefix, standIn, rules, frameVars, previewNotes, components: { <Name>: { rootClass } } }.
+// a system made here can go back out. baker.json: { devices, layerPrefix, standIn, rules, frameVars, previewNotes, components: { <Name>: { rootClass } } }.
 //
 // Everything in the folder is data from the system's author: each field is checked, nothing is
 // run by the server, only the files named below are served, and a component's preview page is
@@ -76,7 +75,7 @@ const REMOTE_IMPORT = /@import\s+(?:url\(\s*(?:"(?:https?:)?\/\/[^"]*"|'(?:https
 const REMOTE_URL = /url\(\s*["']?(?:https?:)?\/\//i;
 // A system's font files reach Baker's frames (opaque origin, so "null" is allowed) only at an address with this per-run key in
 // it, written into its stylesheets as they are served: a page that is not Baker's cannot read them at their plain address
-// (owner, 2026-12-15, "yes, secret address with the frame lock"). Its own key, never the page's token (dev-server.mjs TOKEN);
+//. Its own key, never the page's token (dev-server.mjs TOKEN);
 // it changes at every start and is never written to a file, a save, an export or a sync (D3).
 const FONT_KEY = crypto.randomBytes(16).toString("hex");
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\\/]/g, "\\$&");

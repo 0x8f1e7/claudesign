@@ -1,9 +1,7 @@
-// The one busy state of Baker's controls (owner, 2026-12-05: "no loading state to tell user that the process is under
-// processing"; PRINCIPLES F5; ux spec item 12). Every action that waits on the server or a model goes through whileBusy:
+// The one busy state of Baker's controls. Every action that waits on the server or a model goes through whileBusy:
 // - at the press, the control is busy (aria-busy only, never disabled or aria-disabled, so it keeps the focus and its ring: F2)
 //   and its width is held; a second press does nothing (the press guard below). A field is read-only meanwhile; a select is
-//   disabled, the one exception, as nothing else stops a native list from opening (shell-connect-agent-spec.md §4, "Busy keeps
-//   the focus": the owner's ruling of 2026-12-15, agreed with Canvas);
+//   disabled, the one exception, as nothing else stops a native list from opening;
 // - after 180 ms, the delay of the bar under the top bar (styles.css #busy), so a fast answer shows nothing, a 12 px spinner:
 //   before the "…ing" label on a text button, in place of the icon on an icon button, over the right end of a field;
 // - a spinner once shown stays at least 300 ms (owner, 2026-12-07, an addition to F5), so a borderline answer never flashes;

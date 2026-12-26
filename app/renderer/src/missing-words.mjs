@@ -52,7 +52,7 @@ export function kindsSaid(entries, screen, opens = false) {
   const ok = (kind) => (entries || []).filter((m) => m?.kind === kind && kindEntryOk(m) && componentShown(m));
   const change = ok("change"), held = ok("held"), text = [], lines = [];
   const inIt = () => (opens && !text.length ? "on the Site" : "in it"), ofIt = () => (opens && !text.length ? "of the Site" : "of it");
-  // The file's design system missing (kind "system", first in the header; ux, shell-train-words.md, 2026-12-23): “the export”,
+  // The file's design system missing: “the export”,
   // or “the Site” when the sentence opens the Site's line.
   const lost = (entries || []).find((m) => m?.kind === "system");
   if (lost) {

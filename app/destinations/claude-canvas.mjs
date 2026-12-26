@@ -1,6 +1,6 @@
 // The Claude canvas as one of Share's destinations. It wraps what Baker already does (dev-server.mjs: "A file as a Claude
 // Design canvas", syncCanvas, artifact.json) and changes none of it: the same sync, record, pull, comments and words. What
-// it adds is the job Share can follow (PRINCIPLES F5, F6): a sync done in a Terminal window is seen to end when Baker's
+// it adds is the job Share can follow: a sync done in a Terminal window is seen to end when Baker's
 // own command records it, or to stop when the window's Claude Code is gone, or to run out of time, each said.
 
 import { windowAlive } from "./index.mjs";

@@ -31,6 +31,8 @@ const SHELL = `<!doctype html>
 
 const PROMPT_RULES = `These screens are plain HTML with no design system behind them.
 - Write clean, semantic HTML. The screen has no stylesheet of its own: put styles in a <style> element inside the screen's root element, or inline.
+- Set the look yourself, from the request, any attachment and the screens and components already in the file, and keep it the same on every screen of the file.
+- Draw icons as inline SVG; a photo or logo you were not given is a labelled placeholder box.
 - Design for the screen size given in the request.
 - Write copy in the language of the instruction.`;
 

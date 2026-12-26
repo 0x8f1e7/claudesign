@@ -212,7 +212,7 @@ export function runsCode(html, { allowShellScript = false } = {}) {
   return false;
 }
 
-// ── The text rule (#39's server side, decision 1; owner, 2026-12-15, "take all three") ──
+// ── The text rule ──
 // The server has no parser, so it cannot run the round check (round-check.mjs). It holds a screen unless it can be sure from
 // the text alone that no save and open can turn text into markup. One rule for page and server: the page's roundCheck holds
 // whatever this holds ("unsure"), so a screen the server refuses always shows the page's card with its working button.
@@ -386,7 +386,7 @@ export function quietCode(text) {
   }).join("\n");
 }
 
-// ── What a model reads as reference (owner, 2026-12-17: "give edits the same quietCode and escape Review already uses … no new behaviour") ──
+// ── What a model reads as reference ──
 // A design system's guidelines, its components' markup, its rules for screens, and a file's own components reach every model
 // call (an edit, several screens, a repair, Review, the brief, a build, the file's chat) only through quietReference, which is
 // Review's rule from before (reviewSafe) for every call:

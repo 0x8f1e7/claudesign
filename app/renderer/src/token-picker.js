@@ -1,6 +1,4 @@
-// Baker's token list, for a field of the Design panel that takes a token other than a colour (owner, 2026-12-05: "user must
-// unlink the variable to edit the value … if there is no var, replace the unlink button with the 'select var' button"; ux
-// spec item 3). The colour picker's card without its tabs: a search, then the design system's tokens for that property, each
+// Baker's token list, for a field of the Design panel that takes a token other than a colour. The colour picker's card without its tabs: a search, then the design system's tokens for that property, each
 // with its value here, the one bound ticked. It knows no layer and no edit: it says which token was chosen, and the page
 // writes it (one undo step) and puts the keyboard on the field's chip. Colours keep their own picker's Tokens tab.
 //

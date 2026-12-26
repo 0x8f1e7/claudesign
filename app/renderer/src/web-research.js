@@ -1,7 +1,5 @@
 // “Search the web…”: a question the designer types, answered by one search Claude Code runs with WebSearch and nothing else,
-// holding nothing from the file (web access, phase 2; PLAN.md "Web research, phase 2", the owner’s “take all” of 2026-12-16;
-// spec-web-research.md §1–§10, its eight questions decided as recommended, “take all”, 2026-12-16; PRINCIPLES M1’s clause, M3,
-// M4, M5, D10). The server’s side is /api/web/search and app/web-research.mjs.
+// holding nothing from the file. The server’s side is /api/web/search and app/web-research.mjs.
 //
 // Why a module of its own beside web-pages.js, not more of it: a page is read by Baker and lives in the composer only; an answer
 // is a model run that lives in the chat (its progress block and its card) and goes into the composer only by Add to request.
@@ -469,6 +467,9 @@ export function webResearch(deps) {
     if (fresh.length) deps.changed();
     return { send: sendOf(list), shown: shownOf(list), back: fresh, list };
   }
+  /** A file has another address, or went to the Trash: its open question’s answers go with it (as app.js’s ask.open). */
+  function moved(from, to) { if (talk.has(from)) { talk.set(to, talk.get(from)); talk.delete(from); } }
+  function gone(test) { for (const ref of [...talk.keys()]) if (test(ref)) talk.delete(ref); }
   /** The answers a request’s body carries: each card says “Sent with a request.” (§4.3). Not at take(): a quick start takes the
    *  composer’s answers and sends none of them. */
   function sent(t) {
@@ -477,10 +478,12 @@ export function webResearch(deps) {
   /** A request not sent puts its answers back, before any added since, up to the limit; one already there is not doubled. */
   function restore(t) {
     const back = (t?.back || []).filter((it) => it.m.card && !items.some((x) => x.m === it.m));
-    if (!back.length) return;
+    if (!back.length) return 0;
+    const room = Math.max(0, LIMITS.items - deps.total());
     for (const it of back) it.m.sentWith = false;
-    items.unshift(...back.slice(0, Math.max(0, LIMITS.items - deps.total())));
+    items.unshift(...back.slice(0, room));
     deps.changed();
+    return Math.max(0, back.length - room);
   }
   /** The answers in the designer’s message (§4.5), after its pages: not pressable. */
   const pills = (list) => (Array.isArray(list) ? list : []).filter((r) => r && typeof r.question === "string" && r.question).map((r) => {
@@ -503,6 +506,6 @@ export function webResearch(deps) {
     openField, closeField, chips: () => items.map((it) => it.node), field: () => (fieldOpen ? block : null), fieldNodes: () => [block, ...items.map((it) => it.node)],
     rowOff: () => searchOff({ unavailable, total: deps.total() }), count: () => items.length, waiting: () => !!wait,
     typed: () => fieldOpen && !!input.value.trim(), // a question typed and not yet searched
-    take, sent, restore, pills, message, kept: keptOf, paintCards, cards: () => cards.size,
+    take, moved, gone, sent, restore, pills, message, kept: keptOf, paintCards, cards: () => cards.size,
   };
 }

@@ -190,8 +190,7 @@ function bodyFromMarkup(markup) {
 }
 const asPage = (markup) => `<!doctype html>\n<html><head></head><body>${markup}</body></html>`;
 
-// ── A design system's components as linked instances (canvas-ds-library-contract.md, owner 2026-12-20, "yes to all, take the
-// recommendations"). The main is the system's own markup (1A); a file keeps a copy of each it took, in design.bake (2A, D6).
+// ── A design system's components as linked instances. The main is the system's own markup (1A); a file keeps a copy of each it took, in design.bake (2A, D6).
 const COMPONENT_NAME = /^[A-Za-z][A-Za-z0-9]{0,39}$/; // folder.mjs's COMPONENT: a system's own names (D1)
 const COPY_MAX = 256 * 1024; // a preview's own limit (folder.mjs LIMITS.preview)
 /** A main's version: its markup's hash (a system's release can be missing, folder.mjs). Any byte changed is a new one. */
@@ -488,3 +487,114 @@ export function onlyCopyChanges(before, after, { names = new Map(), links = new 
   if (blank(before, a) !== blank(after, b)) return false;
   return a.every((x, i) => { const y = b[i]; if (y.kind !== x.kind) return false; if (y.raw === x.raw) return true; const to = copyOf(x, { names, links }); return to != null && y.raw === to; });
 }
+
+// ── A model's markup of the file's design system's components, as linked instances. The model writes the system's markup as its README tells it; Baker
+// finds a component in it by structure, with no model call (M1): an element with its main's top tag and root class (both read from
+// the system, D1), walked child by child against the main as “Replace with component…” walks a layer (instances.js asInstanceOf).
+// What differs is kept as the instance's own changes (C23). One that can't be linked without changing what it shows (a part with no
+// place in the main, a part of the main it left out, other words where the main takes none) stays as written, plain layers, and is
+// named (D4, F6). An instance written by the model, or one inside one, is left as it is.
+const quietText = (s) => String(s).replace(/\s+/g, " ").trim();
+const ownAttrsOf = (el) => el.attributes.filter((a) => a.name !== "data-layer" && !a.name.toLowerCase().startsWith("data-bk-")).map((a) => `${a.name}=${a.name === "class" ? el.classList.slice().sort().join(" ") : a.value}`).sort().join("\n");
+/** Whether two elements show the same: tag, own attributes (class by name), text and elements inside, in order; white space between elements aside. */
+function showsSame(a, b) {
+  if (a.localName !== b.localName || ownAttrsOf(a) !== ownAttrsOf(b)) return false;
+  const ka = a.children, kb = b.children;
+  if (ka.length !== kb.length) return false;
+  if (!ka.length) return quietText(a.textContent) === quietText(b.textContent);
+  const words = (el) => quietText(el.childNodes.filter((n) => n.nodeType === 3).map((n) => n.data).join(" "));
+  return words(a) === words(b) && ka.every((c, i) => showsSame(c, kb[i]));
+}
+/**
+ * markup: a model's answer (an element, a fragment or a screen's root). mains: [{ name, markup, rootClass }], each component of the
+ * file's system that can be linked, at the version the file draws it from (its copy when it has one). before: markup already on the
+ * screen before the call, each element's outerHTML with its white space made one (an edit's plain copies stay as they are). rule: the
+ * system's layer rule. editedTop: the answer's top element is the layer the call edited (a layer's answer, a screen's change), so
+ * never new. → { html (the same string when nothing changed), linked: [name], plain: [name] }.
+ */
+export function linkSystemParts(markup, { mains = [], before = new Set(), rule = {}, known = new Set(), editedTop = false } = {}) {
+  const none = { html: markup, linked: [], plain: [], unknown: [] };
+  if (typeof markup !== "string" || !markup) return none;
+  const read = mains.map((m) => { const body = bodyFromMarkup(m.markup), top = body.children[0]; return top && typeof m.rootClass === "string" && top.classList.includes(m.rootClass) ? { ...m, body, tag: top.localName } : null; }).filter(Boolean);
+  if (!read.some((m) => markup.includes(m.rootClass)) && !markup.includes(INSTANCE)) return none;
+  L.useLayerRule(rule.layers, rule.standIn);
+  const doc = docOf(), body = new Element_(doc, "body");
+  readInto(doc, body, markup);
+  const put = [], linked = [], plain = [], unknown = [];
+  // An element already on the screen before the call stays as it is, even when the call changed it: its whole markup as it was; the
+  // edited layer itself (editedTop: the answer's top element); its layer id, when it has one; with none, the same component at the
+  // same place among its siblings under the same layer. Only what the model added is linked.
+  const wasThere = (c, fits) => {
+    if (before.has(quietText(c.outerHTML)) || (editedTop && c.parentElement === body)) return true;
+    const id = c.getAttribute("data-layer");
+    if (id) return !!before.ids?.has(id);
+    // Without an id: new only when that component has more copies under that layer than before and its place among its siblings
+    // held none of them before; anything else is an old one, moved or changed (in doubt, plain).
+    const counted = (root) => { let n = 0; const go = (el) => { for (const x of el.children) { if (!x.getAttribute("data-layer") && x.classList.includes(root) && layerAbove(x, body) === layerAbove(c, body)) n++; go(x); } }; go(body); return n; };
+    return fits.some((m) => { const k = `${layerAbove(c, body)}|${m.rootClass}`, had = before.counts?.get(k) || 0; return had > 0 && (counted(m.rootClass) <= had || before.places?.has(`${k}|${placeOf(c)}`)); });
+  };
+  const walk = (el) => {
+    for (const c of el.children) {
+      if (c.hasAttribute(INSTANCE)) {
+        // A placeholder the model wrote (empty, never filled): one naming a system component is the system's, and filled from its
+        // main as Insert's; one naming the file's own component is left to the file's fill; one naming neither is never left
+        // empty: a plain layer that shows its name, said (F6, W3). Any other instance, and what is inside it: as it is.
+        if (!isPlaceholder(c) || before.has(quietText(c.outerHTML))) continue;
+        const name = c.getAttribute(INSTANCE), src = c.getAttribute(SRC), m = read.find((x) => x.name === name);
+        if (m && (src === "system" || (src == null && !known.has(name)))) {
+          if (src == null) { const at = c.attrs.findIndex((a) => a.name === INSTANCE), el2 = c.cloneNode(true); el2.attrs.splice(at + 1, 0, { name: SRC, value: "system" }); el2.raw = null; put.push([c, el2]); }
+          linked.push(name);
+        } else if (!(src == null && known.has(name))) {
+          const el2 = c.cloneNode(false);
+          el2.attrs = el2.attrs.filter((a) => !a.name.toLowerCase().startsWith("data-bk-"));
+          el2.append(doc.createTextNode(String(name).slice(0, 40)));
+          put.push([c, el2]); unknown.push(String(name).slice(0, 40));
+        }
+        continue;
+      }
+      const fits = read.filter((m) => m.tag === c.localName && c.classList.includes(m.rootClass));
+      if (fits.length && !wasThere(c, fits)) {
+        // Every component it can be without changing what it shows; of several, only one clearly the closest (the fewest changes of
+        // its own): a tie stays as written, since a wrong link is worse than none.
+        const can = [];
+        for (const m of fits) {
+          const got = I.asInstanceOf(c, m.body, m.name);
+          if (!got.lost && showsSame(got.el, c)) can.push({ el: got.el, name: m.name, size: (got.el.getAttribute(OVERRIDES) || "").length });
+        }
+        can.sort((a, b) => a.size - b.size);
+        const made = can.length === 1 || (can.length > 1 && can[0].size < can[1].size) ? can[0] : null;
+        if (made) {
+          const at = made.el.attrs.findIndex((a) => a.name === INSTANCE);
+          made.el.attrs.splice(at + 1, 0, { name: SRC, value: "system" }); made.el.raw = null; // right after data-bk-instance, as Insert writes it (contract §2)
+          put.push([c, made.el]); linked.push(made.name); continue;
+        }
+        plain.push(fits[0].name); // as written, and said: walked on, a part inside it may still be one
+      }
+      walk(c);
+    }
+  };
+  walk(body);
+  if (!put.length) return { ...none, linked, plain, unknown };
+  let out = markup;
+  for (const [c, el] of put.sort(([a], [b]) => b.from - a.from)) out = out.slice(0, c.from) + el.write(escDrawn) + out.slice(c.to);
+  return { html: out, linked, plain, unknown };
+}
+/** Each element of markup, its outerHTML with its white space made one: what linkSystemParts leaves as it is in an edit. */
+export function elementsIn(markup) {
+  const out = new Set();
+  if (typeof markup !== "string" || !markup) return out;
+  const doc = docOf(), body = new Element_(doc, "body");
+  readInto(doc, body, markup);
+  // Beside each element's whole markup, what finds it again once a call changed it (the coordinator, 2026-12-26: a plain copy that was
+  // there stays plain when the call changes it too): its layer id, and, for one with none, its classes under the nearest layer.
+  out.ids = new Set(); out.counts = new Map(); out.places = new Set();
+  const walk = (el) => { for (const c of el.children) { out.add(quietText(c.outerHTML)); const id = c.getAttribute("data-layer");
+    if (id) out.ids.add(id); else for (const cls of c.classList) { const k = `${layerAbove(c, body)}|${cls}`; out.counts.set(k, (out.counts.get(k) || 0) + 1); out.places.add(`${k}|${placeOf(c)}`); }
+    walk(c); } };
+  walk(body);
+  return out;
+}
+/** el's place among its parent's elements. */
+const placeOf = (el) => (el.parentNode?.children || []).indexOf(el);
+/** The layer id of the nearest element above el that has one, up to top (not included); "" with none. */
+function layerAbove(el, top) { for (let p = el.parentElement; p && p !== top; p = p.parentElement) { const id = p.getAttribute("data-layer"); if (id) return id; } return ""; }

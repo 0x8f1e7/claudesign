@@ -2,7 +2,7 @@
 :root {
   --canvas: #f5f5f5; --panel: #ffffff; --line: #e6e6e6; --field: #f5f5f5; --hover: #f5f5f5;
   --text: #1e1e1e; --text-2: #00000099; --text-3: #00000080; --accent: #0d99ff; --accent-bg: #e5f4ff; --component: #9747ff; --placeholder: #e6e6e6; --proto: #a45700;
-  /* 4a.3 (owner, 2026-12-14, “Yes, build it”): a destructive control is red (F13), the same fill in both themes under a white label;
+  /* 4a.3: a destructive control is red (F13), the same fill in both themes under a white label;
      a labelled primary fill and blue text are darker than --accent, which stays for send circles, rings, outlines, borders, dots and bars. */
   --danger: #cf222e; --danger-hover: #ba1f29; --danger-pressed: #a61b25; --danger-text: #cf222e; --danger-text-hover: #ba1f29; --danger-text-pressed: #a61b25;
   --accent-fill: #0a78cc; --accent-fill-hover: #0a72c4; --accent-fill-pressed: #086fbd; --accent-text: #086fbd;
@@ -14,7 +14,7 @@
     --text: #ffffff; --text-2: #ffffffb3; --text-3: #ffffff80; --accent: #0d99ff; --accent-bg: #0d99ff40; --component: #9747ff; --placeholder: #2c2c2c; --proto: #ffb44d;
     --danger-text: #ff8a85; --danger-text-hover: #ffa8a4; --danger-text-pressed: #ffb3b0; --accent-text: #51b6ff;
     /* Dark blue text is #0d99ff's hue made lighter, the least that reaches 4.5:1 on the blue tint over the prompt's field (4.53)
-       and over the panel (5.19): the scope chips and the token chip (owner, 2026-12-19, "ok"). */
+       and over the panel (5.19): the scope chips and the token chip. */
   }
 }
 * { box-sizing: border-box; }
@@ -85,8 +85,7 @@ aside { background: var(--panel); overflow-y: auto; }
 #edit-pane section:first-child { flex: 0 1 auto; max-height: 40%; }
 #edit-pane section:last-child { flex: 1; border-bottom: 0; }
 #right { grid-area: right; border-left: 1px solid var(--line); }
-/* The panel is controls, not text (owner, 2026-12-05: "there is a background behind the section title"; it was a text
-   selection after a triple-click or ⌘A, and aside h2's own box). Design selects nothing as text; Inspect's values stay
+/* The panel is controls, not text. Design selects nothing as text; Inspect's values stay
    selectable to copy, its titles and labels do not; a field keeps its own selection. */
 #right[data-tab="inspect"] { user-select: text; -webkit-user-select: text; }
 #right h2, #right .lbl, #right .row > span:first-child, #right #inspector-tabs { user-select: none; -webkit-user-select: none; }
@@ -799,7 +798,7 @@ input[type="text"], textarea, select { border-radius: 8px; }
 html[data-shell="mac"]:not([data-fullscreen]) #toolbar { padding-left: 86px; }
 html[data-shell="mac"] #toolbar { cursor: default; }
 
-/* ── Size (owner, 2026-11-30: "the overall UI is so small"). Everything but the canvas is drawn 14% larger: text, fields,
+/* ── Size. Everything but the canvas is drawn 14% larger: text, fields,
    buttons, spacing together, so nothing is retuned one rule at a time. The canvas itself is not scaled (its own
    arithmetic is in screen pixels); what floats on it is scaled from the inside, so where it sits is not. */
 :root { --ui: 1.14; --bar: 46px; }
@@ -817,8 +816,7 @@ select { appearance: none; -webkit-appearance: none; padding-right: 24px !import
   background-repeat: no-repeat; background-position: right 8px center; background-size: 10px 10px; }
 select:hover { background-color: var(--hover); } select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-/* Scroll bars: Baker's own, over the content (owner, 2026-12-05: "scroll bar should be placed in the front of the bar and not
-   create more space"). A styled bar of the system's is a classic one in Chrome and in WebKit and always takes its width, so
+/* Scroll bars: Baker's own, over the content. A styled bar of the system's is a classic one in Chrome and in WebKit and always takes its width, so
    the system's is hidden on every scroller, and scrollbars.js draws one thin thumb over the right edge of the area that is
    scrolled or pointed at. Its sizes are the interface's pixels times the area's zoom (--z, set by scrollbars.js). */
 * { scrollbar-width: none; }
@@ -850,7 +848,7 @@ select:hover { background-color: var(--hover); } select:focus-visible { outline:
 #right .note, #right .empty { color: var(--text-3); line-height: 17px; }
 #right .metrics { gap: 6px 8px; } #edit-pane .item { border-radius: 6px; margin: 0 6px; }
 
-/* The hand start (4b.1; owner, 2026-12-15, "Yes to both"): two equal buttons under the box, the look of the system page's
+/* The hand start: two equal buttons under the box, the look of the system page's
    actions. The grid's two equal columns take the widest label, "Start with an empty screen", so neither width changes with
    the way or readiness (L1, F11); readiness changes only which one is filled. The hint keeps two lines' room. */
 .start .start-row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; align-self: center; }
@@ -1541,7 +1539,7 @@ dialog .ready { margin: 0 0 10px; color: var(--text); font-weight: 500; }
 #right .fig .fld.pick::after { content: ""; position: absolute; right: 9px; top: 11px; width: 4px; height: 4px; border: solid var(--text-3); border-width: 0 1.25px 1.25px 0; transform: rotate(45deg); pointer-events: none; }
 #right .fig .fld .auto { all: unset; flex: none; padding: 0 4px; border-radius: 4px; color: var(--text-3); font-size: 11px; cursor: default; }
 #right .fig .fld .auto:hover { color: var(--text); } #right .fig .fld .auto[aria-pressed="true"] { color: var(--accent-text); }
-/* A colour row is a grid (owner, 2026-12-05: "on the color fields, make the opacity stay at the right"): the swatch, the
+/* A colour row is a grid: the swatch, the
    name or hex in the room left, a hairline, the opacity, 36px at the field's right edge whatever the name's width. Detach
    sits over the name cell's right end. */
 #right .fig .fld.color { display: grid; grid-template-columns: 14px minmax(0, 1fr) 1px 36px; gap: 8px; align-items: center; }
@@ -1774,8 +1772,8 @@ body[data-view="editor"][data-chrome="hidden"] #zoom { transform: none; }
    not look like a field (ux review, 2026-12-05). */
 #right .row input[type="text"][readonly], #right .row input[type="text"][readonly]:hover, #right .row input[type="text"][readonly]:focus { background-color: transparent; border-color: transparent; color: var(--text-2); cursor: default; }
 
-/* ── Share: Publish to (2026-12-06, the ux-designer's spec "Share → a ChatGPT Site"). Every destination the server lists is
-   one entry of one card, in its order; each has its own status line, and its buttons show busy (PRINCIPLES F5) through
+/* ── Share: Publish to. Every destination the server lists is
+   one entry of one card, in its order; each has its own status line, and its buttons show busy through
    busy.js, as every control: states.css draws it. ── */
 dialog .share-dialog .share-dests-label { padding: 0 2px; color: var(--text-3); font-size: 12px; line-height: 18px; user-select: none; -webkit-user-select: none; }
 dialog .share-dialog .share-dest { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
@@ -1909,7 +1907,7 @@ input.rename-field:focus, input.rename-field:focus-visible { outline: none; box-
 /* §3.2, 5. The limit; §6, the foot's "Out of date". */
 .msg .review-limit { margin: 0; color: var(--text-2); font-size: 12px; line-height: 18px; }
 .msg .foot .review-age { color: var(--text-2); font-size: 11px; line-height: 16px; font-weight: 500; }
-/* R3 (owner, 2026-12-12, "follow your pick"): a review's copy is the foot's last control, the copy row's 24 px button, shown on
+/* R3: a review's copy is the foot's last control, the copy row's 24 px button, shown on
    hover or focus; it overhangs the foot's 22 px by 1 px each way, so the foot keeps its height. */
 #chat .msg .foot .act { width: 24px; height: 24px; margin: -1px 0; }
 
@@ -2016,7 +2014,7 @@ dialog .set-add .field > input[type="checkbox"] { margin: 0; } /* the browsers' 
 .fix-bar .fix-all { flex: none; }
 .fix-bar .fix-all[aria-disabled="true"], .fix-bar .fix-all[aria-disabled="true"]:hover, .fix-bar .fix-all[aria-disabled="true"]:active { background: none; color: var(--text-3); } /* as Fix and Review off (step 2) */
 
-/* ── First run (Claudesign; claudesign-ux-spec.md B2–B3 and "Build", owner 2026-12-15; first-run.js) ─────────────────────
+/* ── First run ─────────────────────
    Its own dialog, #first-run: 480 wide and a fixed 360 tall, so nothing moves between steps or states (L1). A step's content
    crossfades in place, opacity only (F8); the dialog leaves as it came, in reverse. Its words are not selectable (L3). */
 #first-run { width: min(480px, calc(100vw - 48px)); height: min(360px, calc(100vh - 96px)); overflow: hidden; user-select: none; -webkit-user-select: none; }
@@ -2036,14 +2034,14 @@ dialog .set-add .field > input[type="checkbox"] { margin: 0; } /* the browsers' 
 #first-run .fr-card { all: unset; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; height: 56px; padding: 0 12px; border: 1px solid transparent; border-radius: 8px; background: var(--field); color: var(--text); cursor: default; }
 #first-run .fr-card strong { font-size: 12px; line-height: 18px; font-weight: 600; }
 #first-run .fr-card span { color: var(--text-2); }
-#first-run .fr-card:hover:not(:disabled) { background: var(--field-hover); }
-#first-run .fr-card:active:not(:disabled) { background: var(--field-pressed); }
+#first-run .fr-card:hover:not(:disabled, [aria-busy="true"]) { background: var(--field-hover); }
+#first-run .fr-card:active:not(:disabled, [aria-busy="true"]) { background: var(--field-pressed); }
 #first-run .fr-card[aria-checked="true"] { border-color: var(--accent); }
 #first-run .fr-card:disabled span { color: var(--text-3); }
 /* Skip setup: a quiet button at the far left, a tint on hover and press. */
 #first-run .buttons button.fr-skip { margin-right: auto; padding: 0 8px; background: none; color: var(--text-2); }
-#first-run .buttons button.fr-skip:hover:not(:disabled) { background: var(--tint-hover); color: var(--text); }
-#first-run .buttons button.fr-skip:active:not(:disabled) { background: var(--tint-pressed); }
+#first-run .buttons button.fr-skip:hover:not(:disabled, [aria-busy="true"]) { background: var(--tint-hover); color: var(--text); }
+#first-run .buttons button.fr-skip:active:not(:disabled, [aria-busy="true"]) { background: var(--tint-pressed); }
 /* One ring, for the keyboard only (F2): none after a press or at the first focus; WebKit does not count a card reached by ↑↓
    as :focus-visible, so the dialog says a key was pressed. */
 #first-run[data-ring="off"] :focus-visible { outline: none !important; }
@@ -2297,7 +2295,7 @@ dialog .share-foot button[aria-disabled="true"], dialog .share-foot button[aria-
   padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--lift); color: var(--text); user-select: none; -webkit-user-select: none;
   transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out); }
 #checklist[hidden], body:not([data-view="dashboard"]) #checklist { display: none; }
-/* Folded (shell-checklist-overlap-ruling.md §2, owner, 2026-12-20, "ok"): wherever the panel would cover something (a view with
+/* Folded: wherever the panel would cover something (a view with
    content, the new-file page, a dashboard under 1040), it isn't drawn; its row in the sidebar's foot opens it as a popover beside
    the sidebar (240 + the 8 px gap, L4), with the same rise. checklist.js sets data-form from the view and the width. */
 #checklist[data-form="fold"]:not([data-pop]) { display: none; }
@@ -2410,7 +2408,7 @@ div.run-head { cursor: default; }
 #edit-pane .item.layer.drawn > .icon, #edit-pane .item.layer.drawn > .name { color: var(--text-3); }
 
 /* Quitting, closing or reloading the Mac app while changes are saved (shell-quit-save-spec.md §3, 2026-12-14): 520 wide as
-   Delete design system, Quit anyway quiet and red as the Save dialog's Don’t save (F13; PLAN, 2026-12-14: the quiet red, not --proto), a 16 px spinner before the hint.
+   Delete design system, Quit anyway quiet and red as the Save dialog's Don’t save, a 16 px spinner before the hint.
    Its words aren't selectable (L3). */
 #quit-save, #sync-replace { width: min(520px, calc(100vw - 48px)); user-select: none; -webkit-user-select: none; }
 #quit-save .hint { display: flex; align-items: center; gap: 8px; } #quit-save .hint .spin { width: 16px; height: 16px; }
@@ -2616,6 +2614,19 @@ body[data-host] #theme, body[data-host] #device, body[data-host] #device-icon { 
 /* Layers on a design system's component (canvas-ds-edit-spec.md §3.2): the main's icon in the component colour, the page around it quieter. */
 #edit-pane .item.layer.host-main > .icon { color: var(--component); }
 #edit-pane .item.layer.host-page > .icon, #edit-pane .item.layer.host-page > .name { color: var(--text-3); }
+/* An instance that kept its component's layers when a model changed them (canvas-model-change-in-instance-spec.md §1): two lines, always,
+   so no state changes the row's height (L1); its words as a finding's row (select, hover, ring), its button as “Show on the canvas”. */
+.kept-rows { margin: 0; padding: 0; list-style: none; }
+.kept-row { display: flex; align-items: center; gap: 8px; height: 44px; box-sizing: border-box; padding: 4px 6px 4px 10px; border-radius: 6px; list-style: none; }
+.kept-go { all: unset; flex: 1 1 0; min-width: 0; height: 36px; display: flex; flex-direction: column; justify-content: center; cursor: default; }
+.kept-go > span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.kept-name { color: var(--text); font-size: 12px; line-height: 18px; } .kept-is { color: var(--text-3); font-size: 11px; line-height: 16px; }
+.kept-row:not(.gone):hover { background: var(--tint-hover); }
+.kept-row:not(.gone):has(.kept-go:active) { background: var(--tint-pressed); }
+.kept-row:has(.kept-go:focus-visible) { outline: 2px solid var(--ring); outline-offset: -2px; } .kept-go:focus-visible { outline: none !important; } /* the row draws the one ring (F2) */
+.kept-row.gone .kept-name { color: var(--text-3); }
+.kept-row .kept-use { flex: none; height: 24px; padding: 0 6px; color: var(--accent-text); font-size: 11px; line-height: 16px; }
+.kept-row button.kept-use[aria-disabled="true"], .kept-row button.kept-use[aria-disabled="true"]:hover, .kept-row button.kept-use[aria-disabled="true"]:active { background: none; color: var(--text-3); cursor: default; }
 
 /* A request's count beside Send (request-limit.js; ux, 2026-12-23): in the row's free space, so nothing moves (L1); tabular
    digits; --text-3 from 200 under the limit, --proto over it. Before Send in every layout of the composer's row. */

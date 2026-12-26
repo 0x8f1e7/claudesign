@@ -1,5 +1,4 @@
-// Parts a design system's own script draws in the live screen (C15, owner 2026-12-16, "3, both" and "yes to all three";
-// canvas-script-layers-ux.md). They are in no screen's markup, only in its frame: the probe lists them (frames.js, "drawn"),
+// Parts a design system's own script draws in the live screen. They are in no screen's markup, only in its frame: the probe lists them (frames.js, "drawn"),
 // and the page shows them as read-only layers under the layer that holds them. This module is plain data only, no document,
 // so Node can check it (app/check-script-layers.mjs --node).
 //

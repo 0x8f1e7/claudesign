@@ -1,11 +1,10 @@
-// Claudesign's first run (ux spec claudesign-ux-spec.md, B2–B4 and its "Build" section; accepted by the owner 2026-12-15):
+// Claudesign's first run:
 // three steps in a modal dialog over the dashboard, shown once per files folder, in the export only. The server decides
 // whether it is due (GET /api/place's firstRun is "due" only where BAKER_FIRST_RUN=1, which only the export's `npm start`
 // sets) and keeps it done (POST /api/first-run/done, in the files folder's own .baker/setup.json). The page decides the
 // rest: the folder has no file yet, and no other dialog is open (else it waits for that one to close).
 //
-// Nothing here calls a model (M1, M2). Step 3, “Connect your AI” (shell-connect-agent-spec.md §0, §3; PLAN.md, “Connect your
-// agent” in the first run, owner 2026-12-15): Shell's agentRows card with one row, Claude Code, passed in as deps.agentRows. The
+// Nothing here calls a model (M1, M2). Step 3, “Connect your AI”: Shell's agentRows card with one row, Claude Code, passed in as deps.agentRows. The
 // card finds Claude Code on this computer by itself as it mounts (the programs-only check) and acts in place; the step only
 // writes its line from the card's onChange. Without it, a plain line says where to connect later, so the flow never breaks (F7).
 // Every way out (Start designing, Skip setup, Esc, a press on the backdrop, a close by the browser) marks it done once.

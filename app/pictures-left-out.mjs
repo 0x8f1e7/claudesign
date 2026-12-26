@@ -1,5 +1,4 @@
-// The file's own pictures a sync leaves out (PLAN.md, "Pictures a sync leaves out (Model, 2026-12-21)"; owner, 2026-12-21,
-// "Take all"). A picture dropped on the canvas is kept in the file's own assets/ folder and written as a root-relative address
+// The file's own pictures a sync leaves out. A picture dropped on the canvas is kept in the file's own assets/ folder and written as a root-relative address
 // (`/_asset/<name>`, served by its hash as `/_blob/` is; Canvas, 2026-12-21), or, in a screen a model or a paste wrote, as a
 // flat relative `assets/<name>`. The Claude canvas doesn't carry those yet, so a finished canvas sync says which it left out, in
 // one sentence on its result line (F6). Nothing here changes what is sent: the copy keeps the broken picture (D4), and a model is
@@ -16,7 +15,7 @@ import { PICTURE_PATH, PICTURE_NAME } from "./pictures.mjs"; // Canvas's address
 //   Canvas's: /_asset/<name>, root-relative, no host, a name of the store's form (pictures.mjs PICTURE_PATH and PICTURE_NAME,
 //   imported). A whole address only: it starts with the path, and nothing follows the name but a query or fragment.
 //   A model's or a paste's: the file's own folder named relative, assets/<name> or ./assets/<name> (as pictures.mjs's bare form),
-//   any flat name (PLAN.md §9: wider on purpose, since a picture the notice misses is a silent loss, F6).
+//   any flat name.
 // Both name the same file, <file folder>/assets/<name>, so a name is counted once whichever is written. Not /_blob/…, data:, a
 // host, /assets/…, ../assets/…, ds/…, or a deeper path. A query or fragment is not part of the name.
 const FLAT = /^(?:\.\/)?assets\/([^/\\\s"'()<>,?#]+)(?:[?#][^\s"'<>]*)?$/;

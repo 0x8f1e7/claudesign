@@ -1,12 +1,9 @@
-// “Add a web page…”: a web page the designer adds to a request, read by Baker as text (web access, phase 1; PLAN.md "Add a
-// web page: the owner’s answers"; spec-add-a-page.md §1–§10, the owner’s "yes to all" of 2026-12-15 and the ux-designer’s
-// rulings of 2026-12-16; PRINCIPLES M4). One instance per composer: the file’s chat and the design system’s chat each make
+// “Add a web page…”: a web page the designer adds to a request, read by Baker as text. One instance per composer: the file’s chat and the design system’s chat each make
 // their own, with what they read their request from (`about`: { flow } or { system }).
 //
 // What it holds: the “+” button’s menu (“Attach files…”, “Add a web page…”), the address field in the chips row with its line
 // under it, the page chips (reading, read, failed), the preview card, and the words. Nothing is read out of typed chat text
-// (M3): only an address typed in the field and confirmed with Enter, or a paste of nothing but links (owner, 2026-12-17, “ok”;
-// bindText below), is read, by POST /api/web/read. Nothing of a page is kept
+// (M3): only an address typed in the field and confirmed with Enter, or a paste of nothing but links, is read, by POST /api/web/read. Nothing of a page is kept
 // anywhere but in this page’s memory (D3, D6): the chips go with the request they were sent with.
 //
 // Web research (phase 2, spec-web-research.md) lives beside it in web-research.js, one per composer, made here: this module keeps
@@ -51,6 +48,13 @@ export const droppedWords = (n, answers = 0) => {
   if (!n) return answers === 1 ? "An answer to a web search, added in another file’s chat, wasn’t sent with this request. Search again here if you need it."
     : `${answers} answers to web searches, added in another file’s chat, weren’t sent with this request. Search again here if you need them.`;
   return `${n === 1 ? "A web page" : `${n} web pages`} and ${answers === 1 ? "an answer to a web search" : `${answers} answers to web searches`}, added in another file’s chat, weren’t sent with this request. Add the ${n === 1 ? "page" : "pages"} and search again here if you need them.`;
+};
+
+/** What a request's web items say when they come back and the composer has no room for all of them (three in all): never silently (F6). */
+export const notBackWords = (n, answers = 0) => {
+  const one = n + answers === 1, what = !answers ? (one ? "A web page" : `${n} web pages`) : !n ? (one ? "An answer to a web search" : `${answers} answers to web searches`)
+    : `${n === 1 ? "A web page" : `${n} web pages`} and ${answers === 1 ? "an answer to a web search" : `${answers} answers to web searches`}`;
+  return `${what} ${one ? "wasn’t" : "weren’t"} put back: up to 3 web pages and answers can go with a request. Add ${one ? "it" : "them"} again if you need ${one ? "it" : "them"}.`;
 };
 
 /** What a quick start says of what take() gave it: its pages and its answers. */
@@ -110,8 +114,7 @@ export const CUT_WORDS = Object.freeze({
   bytes: "Cut here. Claudesign reads the first 1 MB of a page, so the rest isn’t sent.",
 });
 
-// ── A paste of nothing but links (review-links-in-chat.md (c); PLAN.md “Links pasted into the chat”, the owner’s “ok” of
-// 2026-12-17; PRINCIPLES M3 and M4 as reworded that day) ───────────────────────────────────────────────────────────────────
+// ── A paste of nothing but links ───────────────────────────────────────────────────────────────────
 /** The links of a paste that is nothing but links: one http(s) address, or several separated only by spaces or line breaks;
  *  else null (a link inside other text stays text, M3). */
 export function linksOf(raw) {
@@ -274,7 +277,7 @@ export function readAnswer(a) {
 }
 /** What a request sends of its pages (§6): the read ones, exactly as /api/web/read answered them, which is what the server’s
  *  readPages takes (web-read.mjs). Failed and reading pages are left out. `hidden: true` goes with a page whose read left out
- *  text hidden by a style, so the model is told so in one line (owner, 2026-12-17, “ok”; until then never sent, §4); never
+ *  text hidden by a style, so the model is told so in one line; never
  *  `hidden: false` (W3). */
 export const sendOf = (list) => list.filter((p) => p.state === "read").map((p) => ({ address: p.address, host: p.host, title: p.title, text: p.text, chars: p.chars, cut: p.cut, ...(p.hidden === true && { hidden: true }) }));
 /** What the chat shows of them (§8): each page that ended, read or not, with its reason when not. */
@@ -428,6 +431,7 @@ export function webPages(deps) {
     const want = spin ? "spin" : p.state === "failed" ? "info" : p.state === "read" ? "link" : "link-quiet";
     if (ico.dataset.is !== want) { ico.dataset.is = want; ico.replaceChildren(spin ? spinner() : icon(p.state === "failed" ? "info" : "link")); }
     if (name.textContent !== shown) name.textContent = shown;
+    if (p.state !== "read") { name.removeAttribute("aria-label"); meta.removeAttribute("aria-hidden"); } // its own words, as before
     if (p.state === "reading") {
       name.setAttribute("aria-disabled", "true");
       name.title = `Reading ${p.host}… Claudesign waits up to 15 seconds.`;
@@ -435,6 +439,10 @@ export function webPages(deps) {
       x.setAttribute("aria-label", `Stop reading ${p.host}`); x.title = "Stop reading";
     } else if (p.state === "read") {
       name.removeAttribute("aria-disabled");
+      // In a narrow chat the meta shows a shorter form (addendum 8), so the name for screen readers carries the whole meta
+      // and the meta itself is not read twice (coordinator’s ruling of 2026-12-26 on §7.8: the narrow form wins; V2, F6).
+      name.setAttribute("aria-label", `${shown}, ${metaOf(p.chars, p.cut, p.hidden)}`);
+      meta.setAttribute("aria-hidden", "true");
       const cut = p.cut === "chars" ? " The page was cut at 20,000 characters." : p.cut === "bytes" ? " The page was cut at 1 MB." : "";
       const hid = p.hidden ? ` ${HIDDEN_WORDS.line}` : ""; // after the cut sentence (spec-hidden-text-line.md §1)
       name.title = [p.title, p.address, `${thousands(p.chars)} characters. Press to see what the model gets.${cut}${hid}`].filter(Boolean).join("\n");
@@ -637,12 +645,14 @@ export function webPages(deps) {
     return { send: sendOf(list), shown: shownOf(list), back: fresh, research: research.take(flow, goesOn) };
   }
   /** A request that was not sent puts its pages back in the composer, as its files are (the design system’s chat): the read and
-   *  failed ones, in their order, before any added since, up to the limit; one already there again is not doubled. */
+   *  failed ones, in their order, before any added since, up to the limit, and says how many had no room (F6); one already there again is not doubled. */
   function restore(t) {
-    research.restore(t?.research);
+    const answers = research.restore(t?.research) || 0;
     const back = (t?.back || []).filter((p) => p.state !== "reading" && !pages.some((q) => q.address === p.address));
+    const room = Math.max(0, LIMITS.pages - total()), left = Math.max(0, back.length - room);
+    if (left || answers) deps.notify?.(notBackWords(left, answers));
     if (!back.length) return;
-    pages.unshift(...back.slice(0, Math.max(0, LIMITS.pages - total())));
+    pages.unshift(...back.slice(0, room));
     changed(); deps.settled?.();
   }
   /** A request body’s part: { pages } when any page was read, { research } when any answer was added, else nothing (a request with
@@ -726,7 +736,10 @@ export function webPages(deps) {
   }
 
   return {
-    chips, bindButton, openMenu, closeMenu, menuRedraw, take, restore, body, said, pills, button: BUTTON,
+    chips, bindButton, openMenu, closeMenu, menuRedraw, take, restore,
+    /** A file has another address, or went to the Trash: its open question’s pages and answers go with it (as app.js’s ask.open). */
+    moved: (from, to) => { if (talk.has(from)) { talk.set(to, talk.get(from)); talk.delete(from); } research.moved(from, to); },
+    gone: (test) => { for (const ref of [...talk.keys()]) if (test(ref)) talk.delete(ref); research.gone(test); }, body, said, pills, button: BUTTON,
     researchPills: research.pills, message: research.message, kept: research.kept,
     reading: () => pages.some((p) => p.state === "reading"),
     /** Send’s words while a page is read (§6). */

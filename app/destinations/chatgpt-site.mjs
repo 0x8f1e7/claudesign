@@ -1,4 +1,4 @@
-// A ChatGPT Site as one of Share's destinations: one way (PLAN.md, "A file synced to a ChatGPT Site, one way").
+// A ChatGPT Site as one of Share's destinations: one way.
 //
 // OpenAI has no Sites API. The person's own Codex (OpenAI's command line, signed in with their ChatGPT account) has
 // OpenAI's Sites plugin, whose skill and native tools make a Site, save a version and deploy it, and push its source with
@@ -286,7 +286,7 @@ export default {
     if (rec?.site) await fs.mkdir(path.join(dir, "checkout"));
     await fs.writeFile(path.join(dir, "answer.schema.json"), JSON.stringify(SCHEMA), "utf8");
     Object.assign(job, { dir, siteId: rec?.site || null, label: plain(label, 60), by: who.email || "", bin: codexPath(), sent: { screens: out.states, bytes: page.length, sha256: sha256(page) },
-      // What the export couldn't show (exportFlow's missing and missingCount, in process): the one source (PLAN.md, "Pictures a sync leaves out").
+      // What the export couldn't show (exportFlow's missing and missingCount, in process): the one source.
       missing: missingOf(out) });
     if (!job.bin) throw no("not-installed", SAY["not-installed"]);
     // Once Codex has said it cannot publish unattended, every sync goes to the window at once.

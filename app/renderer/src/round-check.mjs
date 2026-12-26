@@ -1,4 +1,4 @@
-// The round check (#39, the save-and-reopen code gap; owner, 2026-12-15, "take all five"). The server's gate (strip-code.mjs)
+// The round check. The server's gate (strip-code.mjs)
 // reads text. A screen is not text to the page: it is parsed into a document, edited, and written back with outerHTML
 // (frames.js, serialize), and the next open parses what was written. Through a namespace switch the two readings differ: a
 // <style>'s text is written as it stands and read again under <math> as markup, so markup that passes the gate can hold a

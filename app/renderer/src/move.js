@@ -1,5 +1,4 @@
-// Moving a layer on the canvas (CF1, owner 2026-12-16, "take all six", then "yes to both" and "yes to all four";
-// canvas-cf1-ux.md; PRINCIPLES C13). A layer in flow moves only by reorder among its siblings, and reorder writes no position
+// Moving a layer on the canvas. A layer in flow moves only by reorder among its siblings, and reorder writes no position
 // CSS. A layer set to Absolute position (absolute or fixed) moves freely: a drag or an arrow writes its anchored side in whole px.
 //
 // This module is plain data only, no document and no frame, so Node can check it (app/check-cf1-node.mjs). The page measures
@@ -199,7 +198,7 @@ export function freePlan({ look, inline = {}, tokens = {} }) {
  *  than 0.5 px: a width a flex row shrank, a %, a min or max against the new containing block, a fill on either axis. A layer's own
  *  width is always written (CF1, as built). Not measured (an older probe): 6035947's rule, the width of a layer's own or of an
  *  instance that fills its parent, and no height. On an instance's own element a width or height is a size override (C24).
- *  An axis that hugs its content (sizeW, sizeH "hug") keeps hugging, as Figma does (owner, 2026-12-20, Q1 “ok”): nothing is written
+ *  An axis that hugs its content (sizeW, sizeH "hug") keeps hugging, as Figma does: nothing is written
  *  when its box keeps as Absolute; width "max-content" when only that keeps it (mcW, mcH: the box with it, measured in the same
  *  trial: a layer near its parent's edge would wrap); its drawn px only when neither keeps it (it wrapped in flow). */
 export const holdsBox = ({ instance = false, sizeW, sizeH, w = 0, h = 0, bx = 0, by = 0, absW = null, absH = null, mcW = null, mcH = null } = {}) => {

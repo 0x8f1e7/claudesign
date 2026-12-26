@@ -14,7 +14,7 @@ import { PARKED } from "./frames.js";
 import { blankFrames } from "./frames.js"; // a preview says so when a page embedded in it shows nothing, as a screen's frame does
 import { dragOf } from "./frames.js"; // a preview's word about a drag of files, read as a screen's frame's is
 import { locked } from "./frame-lock.mjs"; // a preview has the frame lock, as a screen's frame does (D10)
-import { NO_SCROLLBARS } from "./frames.js"; // a preview hides its scroll bars as a screen's frame does (owner, 2026-12-21, “Hide everywhere”)
+import { NO_SCROLLBARS } from "./frames.js"; // a preview hides its scroll bars as a screen's frame does
 import { markdown, styles, stylesFacts } from "./reading.js";
 import { chatKit, takeProgress, usedBy } from "./chat-kit.js";
 import { newId } from "./chat-save.js"; // the chat kept message by message (the chat save contract, 2026-12-22)
@@ -410,7 +410,7 @@ export function initSystemEditor(deps) {
     } catch { paint(); done({ error: "The model’s answer couldn’t be used. Look through the draft before you save." }); } // never left running (F15): what of it reached the draft is there to see
   }
   /** The request sent with an answer, within the server's 2,000 characters (dev-server.mjs SYSTEM_ASK.prompt), the newest kept
-   *  (owner, 2026-12-17, "ok"; decided under M6 with no measurement). It was cut from its end, so a long chain lost its newest
+   *. It was cut from its end, so a long chain lost its newest
    *  answer first. Now the original request (the head) stays, the oldest “You asked / Answer” pairs go first, and the newest pair
    *  (this answer and the questions it answers) stays whole. A head that leaves it no room keeps its start; a newest pair that
    *  alone is over the cap keeps its end, where the answer is. Under the cap, the text is exactly as before. */
@@ -419,11 +419,11 @@ export function initSystemEditor(deps) {
     const [head, ...older] = request.split(SEP);
     return chainWithin(head, older.map((p) => SEP + p), newest, PROMPT_CAP).text;
   }
-  /** What was said before a request, for the model (Q3, P3; owner, 2026-12-16, "all except test"): the thread as the chat
+  /** What was said before a request, for the model: the thread as the chat
    *  shows it, oldest first, in the shape the server reads (dev-server.mjs, talkOf): what was asked; what came back, its words
    *  (or why there were none), what it did as steps and what it missed or asked as notes. The server cuts it to the design
    *  system's size (TALK.system) and takes code out of it; these bounds are only what it takes at all. */
-  // Each turn once, and only turns the model answered (owner, 2026-12-17, "ok", M6's sub-line): a pair marked unsent (its request
+  // Each turn once, and only turns the model answered: a pair marked unsent (its request
   // was refused, never reached the model, or was stopped before an answer) is left out, and the chat still shows it (F6). until:
   // a "you" turn the list stops before, the open question's request, which the answer's framing carries. The mark never goes to
   // the model: each turn is built here from known keys only, and the server refuses a key it doesn't know (talkOf).
@@ -628,7 +628,7 @@ export function initSystemEditor(deps) {
   // window where the person approves the saving); what would change is shown here, and nothing changes until Apply.
   const sourceSaid = h("p", { class: "hint", id: "source-said", role: "status" });
   const request = async (url, body) => { try { const res = await post(url, body); return res.ok ? { data: await res.json() } : { why: await refusal(res) }; } catch { return { why: "Claudesign did not answer. Check that it is still running" }; } };
-  // ── The publish being watched (ux spec "Publish in parts", 2026-12-07). A large design system goes to its artifact in
+  // ── The publish being watched. A large design system goes to its artifact in
   // parts, one Claude Code window each, one after another, for up to half an hour. The page watches for as long as the
   // server says the publish is busy, with no count cap (the server ends a part whose window has gone), from the press or
   // from any drawing of the section that finds one going (the page reopened mid-run). One watch at a time. Its end draws
@@ -720,11 +720,10 @@ export function initSystemEditor(deps) {
     return alias && depth < 4 ? colorOf(family("color").find((x) => x.name === alias[1]), theme, depth + 1) : String(raw).trim();
   }
   const chip = (t, theme) => { const el = h("i", { class: "chip" }), v = colorOf(t, theme); if (v && !/url\(|var\(|[;{}]/i.test(v) && CSS.supports("color", v)) el.style.backgroundColor = v; else el.classList.add("none"); return el; };
-  // A preview that tries to open another page (claudesign-frame-block-ux.md §5, option B; owner, 2026-12-16, "yes, B now, A
-  // later"). The page's policy refuses it; Chrome puts its own error page in the frame, which loads though Baker drew nothing
+  // A preview that tries to open another page. The page's policy refuses it; Chrome puts its own error page in the frame, which loads though Baker drew nothing
   // (a stray load), and WebKit keeps the preview. A preview whose stray load came within 1000 ms either side of a frame-src
   // violation is drawn again by its own setter, at most once in 10 s (Canvas's review, 2026-12-16: a preview that navigates on
-  // every load would loop); past that it is stuck and covered by Baker's own (owner, 2026-12-16, "3"; Addendum 1, A6): the
+  // every load would loop); past that it is stuck and covered by Baker's own: the
   // preview by the still card with "Show again", a thumb by "Keeps leaving", the frame hidden, not removed. Any redraw of a stuck
   // frame by its own setter (Show again, an edit of its markup) counts as its redraw, and lifts the cover once it has loaded
   // (drawing, lifted). The violation is said once per open of this page: at
@@ -763,8 +762,7 @@ export function initSystemEditor(deps) {
     redrawOnce(frame, redraw, at);
     tellRefusal();
   }
-  // A preview that reloads itself (frameblock-formleft-design.md, section 3 and R5; owner, 2026-12-17, "take all": the reload cap,
-  // with no form message). Its page says it is ready from its head, before the system's script (PREVIEW_READY, previewDoc), with
+  // A preview that reloads itself. Its page says it is ready from its head, before the system's script (PREVIEW_READY, previewDoc), with
   // the number of its setter's drawing. A second ready of that drawing from the same window is a reload; one from another window
   // is the frame put back in the page. A reload is never refused, so it shares the 10 s with a redraw: the first in 10 s is the
   // preview's one (it drew itself afresh, so nothing is drawn), and another within them is a loop. The loop is stuck "reload":
@@ -825,7 +823,7 @@ export function initSystemEditor(deps) {
   }).observe(node);
   // A component's preview, small and live. Drawn only when it comes into view: a large system has many.
   // Put in one a turn after the page has painted: a frame's document is read and run as it is given, so all of them at
-  // once held the design system's first paint (owner, 2026-12-03: "a small delay when open … a tab").
+  // once held the design system's first paint.
   const toLoad = []; let loading = false;
   const loadNext = () => { const f = toLoad.shift(); if (!f) { loading = false; return; } if (f.isConnected) f.srcdoc = f.doc(); setTimeout(loadNext, 0); };
   const seen = new IntersectionObserver((entries) => {

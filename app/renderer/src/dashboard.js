@@ -531,7 +531,7 @@ export function initDashboard(root, deps) {
     await deps.refresh();
     notify(`“${t.title}” is in the Trash. It can be restored from there.`, null, undoOf([r.data?.trashed], t.title));
   }
-  /** Undo in a delete's toast, as Figma's (S4-P7, H1; owner, 2026-12-17, "take all"): what that delete put in the Trash comes
+  /** Undo in a delete's toast, as Figma's: what that delete put in the Trash comes
    *  back where it was, in one step, said as Restore says it (F6). The button is the toast's (Canvas's notify): it goes when the
    *  toast does, and the keyboard goes back where it came from. The bar shows the wait (F5): the toast closes at the press. An
    *  empty subfolder removed has nothing in the Trash, so its toast has no Undo. */
@@ -998,7 +998,7 @@ export function initDashboard(root, deps) {
     if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); picked.clear(); trash(t); }
   });
   // An Esc with nothing to close on Files, any of its views, is marked handled and changes nothing: the Mac app's WebKit gives
-  // an Esc no one handled back to macOS, which beeps (owner, 2026-12-22, "esc beeps on dashboard and design system"), as the
+  // an Esc no one handled back to macOS, which beeps, as the
   // canvas's Esc in Select does (app.js). It runs on the window, after every handler above and the page's own, and leaves alone
   // an Esc one of them took, an Esc in a field (the field's own, C5), and an Esc while a dialog, menu or popover is open, whose
   // own cancel a preventDefault here would stop (2026-12-21, the Share dialog on the canvas).
@@ -1140,7 +1140,7 @@ export function initDashboard(root, deps) {
   /** Details (§2.3): what a system holds, where it came from, and the files that use it, each opened by a press. */
   function showSystem(s) {
     const line = (label, value) => value && h("tr", {}, h("th", {}, label), h("td", {}, value));
-    // What its import left out, kept beside “Came from” (shell-followups-spec.md §3.4; owner, 2026-12-20, "ok"): the toast's own
+    // What its import left out, kept beside “Came from”: the toast's own
     // words, uncut; the cell wraps (dialog td). No record, or one that isn't plain data, is no row (W3).
     const left = leftOutOf(s.origin?.leftOut);
     const lc = s.lastChange, when = lc?.at ? new Date(lc.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
@@ -2227,7 +2227,7 @@ export function initDashboard(root, deps) {
     // The request's count, from 200 under what Baker can send, in the row's free space after its spacer, so nothing moves when it
     // shows (L1); a screen reader hears once when it goes over (request-limit.js).
     const count = h("span", { class: "count", id: "start-count", "aria-hidden": "true", hidden: true }), overHeard = h("span", { class: "sr", id: "start-over", "aria-live": "polite" });
-    // The hand start (4b.1, shell-s4b1-spec.md; owner, 2026-12-15, "Yes to both"): two equal starts under the box. The request
+    // The hand start: two equal starts under the box. The request
     // start sends what the round Send sends; with no model ready the empty start is the filled one, and the request start, Send
     // and Enter are off, with Model's reason. Readiness is the chosen model's (deps.model: the page's state.model), read live;
     // before the first answer it is "checking", which turns nothing off. The picker's change repaints it.

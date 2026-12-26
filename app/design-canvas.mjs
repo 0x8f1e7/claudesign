@@ -1,4 +1,4 @@
-// A Baker file as a Claude Design canvas, and back (PLAN.md, "Sync, both ways, with a Claude Design canvas").
+// A Baker file as a Claude Design canvas, and back.
 // The canvas is Claude's own editor (the "Design" artifact type): `project/canvas.json` lays out the artboards, and each
 // artboard is one `.dc.html` file. Baker writes those files from a file's screens (toCanvas) and turns an artboard the
 // canvas edited back into the screen's markup (fromArtboard). Both are plain text work: nothing here reads disk or runs.
@@ -284,8 +284,7 @@ const NONE = "none", NONE_HOLE = /^\{\{\s*none\s*\}\}$/;
  *  2026-12-06: 01-screen--idea-2's root got one 1.5 h after its two comments, which then resolved to nothing). The walk
  *  whose element the anchor's label names (shape "Profile") is kept; else the one that reaches an element, the first if
  *  both do. `label`: the label's last part, as the canvas writes it. The path returned is always Baker's own count.
- *  A walk that ends on (or passes through) an element that is not drawn (<style>, <script>, …) never wins (QA, 2026-12-06:
- *  "1/0/0" with label text kept the root's <style>). */
+ *  A walk that ends on (or passes through) an element that is not drawn (<style>, <script>, …) never wins. */
 const UNDRAWN = new Set(["style", "script", "noscript", "template", "title", "meta", "link"]);
 export function layerAtPath(html, steps, label = "") {
   const p = partsOf(html);

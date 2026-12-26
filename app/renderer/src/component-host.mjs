@@ -1,5 +1,4 @@
-// A design system's component on the canvas (PLAN.md, “Edit a design system's components on its canvas”, 2026-12-21;
-// canvas-ds-edit-spec.md §0, §6; canvas-ds-edit-eng.md §1, §3). The canvas edits its own copy of the component's preview page,
+// A design system's component on the canvas. The canvas edits its own copy of the component's preview page,
 // with Baker's layer ids in it; what goes back into the system's draft is the preview's own text with only the body changed,
 // and only the ids the system's author wrote, as written (D3, D4, D5's sub-line). Opening writes nothing (C8): the text goes
 // back the same, byte for byte, until a real edit changes the body. Pure: no page, no server; the page's DOMParser documents

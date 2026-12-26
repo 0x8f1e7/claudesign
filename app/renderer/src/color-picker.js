@@ -1,5 +1,4 @@
-// Baker's own colour picker (owner's decision A, 2026-12-04, replacing the system's colour control of PLAN:491; spec-step3
-// in the side notes). A popover beside the Design panel: Custom (saturation and brightness, hue, opacity, the colour typed as
+// Baker's own colour picker. A popover beside the Design panel: Custom (saturation and brightness, hue, opacity, the colour typed as
 // Hex, RGB or HSL) and Tokens (the design system's colours). It knows no layer and no edit: it is given a colour and the
 // tokens, and says what was chosen as CSS, while it moves (preview) and once it is settled (commit). The page decides what
 // a commit writes and makes one undo step of all of them.

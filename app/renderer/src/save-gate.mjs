@@ -1,4 +1,4 @@
-// The save gate (#39; owner, 2026-12-15, "fix it now, take all thirteen"; canvas-39-save-gate-ux.md). Every save of a screen,
+// The save gate. Every save of a screen,
 // ⌘S and autosave alike, is checked by the round check (round-check.mjs) before anything is posted: a screen whose markup
 // would hold code after a save and an open is refused, and the disk keeps its last good file (V12). This module holds the
 // gate's rule and its words; app.js (writeScreens and its callers) says them where the designer is looking.

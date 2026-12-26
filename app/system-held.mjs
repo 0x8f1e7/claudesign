@@ -1,5 +1,5 @@
 // What a design system's save, import or update must not take into a component's preview, one rule for every route
-// (Canvas S1 and S2, 2026-12-21; PLAN.md, "Edit a design system's components on its canvas", acceptance 5; D3, D9, D11, F6).
+//.
 // The code rule is the file save's own, heldByText (strip-code.mjs), imported, never copied: a preview it holds is refused, as a
 // screen's markup is. Baker's own attributes (data-bk-*) are never a system's: a main that has them can't be taken into a file
 // (instance-fill.mjs, unusable), so a preview carrying them is refused too. An author's own ids (data-layer) are left alone (D4).
@@ -45,7 +45,7 @@ function wayOut(from, system, kind) {
 }
 
 /** The refusal's words for held previews: heldSaid's shape (spec-39-held-words.md) with components in place of screens, and the
- *  way out from where the code is (ux, 2026-12-21, canvas-ds-edit-spec.md §6.3; a system has no "Take the code out" button).
+ *  way out from where the code is.
  *  Options: `from`, "save" (the default, the words without options), "artifact" or "import" (anything else is the save's);
  *  `system`, the system's name, for "artifact"; `kind`, "folder" or "zip", for "import". One name, two names, or the first name
  *  and a count; the page puts what did not happen before it. A name is a component's (at most 40 letters and digits, the save's

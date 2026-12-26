@@ -1,5 +1,4 @@
-// A design system's components as linked instances, part 1 (owner, 2026-12-20, "yes to all, take the recommendations";
-// canvas-ds-library-scope.md, canvas-ds-library-ux.md §1–§3, canvas-c4-ux.md §7.1–§7.3, canvas-ds-library-contract.md).
+// A design system's components as linked instances, part 1.
 //
 // The Insert card: one place where a designer finds what can go in, the file's own components ("In this file") and then its
 // design system's, under the system's own name, in its order and by its names (D1). It is the token list's card reused
@@ -54,7 +53,7 @@ export const INSERT_WORDS = {
   structural: (value, name) => `“${value}” changes ${name}’s layers, so it can’t be chosen on an instance.`, // ux, 2026-12-20: a foot option that is off
 };
 
-// ── Updates from the system (canvas-ds-library-part2-ux.md §1, §4.4; owner 2026-12-21, Q1 “Whole file waits”) ──────────────
+// ── Updates from the system ──────────────
 /** The review's refusals and Update all's skips, in the designer's words (W1, W4). */
 export const UPDATE_WORDS = {
   heldOne: (screen, name) => `“${screen}” holds code, so ${name} can’t be updated in this file. Take the code out of it, then update.`,

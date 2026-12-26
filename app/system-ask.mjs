@@ -1,5 +1,4 @@
-// What a design system's chat request gives the model (/api/system/ask; MS-3 C, 2026-12-07: "sends only what the request
-// needs"). The page sends the whole draft; the model is given the parts the request is about, and the whole only when the
+// What a design system's chat request gives the model. The page sends the whole draft; the model is given the parts the request is about, and the whole only when the
 // request cannot be narrowed.
 //
 // The rule, for any design system (D1: nothing here knows one system's names; what a system has is read from its draft):

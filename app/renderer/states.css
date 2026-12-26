@@ -30,7 +30,7 @@
 
 /* ── Motion (F8): a state's colour, border and shadow change at once, as in Figma. Only a press's transform and
    opacity move: 120 ms, --ease-in-out (a press is a move, F8). No !important, so a control's own fade (.file-card .more's --ease-fade) keeps its curve.
-   (Owner, 2026-12-16, "yes, change instantly": supersedes UX-1's 100 ms colour transitions.) ── */
+ ── */
 button, select, input, textarea, summary, #tabs .tab, .tab, .nav, .file-card, .file-row, .starter, .comp-card, .swatch-card, #prompt .bar, .finding-row {
   transition-property: transform, opacity;
   transition-duration: 120ms;
@@ -47,7 +47,7 @@ button:focus-visible, select:focus-visible, summary:focus-visible, input[type="c
 /* Controls that fill their row keep the ring inside it. */
 .item:focus-visible, .menu button:focus-visible, .dash-side .nav:focus-visible, #mode button:focus-visible, .segmented button:focus-visible { outline-offset: -2px !important; }
 /* A dropdown inside a field (the side panel's .fld, the colour picker's model): the field's 1px accent border is its one
-   ring, also while its menu is open; the select inside draws none (owner, 2026-12-05: two rings on Stroke's "Solid"). */
+   ring, also while its menu is open; the select inside draws none. */
 #right .fig .fld select:focus-visible, .color-picker .fld select:focus-visible { outline: none !important; }
 #right .fig .fld:has(select[aria-expanded="true"]), .color-picker .fld:has(select[aria-expanded="true"]), #right .fig .fld.off:has(select:focus) { border-color: var(--accent); }
 /* A tab is its name and its close button: the ring goes round the tab. */
@@ -110,7 +110,7 @@ dialog textarea:hover:not(:focus), dialog input[type="text"]:hover:not(:focus), 
 .file-card:hover, .file-row:hover { border-color: var(--text-3); box-shadow: 0 2px 10px #0000001f; }
 .file-card:active, .file-row:active { background: color-mix(in srgb, var(--panel) 92%, var(--text)); box-shadow: none; }
 
-/* ── The sweep of 2026-12-06 (ux spec item 12; PRINCIPLES F1): every control that answered hover only, or nothing ── */
+/* ── The sweep of 2026-12-06: every control that answered hover only, or nothing ── */
 /* Quiet controls (an icon or a word on nothing): hover a tint, press a stronger one. */
 #right .fig .ico:hover:not(:disabled, [aria-busy="true"]), #check .ico:hover:not(:disabled, [aria-busy="true"]), .color-picker .ico:hover:not(:disabled, [aria-busy="true"]), #focus .focus-act:hover:not([aria-busy="true"]),
 .web-box .web-cancel:hover, .web-card .web-close:hover, .files .file.web-chip button.name:hover:not([aria-disabled="true"]) { background: var(--tint-hover); color: var(--text); }
@@ -150,7 +150,7 @@ dialog textarea:hover:not(:focus), dialog input[type="text"]:hover:not(:focus), 
 #edit-pane .new-page:active, #edit-pane .new-section:active, #edit-pane .page-row .more:active, #edit-pane .section-row .more:active { background: var(--tint-pressed); }
 .comp-card:active, .swatch-card:active { background: color-mix(in srgb, var(--panel) 92%, var(--text)); box-shadow: none; }
 
-/* ── Busy (busy.js; PRINCIPLES F5): the button pressed, aria-busy (never disabled: it keeps the focus), its width held, after 180 ms a 12 px spinner, which once
+/* ── Busy: the button pressed, aria-busy (never disabled: it keeps the focus), its width held, after 180 ms a 12 px spinner, which once
    shown stays at least 300 ms; the result shows when it ends. busy.js and the bar under the top bar (#busy) read both. ── */
 :root { --busy-after: 180ms; --busy-min: 300ms; }
 .spin { display: inline-block; flex: none; width: 12px; height: 12px; vertical-align: middle; animation: run-spin 0.9s linear infinite; }

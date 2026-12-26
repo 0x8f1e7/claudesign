@@ -19,7 +19,7 @@ function screenFile(profile, root, title) {
 const slug = (v) => v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[đĐ]/g, "d").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
 const folderOf = (v) => slug(v).slice(0, 60);
 
-/** deps: { h, post, refusal, vet, starterOf, failedWhy(e, fallback), withReason(lead, why), loadProfile(id), profiles(), projects(), current(), refresh(), onCreated(ref), onBuilt(ref, files), log(kind, message), away(ref) } */
+/** deps: { h, post, refusal, vet, starterOf, failedWhy(e, fallback), withReason(lead, why), loadProfile(id), profiles(), projects(), current(), refresh(), onCreated(ref), keepBuilt(ref, row, root, mates), onDisk(ref), onBuilt(ref, files), log(kind, message), away(ref) } */
 export function initNewFlow(dialog, deps) {
   const { h, post, refusal, vet, starterOf, failedWhy = () => "", withReason } = deps;
   const money = (n) => `$${(n || 0).toFixed(2)}`;
@@ -92,8 +92,7 @@ export function initNewFlow(dialog, deps) {
   function showBrief(r, answers, again = false) {
     const plan = r.plan, inputs = [], press = again ? settled : (fn) => fn;
     r.answers = answers; // the earlier rounds' answers, for a redraw after a refused Approve
-    // Enter in an answer runs Revise with answers, through its own button, so its guards hold as for a press (owner, 2026-12-16,
-    // "yes, revise"). Approve is a plain button: the form's implicit submit never reaches it; it runs from a press, or Enter on itself.
+    // Enter in an answer runs Revise with answers, through its own button, so its guards hold as for a press. Approve is a plain button: the form's implicit submit never reaches it; it runs from a press, or Enter on itself.
     let revise = null;
     const questions = plan.openQuestions.map((q) => {
       const input = h("input", { type: "text", "aria-label": q, placeholder: "Your answer", onkeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); if (realPress(e)) revise?.click(); } } });
@@ -116,7 +115,7 @@ export function initNewFlow(dialog, deps) {
         // runs: its redraw detaches the button at once, and Enter in an answer clicks it where the page's press guard can't see.
         questions.length ? (revise = h("button", { type: "button", onclick: press((e) => { if (r.asking) return; r.asking = true; const typed = inputs.map(([, i]) => i.value); whileBusy(e.currentTarget, () => writeBrief(r.request, collect(), r.spent, r.project, r.profile, r.device, r.files, r.gate, { run: r, typed })).finally(() => { r.asking = false; }); }) }, "Revise with answers")) : null,
         h("button", { type: "button", class: "primary", onclick: press((e) => realPress(e) && whileBusy(e.currentTarget, () => approve(r))) }, `Approve and build ${plan.screens.length} ${plan.screens.length === 1 ? "state" : "states"}`)));
-    // The keyboard on the first answer once the brief is in (owner, 2026-12-17, "take all"), the ring as the browser decides (F2).
+    // The keyboard on the first answer once the brief is in, the ring as the browser decides (F2).
     // The view stays at the brief's top unless the first question is below the fold; then it scrolls only far enough to show it (ux). With no question, the focus is left as it was.
     const first = inputs[0]?.[1];
     if (first) { first.focus({ preventScroll: true }); first.closest(".question").scrollIntoView({ block: "nearest" }); }
@@ -153,6 +152,10 @@ export function initNewFlow(dialog, deps) {
       return null;
     }
   };
+  // Its instances keep their component's layers, and row.kept has what the model made of each (owner, 2026-12-22; app.js keepBuilt).
+  const kept = async (ref, row, root, mates) => { row.kept = []; return deps.keepBuilt ? deps.keepBuilt(ref, row, root, mates) : root; };
+  /** What a build of these is given of each, as the server has it: its answer is read against it (keepBuilt). */
+  const asGiven = async (ref, rows) => { const now = await deps.onDisk?.(ref); for (const row of rows) row.sent = now?.get(row.file) ?? null; };
   const AWAY = "you opened another file while it worked"; // the progress block's words for a step not reached after a switch (canvas-progress-block-ux.md §2.5)
   /** Build planned states of a file one after another, saying where it is (the canvas and the file's chat follow). Returns each state with what became of it. */
   /** buildRows, however it ends (canvas-progress-block-ux.md §2.7, F15): a throw fails what wasn't built, with a reason, and still
@@ -173,7 +176,7 @@ export function initNewFlow(dialog, deps) {
   const unkeptOf = (group) => { const notes = Object.fromEntries(group.filter(hasUnkept).map((x) => [x.file, x.unkept])); return Object.keys(notes).length ? { notes } : {}; };
   async function buildRows(ref, r, profile, name, entries) {
     const rows = entries.map((s) => ({ ...s, status: "waiting", note: "", why: "" }));
-    const render = (done) => (r.report || deps.onProgress)(ref, { name, rows: rows.map((x) => ({ file: x.file, status: x.status, note: x.note, ...(x.why ? { why: x.why } : {}), ...(x.name ? { name: x.name } : {}) })), spent: r.spent, done, stopping: r.stop && !done, stop: () => { r.stop = true; render(false); }, ...(r.warning ? { warning: r.warning } : {}) });
+    const render = (done) => (r.report || deps.onProgress)(ref, { name, rows: rows.map((x) => ({ file: x.file, status: x.status, note: x.note, ...(x.why ? { why: x.why } : {}), ...(x.kept?.length ? { kept: x.kept } : {}), ...(x.back ? { back: true } : {}), ...(x.name ? { name: x.name } : {}) })), spent: r.spent, done, stopping: r.stop && !done, stop: () => { r.stop = true; render(false); }, ...(r.warning ? { warning: r.warning } : {}) });
     // M-1 (F6): a build call's warning that the model may have read only part of it, the first one, told with the build's next report.
     const heed = (p) => { if (typeof p?.warning === "string" && p.warning && !r.warning) r.warning = p.warning; };
     r.rows = rows; r.render = render; // for buildSafe, however this ends
@@ -181,25 +184,28 @@ export function initNewFlow(dialog, deps) {
 
     // A model that reads the design system builds the states together, a few at a time, in one call: one hand, so the
     // screens agree. { each: true } says this model does not; then each is built on its own, below.
-    const keep = async (row, out) => {
+    const keep = async (row, out, mates = []) => { // mates: the other screens of the same answer
       const root = vetted(row, out);
       if (!root) return false; // left out for its code: built again on its own, below
       if (profile.rootSelector && !root.matches(profile.rootSelector)) throw new Error(notAScreen(profile));
-      const saved = await post("/api/save", { flow: ref, file: row.file, html: screenFile(profile, root, out.title || row.file) });
+      const next = await kept(ref, row, root, mates);
+      if (row.back) { row.status = "failed"; row.note = row.backWhy; return true; } // left as the designer has it: nothing to write, and no second call for it
+      const saved = await post("/api/save", { flow: ref, file: row.file, html: screenFile(profile, next, out.title || row.file) });
       if (!saved.ok) throw new Error(await refusal(saved));
       row.status = "built";
-      row.note = [out.protos.length && `${out.protos.length} placeholder${out.protos.length === 1 ? "" : "s"}`, out.notes].filter(Boolean).join(" · ");
+      row.note = [out.protos.length && `${out.protos.length} placeholder${out.protos.length === 1 ? "" : "s"}`, out.notes].filter(Boolean).join(" · "); if (Array.isArray(out.newParts) && out.newParts.length) row.newParts = out.newParts; // 7a: the parts made from the system's look, said in the reply
       return true;
     };
     for (let at = 0, together = rows.length > 1; together && at < rows.length && !r.stop; at += 8) {
       const group = rows.slice(at, at + 8);
-      for (const row of group) row.status = "building";
+      for (const row of group) { row.status = "building"; }
       render(false);
       const off = r.gate?.();
       if (off) { for (const row of group) { row.status = "failed"; row.note = off; } render(false); continue; }
       let res;
       try {
         for (let tries = 0; ; tries++) {
+          await asGiven(ref, group);
           res = await post("/api/build/flow", { flow: ref, files: group.map((x) => x.file), ...(r.files?.length ? { attachments: r.files } : {}), ...r.web, ...unkeptOf(group) }, undefined, heed);
           if (res.status !== 409 || tries === 4 || r.stop) break;
           await new Promise((done) => setTimeout(done, 1500));
@@ -213,7 +219,7 @@ export function initNewFlow(dialog, deps) {
       for (const row of group) {
         const got = out.screens.find((s) => s.file === row.file);
         row.why = whyIn(droppedOf(out).find((d) => d?.file === row.file)); // a state left out for its code is not in screens: its entry says so
-        try { if (!got) throw new Error(row.why === "code-left" ? "" : "The model did not send this screen."); if (!(await keep(row, got))) throw new Error(""); } catch (e) { row.status = "waiting"; row.note = ""; row.again = e.message; } // once more, on its own, keeping why until then
+        try { if (!got) throw new Error(row.why === "code-left" ? "" : "The model did not send this screen."); if (!(await keep(row, got, group.filter((x) => x !== row).map((x) => ({ row: x, html: out.screens.find((s) => s.file === x.file)?.html })).filter((x) => x.html)))) throw new Error(""); } catch (e) { row.status = "waiting"; row.note = ""; row.again = e.message; } // once more, on its own, keeping why until then
       }
       await deps.onBuilt(ref, group.filter((x) => x.status === "built").map((x) => x.file)); // the screens this call wrote: an unsaved one is kept as the designer has it (C7, “A”)
       render(false);
@@ -243,6 +249,7 @@ export function initNewFlow(dialog, deps) {
         // be letting go of the model for a moment: wait for it rather than fail the next state.
         let res;
         for (let tries = 0; ; tries++) {
+          await asGiven(ref, [row]);
           res = await post("/api/build", { flow: ref, file: row.file, starters, ...(r.files?.length ? { attachments: r.files } : {}), ...r.web, ...(hasUnkept(row) ? { note: row.unkept } : {}) }, undefined, heed);
           if (res.status !== 409 || tries === 4 || r.stop) break;
           await new Promise((done) => setTimeout(done, 1500));
@@ -254,10 +261,12 @@ export function initNewFlow(dialog, deps) {
         const root = vetted(row, out);
         if (!root) throw new Error(""); // left out for its code: the row's readers say so from why
         if (profile.rootSelector && !root.matches(profile.rootSelector)) throw new Error(notAScreen(profile));
-        const saved = await post("/api/save", { flow: ref, file: row.file, html: screenFile(profile, root, out.title || row.file) });
+        const next = await kept(ref, row, root);
+        if (row.back) throw new Error(row.backWhy); // left as the designer has it: nothing to write
+        const saved = await post("/api/save", { flow: ref, file: row.file, html: screenFile(profile, next, out.title || row.file) });
         if (!saved.ok) throw new Error(await refusal(saved));
         row.status = "built";
-        row.note = [out.protos.length && `${out.protos.length} placeholder${out.protos.length === 1 ? "" : "s"}`, out.notes].filter(Boolean).join(" · ");
+        row.note = [out.protos.length && `${out.protos.length} placeholder${out.protos.length === 1 ? "" : "s"}`, out.notes].filter(Boolean).join(" · "); if (Array.isArray(out.newParts) && out.newParts.length) row.newParts = out.newParts; // 7a: the parts made from the system's look, said in the reply
         await deps.onBuilt(ref, [row.file]);
       } catch (e) {
         row.status = "failed"; row.note = row.why === "code-left" ? "" : failedWhy(e, "Something went wrong in Claudesign, so this screen wasn’t built.") || e.message;

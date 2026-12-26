@@ -1,5 +1,4 @@
-// Where a prototype arrow between two frames runs (canvas-arrow-end-and-instance-outline-ux.md §1; owner, 2026-12-21, “the
-// prototype arrow should point to the center of the ending frame layer …”). Pure geometry, in the stage's pixels: canvas.js
+// Where a prototype arrow between two frames runs. Pure geometry, in the stage's pixels: canvas.js
 // draws what it returns, and the relink drag line to a frame takes the same route. Boxes are { l, t, r, b }.
 
 /** The diagonal (§1.1, owner question Q1, answer pending): a frame both below (or above) and right (or left) of the start

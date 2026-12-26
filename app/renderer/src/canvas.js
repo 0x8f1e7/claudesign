@@ -1,4 +1,4 @@
-// The canvas: an infinite pan/zoom surface of frames. Rules measured in Phase 0 (PLAN.md):
+// The canvas: an infinite pan/zoom surface of frames. Rules measured in Phase 0:
 //  1. A frame is a live iframe only on screen at LIVE_Z or closer; otherwise it shows its bitmap.
 //  2. Nothing in the world layer depends on zoom: names and selection are drawn in screen space
 //     on one overlay canvas.
@@ -14,7 +14,7 @@ import { iconPaths } from "./icons.js";
 import { HELD_SHORT } from "./save-gate.mjs"; // a held place's words (#39 §2)
 import { unchecked, damaged } from "./round-check.mjs";
 import { THRESHOLD } from "./move.js";
-import { arrowRoute } from "./arrow-route.mjs"; // where an arrow between two frames runs (the owner's “point to the center”)
+import { arrowRoute } from "./arrow-route.mjs"; // where an arrow between two frames runs
 const STUCK_SHORT = "Keeps leaving"; // a stuck place's, when its card doesn't fit (frame-block Addendum 1, A2)
 const UNCHECKED_SHORT = "Couldn’t be checked"; // the same, for one Baker couldn't read to the end, held or covered (ux, 2026-12-23)
 const DAMAGED_SHORT = "Can’t be read"; // the same, for one held for an instance's change Baker can't read; with code there too, its code (ux, 2026-12-23)
@@ -121,7 +121,7 @@ export class Canvas {
 
   /** The screens go into their places after the canvas has painted: those in view first, one a turn. A screen's frame
    *  is read and run as it is put in (WebKit and Chrome alike), so putting them all in at once held a file's or a tab's
-   *  first paint until every screen had loaded (owner, 2026-12-03: "a small delay when open … a tab, a new screen"). */
+   *  first paint until every screen had loaded. */
   #attachRun = 0;
   #attach() {
     const run = ++this.#attachRun, items = this.items;
@@ -198,8 +198,7 @@ export class Canvas {
    *  middle and bringing a name into view all use. Each panel, the largest first, is cut off by the narrower strip that
    *  clears it: a column at its side of what is left, or a row at its top or foot. So the chat and a sidebar take
    *  columns, the tools beside the chat a column too (48 px wide against 110 tall), the zoom bar a row at the foot.
-   *  Read from the panels' real boxes, so it holds wherever they sit, hidden, resized or moved (owner's audit,
-   *  2026-12-06: "zoom to a frame or to fit can leave a frame's left 48 px under the tools bar"). */
+   *  Read from the panels' real boxes, so it holds wherever they sit, hidden, resized or moved. */
   visible() {
     const { w, h } = this.size, room = 8;
     let x0 = 0, y0 = 0, x1 = w, y1 = h;
@@ -249,7 +248,7 @@ export class Canvas {
     if (w < 140) return [];
     return Canvas.LABEL_ICONS.map(([action, path], i) => ({ action, path, x: l + w - 16 - (Canvas.LABEL_ICONS.length - 1 - i) * 24, y: t - 21 }));
   }
-  /** A name's icon as busy.js takes it (PRINCIPLES F5): pressed again meanwhile it does nothing; after 180 ms a spinner, the
+  /** A name's icon as busy.js takes it: pressed again meanwhile it does nothing; after 180 ms a spinner, the
    *  ring of Baker's buttons, turns in its place until the work is done. */
   busyIcon(item, action) {
     const on = () => this.iconBusy?.item === item && this.iconBusy.action === action;
@@ -560,7 +559,7 @@ export class Canvas {
       const g = { link, look: look(link), hb: tiny ? null : hb, measured: !!hb, P: null, head: null, node: null, tag: null, pts: null };
       if (link.target) {
         // One cubic Bézier from the hotspot's side that faces the end to the arrowhead's base, the head square to the end frame's
-        // side at its middle; the side decided frame to frame (arrow-route.mjs, the owner's “point to the center”, 2026-12-21).
+        // side at its middle; the side decided frame to frame.
         const r = arrowRoute(f, box(link.target), { l: from.l, t: from.t, r: from.l + from.w, b: from.t + from.h }, { tiny, self: link.target === it, z });
         g.P = r.P; g.head = r.head;
         g.pts = [...Array.from({ length: 25 }, (_, i) => at(g.P, i / 24)), [r.head.x, r.head.y]];

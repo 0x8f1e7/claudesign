@@ -7,14 +7,13 @@
 // In the side panel a second Esc leaves the field, so the canvas has the keys again (ux spec, 2026-12-05).
 //
 // A field that is only a dropdown (Baker's .fld with a select and no text input: Stroke style, Text style, On tap…) is the
-// dropdown as a whole: a press on its lead, its padding or its chevron opens it, not only a press on the words (owner,
-// 2026-12-05: "some dropdown on property bar is not working in the basic way").
+// dropdown as a whole: a press on its lead, its padding or its chevron opens it, not only a press on the words.
 
 import { viewRect } from "./view-rect.js";
 
 export function initSelects({ h, icon }) {
-  let menu = null, owner = null;
-  const close = (back = false) => { menu?.remove(); menu = null; const was = owner; owner = null; was?.removeAttribute("aria-expanded"); if (back) was?.focus(); };
+  let menu = null, owner = null, at = null; // at: the open menu's field, and where it was when the menu was put against it
+  const close = (back = false) => { menu?.remove(); menu = at = null; const was = owner; owner = null; was?.removeAttribute("aria-expanded"); if (back) was?.focus(); };
   const choose = (select, option) => {
     close(true);
     // The same option again is no change, but for one that acts each time it is chosen (data-again: Gap's Auto turns off).
@@ -55,11 +54,12 @@ export function initSelects({ h, icon }) {
     Object.assign(menu.style, { boxSizing: "", width: "", minWidth: "", maxWidth: "" });
     const css = (px) => px / scale + "px";
     // The field is what it opens from: in the Design panel a select is one part of a field (W's Fixed / Hug / Fill sits
-    // beside its number), and the menu goes 4px under the whole field, as wide as it (PLAN, 2026-12-03; owner, 2026-12-04).
+    // beside its number), and the menu goes 4px under the whole field, as wide as it.
     // In a field it is exactly the field's width, edge to edge, and a row too long for it ends in "…" with its whole text in
     // its title; the hint on its right (a size, a font's family) stays whole (ux review of item 3, 2026-12-08, L6 and V2).
     // A select on its own (the chat's model and effort, the top bar) is at least 160 px and as wide as what it lists.
     const field = select.closest(".fld") || select, r = viewRect(field);
+    at = { field, x: r.left, y: r.top };
     if (field === select) menu.style.minWidth = css(Math.max(160, Math.round(r.width)));
     else { const w = css(Math.round(r.width)); Object.assign(menu.style, { boxSizing: "border-box", width: w, minWidth: w, maxWidth: w }); }
     if (field !== select) for (const b of menu.querySelectorAll("button[role=option]")) {
@@ -116,11 +116,17 @@ export function initSelects({ h, icon }) {
     if (["Enter", " ", "ArrowDown", "ArrowUp", "F4"].includes(e.key)) { e.preventDefault(); open(select); }
     else if (e.key === "Escape" && !menu && select.closest("#right")) { e.preventDefault(); select.blur(); }
     // A letter on the closed field changes nothing (F3, F4): the browser's own type-ahead would choose an option and write it
-    // ("n" on On tap removed the link: qa, 2026-12-08). The field has the keyboard, so it is no canvas key either (C5).
+    //. The field has the keyboard, so it is no canvas key either (C5).
     else if ([...e.key].length === 1) { e.preventDefault(); e.stopPropagation(); }
   }, true);
   addEventListener("blur", () => close());
   addEventListener("resize", () => close());
-  document.addEventListener("scroll", (e) => { if (menu && !menu.contains(e.target)) close(); }, true);
+  // A scroll closes the menu when it moves the field the menu stands against, and only then (L6): the chat on its way to its newest
+  // message, or any other list beside the field, leaves it open. A field no longer drawn has moved too.
+  document.addEventListener("scroll", (e) => {
+    if (!menu || menu.contains(e.target) || !at) return;
+    const r = viewRect(at.field);
+    if (!at.field.isConnected || Math.abs(r.left - at.x) >= 1 || Math.abs(r.top - at.y) >= 1) close();
+  }, true);
   return { close };
 }

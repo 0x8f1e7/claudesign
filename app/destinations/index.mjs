@@ -1,4 +1,4 @@
-// Share's destinations: the places a file is published to from Baker (PLAN.md, "Destinations, neutral", 2026-12-06).
+// Share's destinations: the places a file is published to from Baker.
 // This part names no product. Each destination is one module in this folder, with the same
 // shape, and Share lists whatever modules are here: a new destination is a new module, not edits across Baker.
 //
@@ -25,7 +25,7 @@
 // A refusal is an Error with a `reason` (a short code the page may word itself) and a message written for the designer.
 //
 // A sync runs as a job that outlives the request: Share asks for it, closes, opens again and still sees it running, with
-// when it started, until it ends in a result or a reason (PRINCIPLES F5, F6). Its end is in one reply only, the first to
+// when it started, until it ends in a result or a reason. Its end is in one reply only, the first to
 // see it; after that the entry's job is null. Forget drops it.
 
 import fs from "node:fs/promises";

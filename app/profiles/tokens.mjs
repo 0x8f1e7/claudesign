@@ -1,6 +1,6 @@
 // Tokens of a design system, two ways in.
 //
-// 1. tokens.json, in the layout of Claude's Design System artifact (PLAN.md, "Own design systems"):
+// 1. tokens.json, in the layout of Claude's Design System artifact:
 //    { color: { themes: [{ id, name }], tokens: [{ name, value: "#…" | { <theme>: "#…" } | "{alias}", usage }] },
 //      spacing | radius | shadow | <other>: { tokens: [{ name, value, usage }] },
 //      type: { fonts: [{ family, file, weight, style }], families: { <key>: "<stack>" }, groups: [{ name, family, styles: [{ name, fontSize, … }] }] } }

@@ -21,9 +21,14 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { modelSpawn } from "./models.mjs";
-import { codexEnv, codexHome as givenCodexHome, USAGE_LIMIT, SIGNED_OUT } from "./destinations/chatgpt-site.mjs";
+// With no ChatGPT destination in this Baker, nothing here runs (dev-server.mjs finds no Codex and refuses first); the names stay
+// defined, so the module still loads.
+const CHATGPT_SITE = (fsc.existsSync(new URL("./destinations/chatgpt-site.mjs", import.meta.url)) ? await import("./destinations/chatgpt-site.mjs") : null);
+const codexEnv = () => (CHATGPT_SITE ? CHATGPT_SITE.codexEnv() : {}), givenCodexHome = () => (CHATGPT_SITE ? CHATGPT_SITE.codexHome() : path.join(os.homedir(), ".codex"));
+const USAGE_LIMIT = CHATGPT_SITE?.USAGE_LIMIT ?? /(?!)/, SIGNED_OUT = CHATGPT_SITE?.SIGNED_OUT ?? /(?!)/;
 import { pictureArgs, pictureInstruction, sandboxTestArgs, featuresArgs, featureStates, codexVersion, programFolder, PROVEN_CODEX, PROVEN_HOW, PICTURE_FEATURES_OFF, PICTURE_MAKE, cleanPng } from "./picture-make.mjs";
 import { checkPicture, PICTURE_MAX } from "./pictures.mjs";
+import { ownTemp, dropTemp } from "./own-temp.mjs";
 
 const fail = (reason, extra = {}) => Object.assign(new Error(reason), { reason, ...extra });
 /** The cap in seconds: 5 minutes; the checks may set BAKER_PICTURE_SECONDS lower (1 to 300), never higher. */
@@ -87,13 +92,13 @@ async function folderFor(realProgram, codexHome) {
  *  inside sees Codex's real folder, as Codex's own helper does in a run; the outer Codex gets a scratch CODEX_HOME, so the check
  *  itself reads nothing of the real one. → { ok } (the same version came back), { stopped } or { timedOut }. */
 async function startTest(id, codexHome, folder, version, { deadline, onAbort }) {
-  const scratch = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "baker-codex-check-")));
+  const scratch = await fs.realpath(await ownTemp("codex-check"));
   try {
     const r = await runOnce(id.path, sandboxTestArgs(codexHome, ["/usr/bin/env", `CODEX_HOME=${codexHome}`, id.path, "--version"], folder), { cwd: scratch, env: { ...codexEnv(), CODEX_HOME: scratch }, timeoutMs: Math.min(15000, deadline - Date.now()), onAbort }).catch(() => ({ code: -1, out: "", err: "" }));
     if (r.stopped) return { stopped: true };
     if (r.timedOut && Date.now() >= deadline - 5) return { timedOut: true };
     return { ok: r.code === 0 && codexVersion(`${r.out}\n${r.err}`) === version };
-  } finally { await fs.rm(scratch, { recursive: true, force: true }).catch(() => {}); }
+  } finally { await dropTemp(scratch); }
 }
 
 // ── The version check ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -116,7 +121,7 @@ export async function selfTest(bin, { deadline = Date.now() + 60000, onAbort = (
   const started = Date.now(), stops = [];
   let stopped = false;
   onAbort(() => { stopped = true; for (const s of stops.splice(0)) s(); });
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "baker-codex-check-")));
+  const root = await fs.realpath(await ownTemp("codex-check"));
   let homeBase = null, madeBase = false, home = null;
   try {
     const work = path.join(root, "work"), codexHome = path.join(root, "codex-home"), made = path.join(codexHome, "generated_images", "t");
@@ -166,7 +171,7 @@ export async function selfTest(bin, { deadline = Date.now() + 60000, onAbort = (
     }
     return { ok: !failed.length, ms: Date.now() - started, failed };
   } finally {
-    await fs.rm(root, { recursive: true, force: true }).catch(() => {});
+    await dropTemp(root);
     if (home) await fs.rm(home, { recursive: true, force: true }).catch(() => {});
     if (madeBase && homeBase) await fs.rmdir(homeBase).catch(() => {});
   }
@@ -267,7 +272,7 @@ export async function takePicture(codexHome, thread) {
  *  codex-not-installed, codex-unchecked). */
 export async function runPicture({ program, words, reference = null, codexHome, forbidden = [], observe = null, deadline = Date.now() + pictureSeconds() * 1000, onAbort = () => {}, onStep = () => {} }) {
   const started = Date.now();
-  const job = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "baker-picture-")));
+  const job = await fs.realpath(await ownTemp("picture"));
   try {
     for (const d of forbidden) { let r; try { r = await fs.realpath(d); } catch { continue; } if (job === r || job.startsWith(r + path.sep)) throw fail("failed", { why: "folder" }); }
     const referenceFile = reference ? `reference.${reference.kind}` : null;
@@ -307,6 +312,6 @@ export async function runPicture({ program, words, reference = null, codexHome, 
     if (clean.reason) throw fail(clean.reason, { why: "png" });
     return { bytes: clean.bytes, info: clean.info, ms: Date.now() - started, events, stripped: bytes.length - clean.bytes.length, raw: bytes };
   } finally {
-    await fs.rm(job, { recursive: true, force: true }).catch(() => {});
+    await dropTemp(job);
   }
 }

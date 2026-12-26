@@ -38,6 +38,20 @@
 //                it (a fixed or sticky bar, or what shows below the pad within 48 of the bottom: a Continue button above the home
 //                indicator's inset, a footer in the flow): measured is that height. A pad inside a layer pinned at the foot is
 //                that layer's: pinned judges it.
+// One more (item 19, row 5; the coordinator's decisions, 2026-12-26), only when the caller gives `pictures` { failed, origin }:
+//   no-picture   a picture of the screen's own that is loaded and has no picture: complete, no width of its own, and its decode()
+//                rejected (failed: the pictures whose decode the caller saw reject; an SVG with no size decodes, and is not one).
+//                Not judged: no address, another origin's address (origin: Baker's; data: and blob: are the screen's own), one
+//                inside a placeholder (standIn), one still loading. measured and allowed are 0; it carries no detail.
+// And one when the caller asks for `contrast` (item 19, row 6):
+//   low-contrast words whose colour is too close to what is behind them, by WCAG 2's ratio: under 4.5, or 3 for large text (24 px,
+//                or 18.66 px bold). Behind them is the nearest box above with a solid fill, the fills between laid over it through
+//                their alpha, on white; the words' own opacity (up to the first fill) goes into their colour. measured: the ratio
+//                rounded down to 1 decimal; allowed: what it needs; other: the box with the solid fill, when it is inside <body>.
+//                Not judged: words over a picture (a background image or gradient on the way up, or a picture, video or canvas
+//                under them), disabled ones (:disabled, aria-disabled), with a text-shadow, in an svg, hidden (what isn't shown, and
+//                what readers are told is hidden or closed), glyphs and emoji (no letter or figure), a placeholder's (standIn), and
+//                a field's own value (textarea, select, option). It carries no detail.
 // What moves on purpose (an animation in force, or a layer that says it will be moved: a marquee) is not judged, nor what is
 // out of sight on purpose (hidden for readers, a closed part, a drawer off the screen's side): only what shows, and shows wrong.
 // It runs on any rendered document: a canvas frame, an iframe, a Playwright page. It needs only the document, and imports only
@@ -45,10 +59,11 @@
 
 import { isText, textName, roleName, wordsOf } from "./layers.js";
 
-export const LAYOUT_KINDS = ["overflow-x", "clipped", "overlap", "text-cut", "pinned", "empty-part", "touches-side", "no-gap", "keypad-foot"];
+export const LAYOUT_KINDS = ["overflow-x", "clipped", "overlap", "text-cut", "pinned", "empty-part", "touches-side", "no-gap", "keypad-foot", "no-picture", "low-contrast"];
 const SKIP = new Set(["script", "style", "template", "noscript", "link", "meta", "title", "base", "head"]);
 const MEDIA = new Set(["img", "svg", "video", "canvas", "iframe", "object", "embed"]);
 const CONTROLS = new Set(["button", "select", "textarea"]);
+const FIELDS = new Set(["textarea", "select", "option", "input"]); // low-contrast: a field's own value is not judged
 const CONTROL_ROLES = new Set(["button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "option", "slider", "textbox", "combobox", "searchbox"]);
 const HIDES = new Set(["hidden", "clip"]); // what is past the edge cannot be reached
 const SCROLLS = new Set(["auto", "scroll"]); // what is past the edge is scrolled to
@@ -145,7 +160,7 @@ export function sideMarginsOf(css, view = globalThis) {
  *  them a layer is named as the layers panel names it; without, by what it is (a text, a button, an icon). The three kinds about
  *  filled boxes also carry detail (see above). margins: the system's side margins (sideMarginsOf), for a document that cannot
  *  read its linked sheets; without it they are read from the document's own <link>ed sheets, once per document. */
-export function layoutOf(doc, { width, height, components = [], standIn = null, margins = null } = {}) {
+export function layoutOf(doc, { width, height, components = [], standIn = null, margins = null, pictures = null, contrast = false } = {}) {
   const view = doc && doc.defaultView, body = doc && doc.body;
   if (!view || !body) return [];
   width = width || view.innerWidth; height = height || view.innerHeight;
@@ -313,6 +328,8 @@ export function layoutOf(doc, { width, height, components = [], standIn = null, 
   //    edge  the sides it must keep within: the screen's, or those of a list that scrolls up and down
   //    row   it is in a row that scrolls sideways; port: the box of the scroller it is in (null: the window)
   const items = []; // texts and controls, for overlaps
+  const worded = [], pictured = []; // low-contrast's: elements with words of their own as drawn; what draws a picture, with its box
+  const inStandIn = (el) => { if (!standIn) return false; for (let n = el; n && n.getAttribute; n = n.parentElement) if (n.hasAttribute(standIn)) return true; return false; };
   const cutBoxes = new Set(); // boxes found cutting their words: what they cut is said once, as text-cut
   const collapsed = new Set(); // what a control says is closed (aria-expanded="false" with aria-controls)
   for (const c of doc.querySelectorAll('[aria-expanded="false"][aria-controls]')) for (const id of c.getAttribute("aria-controls").split(/\s+/)) if (id) collapsed.add(id);
@@ -366,6 +383,8 @@ export function layoutOf(doc, { width, height, components = [], standIn = null, 
       }
     }
     if (shown && !hush && !from.row && control && w > 1 && h > 1) keys.push({ el, r });
+    if (contrast && shown && w > 0 && h > 0 && (media || cs.backgroundImage !== "none")) pictured.push({ el, r });
+    if (contrast && shown && !hush && !page && onScreen && !FIELDS.has(tag) && [...el.childNodes].some((n) => n.nodeType === 3 && /[\p{L}\p{N}]/u.test(n.data) && !/^[\uE000-\uF8FF\s]+$/.test(n.data))) worded.push(el);
     // What stands at the foot: what ends within 48 of the screen's bottom (the 24 a pad may stand off it, and the home indicator's
     // 34 inset under a Continue button: Canvas, 2026-12-08), or a bar pinned there (fixed or sticky to the bottom, wherever it
     // sits now: pinned judges that).
@@ -500,6 +519,50 @@ export function layoutOf(doc, { width, height, components = [], standIn = null, 
     const below = bars.filter((b) => !b.el.contains(el) && !el.contains(b.el) && b.r.t >= at.r.b - 1 && (b.filled || !!b.el.textContent.trim() || keys.some((k) => b.el.contains(k.el))));
     const foot = Math.min(height, ...below.map((b) => b.r.t)), above = foot - at.r.b;
     if (above > 24) add("keypad-foot", el, at.r, above, 0, `${nameOf(el)} is a number pad ${Math.round(above)} px above the foot of the screen.`, null, { above: r1(above) });
+  }
+
+  // low-contrast: each element with words of its own, against what is behind it (WCAG 2).
+  if (contrast) {
+    const lum = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+    const ratioOf = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+    for (const el of worded) {
+      const cs = style(el);
+      if (inStandIn(el) || el.closest(":disabled, [aria-disabled='true']") || (cs.textShadow && cs.textShadow !== "none")) continue;
+      // Up to the first solid fill: the fills on the way, the opacity before the first, a picture on the way.
+      const fills = [], chain = [];
+      let alpha = 1, picture = false, solid = null;
+      for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+        const ns = style(n); chain.push(n);
+        if (ns.backgroundImage !== "none") { picture = true; break; }
+        const c = rgbaOf(ns.backgroundColor);
+        if (c[3] > 0) { fills.push(c); if (c[3] >= 1) { solid = n; break; } }
+        else if (!fills.length) alpha *= parseFloat(ns.opacity);
+      }
+      if (picture || !(alpha > 0)) continue;
+      const own = lineRects(el), box = own.length ? union(own) : rectOf(el), cx = (box.l + box.r) / 2, cy = (box.t + box.b) / 2;
+      if (pictured.some(({ el: p, r }) => !p.contains(el) && !el.contains(p) && !chain.includes(p) && cx >= r.l && cx <= r.r && cy >= r.t && cy <= r.b)) continue;
+      let bg = [255, 255, 255];
+      for (const c of fills.reverse()) bg = over(c, bg);
+      const fc = rgbaOf(cs.color), fg = over([fc[0], fc[1], fc[2], fc[3] * alpha], bg);
+      const size = parseFloat(cs.fontSize), need = size >= 24 || (size >= 18.66 && (parseInt(cs.fontWeight, 10) || 400) >= 700) ? 3 : 4.5, ratio = ratioOf(fg, bg);
+      if (ratio >= need) continue;
+      const shown = Math.floor(ratio * 10) / 10, behind = solid && solid !== body && body.contains(solid) ? solid : null;
+      add("low-contrast", el, box, shown, need, `${nameOf(el)} has low contrast with what is behind it: ${shown}:1; it needs ${need}:1.`, behind);
+    }
+  }
+
+  // no-picture: what the caller saw fail to decode, of the screen's own pictures, loaded with nothing to show (item 19, row 5). A
+  // picture the walk didn't reach (inside what isn't drawn) is still said, after the others.
+  if (pictures && pictures.failed && typeof pictures.failed.has === "function") {
+    for (const img of doc.images) {
+      const src = img.currentSrc || img.getAttribute("src") || "";
+      if (!src) continue;
+      let u; try { u = new URL(src, doc.baseURI); } catch { continue; }
+      if (u.protocol !== "data:" && u.protocol !== "blob:" && u.origin !== pictures.origin) continue;
+      if (inStandIn(img) || !img.complete || img.naturalWidth > 0 || !pictures.failed.has(img)) continue;
+      if (!order.has(img)) order.set(img, index++);
+      add("no-picture", img, rectOf(img), 0, 0, `${nameOf(img)} doesn’t load, so nothing shows there.`);
+    }
   }
 
   // overlap: two in the same layer, neither inside the other, meeting more than 2 px each way; the largest meeting is said.

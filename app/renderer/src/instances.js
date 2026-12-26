@@ -1,4 +1,4 @@
-// Components made in a file, and their linked instances (Pages, step 3; PLAN.md "Pages in a file").
+// Components made in a file, and their linked instances.
 //
 // A component is one of the file's frames, given a name. An instance of it, in a screen or another frame, is the
 // component's markup written out in full, so a screen still renders alone, exports and syncs as it always did. It has two
@@ -44,8 +44,7 @@ export const OVERRIDES = "data-bk-overrides";
 // file's own structure, in D3's list): its value's name; none is the default. Part of the tie, so every write-out keeps it, it is
 // never an override (data-bk-*), and Detach takes it away.
 export const VARIANT = "data-bk-variant";
-// The instance is of the file's design system, not of a frame of the file (canvas-ds-library-contract.md §2, 3C; owner, 2026-12-20,
-// "yes to all, take the recommendations"): "system" fills and follows it only from the file's copy of that component. Part of the
+// The instance is of the file's design system, not of a frame of the file: "system" fills and follows it only from the file's copy of that component. Part of the
 // tie as data-bk-variant is: never an override, carried by every write-out, right after data-bk-instance; Detach takes it away.
 export const SRC = "data-bk-src";
 const LAYER = "data-layer";
@@ -162,8 +161,7 @@ export const isPlaceholder = (el) => el.hasAttribute(INSTANCE) && !el.hasAttribu
  *  parts alone, or nothing but instances with nothing of their own, has no layers of its own: it is filled and followed. */
 /** A design system's instance saved before Baker stored its own changes (no data-bk-overrides at all): its look as written is
  *  its own, so an open and an export leave it as it is and never fill it from the file's copy, and its next save stores what it
- *  differs in as its overrides (app.js writeOutComponents). A model's change made in place is kept the same way (owner, 2026-12-22,
- *  “Keep the look”). One rule for the page (followComponents) and the server (instance-fill.mjs drawInstances).
+ *  differs in as its overrides (app.js writeOutComponents). A model's change made in place is kept the same way. One rule for the page (followComponents) and the server (instance-fill.mjs drawInstances).
  *  An empty data-bk-overrides ("{}", or no value), which Baker never writes but a hand-made or model-made file can, reads the same
  *  as none (2026-12-22): before, the open's fill dropped it and marked the file unsaved (C8). */
 export const lookAsWritten = (wrap) => wrap.getAttribute(SRC) === "system" && noneStored(wrap.getAttribute(OVERRIDES));
@@ -178,9 +176,10 @@ export function hasOwnContent(el, body = null) {
   // Nothing but instances with nothing of their own, by hand or a model's: the component's, and filled.
   const kids = [...el.children], words = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
   if (body && kids.length && !words && kids.every(idle)) return false;
-  if (el.firstElementChild) return true;
+  const wordsAlone = (x) => ![...x.children].some((c) => !/^(script|noscript)$/i.test(c.localName)); // a script is no layer of it
+  if (!wordsAlone(el)) return true;
   // Words alone: of a component that is words alone, or (filled inside another instance, where it has no key) one text.
-  const top = body && rootOf(body), filled = body && (!body.firstElementChild || (nestedIn(el) && !!top && !top.firstElementChild && top.localName === el.localName));
+  const top = body && rootOf(body), filled = body && (wordsAlone(body) || (nestedIn(el) && !!top && wordsAlone(top) && top.localName === el.localName));
   return !!el.textContent.trim() && !filled;
 }
 /** An instance with no key and nothing of its own: no change stored on it, no layers or words of its own in it. */
@@ -310,6 +309,8 @@ function rekey(body) {
   return (key) => { if (now.has(key)) return key; then ||= keyed(body, true); return byEl.get(then.get(key)) ?? key; };
 }
 
+/** key → the key the component has for it now (rekey), for who reads an instance's keys beside the component's. */
+export const keysNow = (body) => rekey(body);
 /** The parts of the instances inside an instance or a component, from its own parts by key: each by its way in, "the inner instance's key/its own key"
  *  (no key holds a "/"). An inner instance that is another component's, or shows another variant, isn't the same part. */
 function innerParts(parts) {
@@ -568,4 +569,42 @@ export function keysAs(overrides, from, to) {
 }
 
 /** The instances in a document, of one component or of any, outermost first; none inside the component itself. */
+/** A layer as an instance of a component (its main's body as saved): the layer and the component walked side by side, child by
+ *  child, scripts aside; two elements match when they have the same tag at the same place under matched parents. What a matched
+ *  element differs in is kept as an override (overridesOf, the save's own rule); an element with no match is not kept, and
+ *  counted. The instance keeps the layer's id and where it sits. Returns { el, lost }. */
+export function asInstanceOf(el, body, name) {
+  const doc = el.ownerDocument, skip = (c) => /^(script|noscript)$/i.test(c.localName), kids = (e) => [...e.children].filter((c) => !skip(c));
+  const ph = doc.createElement("div");
+  ph.setAttribute(INSTANCE, name);
+  const keyed = fillInstance(ph, body, {}, { form: "layer" }).el; // the component's keys, laid out as its instance has them
+  if (!keyed.hasAttribute(OF) || keyed.localName !== el.localName) {
+    // Another tag at the top, or a component of several top elements: nothing of the layer matches; where it sits is kept.
+    const fresh = doc.createElement("div"), place = [...declarationsOf(el.getAttribute("style") || "")].filter(([p]) => isPlace(p));
+    fresh.setAttribute(INSTANCE, name);
+    if (el.hasAttribute(LAYER)) fresh.setAttribute(LAYER, el.getAttribute(LAYER));
+    if (place.length) fresh.setAttribute("style", place.map(([p, v]) => `${p}: ${v}`).join("; "));
+    return { el: fillInstance(fresh, body, {}, { form: "layer" }).el, lost: kids(el).length };
+  }
+  let lost = 0;
+  const copy = el.cloneNode(true);
+  // An instance swapped is the new component's alone: its old overrides are of another component's keys, and its old source (SRC) and
+  // variant (VARIANT_ATTR) are the old one's. Kept, a system's instance made one of the file's components was still read as the
+  // system's: its screen's saves were refused, or it opened as the system's component of that name (found fault, 2026-12-22).
+  for (const a of [OVERRIDES, SRC, VARIANT]) copy.removeAttribute(a);
+  const match = (a, b) => {
+    a.setAttribute(OF, b.getAttribute(OF));
+    if (a !== copy) { a.removeAttribute(LAYER); a.removeAttribute(INSTANCE); }
+    const bk = kids(b);
+    kids(a).forEach((c, i) => {
+      const d = bk[i];
+      if (!d || d.localName !== c.localName) { lost++; c.remove(); }
+      else if (d.hasAttribute(INSTANCE)) c.replaceWith(d.cloneNode(true)); // an instance inside the component: as the component has it
+      else match(c, d);
+    });
+  };
+  match(copy, keyed);
+  copy.setAttribute(INSTANCE, name);
+  return { el: fillInstance(copy, body, overridesOf(copy, body), { form: "layer" }).el, lost };
+}
 export const instancesIn = (doc, name = null) => [...doc.querySelectorAll(name ? `[${INSTANCE}="${CSS.escape(name)}"]` : `[${INSTANCE}]`)];

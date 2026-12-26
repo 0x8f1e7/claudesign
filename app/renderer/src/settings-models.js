@@ -4,7 +4,7 @@
 // (wordsFor), "Ready" only for `ready`, and a status that turns requests off is a plain state, never a warning colour ((c) 6).
 // - Add key in Terminal (K7) is drawn from describe()'s addKey and calls POST /api/model/key: the page holds no command and
 //   no variable. Baker opens Terminal, which asks for the key and keeps it in the keychain; the state follows it.
-// - Try it (K4, the owner 2026-12-08: "Keep the rule") is a press only, never automatic: a named departure from M1, kept
+// - Try it is a press only, never automatic: a named departure from M1, kept
 //   because it is the one proof that a key or a model id is accepted.
 // - Add a model is a form inside the tab, not a second dialog. Baker's own dropdowns (select.js), no datalist (F4).
 // - Nothing here needs the network but Try it, Sign in and Check again (M2): the list, Use first, Add, Remove and Add key work

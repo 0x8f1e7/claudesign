@@ -31,7 +31,7 @@ export function takeProgress(m, p) {
 }
 
 /** A read as a designer says it (canvas-progress-block-ux.md §3, W1): the part of the design system it is, from the design
- *  system format's own layout (PLAN DS-1: components/<Name>/, the tokens, the root README, its stylesheets), never from one
+ *  system format's own layout, never from one
  *  system's names (D1). Never a path, a file ending, a pattern or a tool's name: a search's pattern is not shown at all.
  *  A component is named by the nearest folder above the file that holds a README.md, as the folders in readmes show
  *  (readmeFolders of the same message's reads), else by the file's own folder: a folder under components/ can be a group

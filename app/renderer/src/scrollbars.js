@@ -1,5 +1,4 @@
-// Baker's own scroll bar (owner, 2026-12-05: "scroll bar should be placed in the front of the bar and not create more
-// space"). The system's bar is hidden on every scroller of Baker's interface (styles.css): a styled bar is a classic one
+// Baker's own scroll bar. The system's bar is hidden on every scroller of Baker's interface (styles.css): a styled bar is a classic one
 // in both engines and always takes its width. In its place one thin thumb is drawn over the right edge of whatever area
 // is scrolled or pointed at, in front of the content, taking no room.
 //

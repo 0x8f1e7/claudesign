@@ -1,7 +1,5 @@
 // “Make a picture…”: a picture made with ChatGPT through Codex from the designer’s words and at most one reference, kept in the
-// file’s own assets/ and shown as a card in the file’s chat (PLAN.md, “Making an image with the ChatGPT model”, owner 2026-12-22;
-// ux image-making-ux-2026-12-22.md §11, the page half; the server’s contract, picture-contract.md; ux’s gap note of 2026-12-24,
-// A1–A6 and B1–B8, decided by the coordinator for the owner, 2026-12-24). The server’s side is /api/picture, /api/picture/remove
+// file’s own assets/ and shown as a card in the file’s chat. The server’s side is /api/picture, /api/picture/remove
 // and /api/picture/restore (dev-server.mjs, picture-make.mjs, picture-remove.mjs).
 //
 // Why a module of its own beside web-research.js: a picture shares the composer’s “+” menu and its chips row with the web
@@ -47,7 +45,7 @@ export const FIELD_WORDS = Object.freeze({
   label: "What the picture should show", placeholder: "Describe the picture",
   hint: "Enter makes the picture. Only these words and the reference are sent.",
   hintTitle: "Enter makes the picture with ChatGPT through Codex. Only these words and the reference are sent: nothing else from your file or design system.",
-  cost: "Uses your ChatGPT plan; a picture takes several times what a message does.", // the owner’s words, exactly (§2 row 4)
+  cost: "Uses your ChatGPT plan; a picture takes several times what a message does.",
   checking: "Checking this version of Codex first. It happens once and takes up to a minute.",
   choose: "Choose a reference…", orDrop: "or drop a picture here", chooseShort: "Choose…",
   offer: (name) => `Use “${name}” as a reference`,

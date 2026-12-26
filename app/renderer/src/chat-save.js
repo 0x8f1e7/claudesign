@@ -113,7 +113,7 @@ export function makeChatSaver(deps) {
       else if (b.want.get(data.id)?.text !== text) b.want.set(data.id, { data, text });
     }
     // No message is ever taken out of a chat today, so none is deleted on the server. A feature that removes one would add a
-    // `drop: [ids]` here and in the contract (2026-12-22, “no delete now”).
+    // `drop: [ids]` here and in the contract.
     return pending(b);
   }
   /** The batches of what waits, in the chat's order: at most `cap` bytes of body each; a message bigger than that goes alone. */

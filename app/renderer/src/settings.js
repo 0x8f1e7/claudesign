@@ -5,8 +5,8 @@
 // - General: the files folder, Show in Finder (the server opens it), Change… (the Mac app's panel; the app restarts Baker). The
 //   change saves every unsaved edit first (step 3.4): the open files, then each design system through its own Save dialog.
 // - Accounts: Claude Code and ChatGPT, each from model-state.js's programs entry, in Model's words (wordsFor). Settings writes
-//   no check of its own. Claude's setup ends at signed in: no model is called (owner, 2026-12-08, "Keep as a press"). Its row
-//   is mountClaudeRow's, the one Claudesign's first run mounts too (owner, 2026-12-15, "Yes, that split"). Both rows are drawn
+//   no check of its own. Claude's setup ends at signed in: no model is called. Its row
+//   is mountClaudeRow's, the one Claudesign's first run mounts too. Both rows are drawn
 //   by agentRows, in one card, with the card's own Check again (shell-connect-agent-spec.md, 2026-12-15).
 // - agentRows ("Connect your AI", the same spec): the card a first run or an onboarding step mounts, its rows the caller's
 //   (Claude Code, and ChatGPT where the caller passes it). It finds the programs on this computer by itself, through the
@@ -25,7 +25,7 @@ import { cut28 } from "./missing-words.mjs"; // a name cut at 28 with “…” 
 
 // ── Words agreed with Model (model-review-s3-strings.md, 2026-12-08), where they differ from the spec's §6. Everything else is
 // wordsFor / sayFor / MODEL_WORDS's tag as they are, or Shell's own (inline). "Codex" only where the designer installs it, acts
-// in it or picks it as a kind (owner, 2026-12-08, conflict A, "Widen the rule").
+// in it or picks it as a kind.
 export const SAY = {
   accountsHint: "Claudesign works through your own accounts, signed in on this computer. It never sees your passwords.", // §6.6
   claudeReady: "Claudesign can sync your files with Claude artifacts.", // §6.7
@@ -449,7 +449,7 @@ export function initSettings(deps) {
   /** The row's key: the state, and whether the install failed. A result is kept until the key moves (§1.5). */
   function keyed(r, id, key, said = ui.said) { if (r.key !== null && r.key !== key && r.key !== key + ":failed") delete said[id]; r.key = key; } // a new install clears an old failure: its line stays
 
-  // ── The Claude Code row, mountable anywhere (§4 of shell-settings-fixes-brief.md; owner, 2026-12-15, "Yes, that split"):
+  // ── The Claude Code row, mountable anywhere:
   // Accounts mounts it, and so does Claudesign's first run, through the dashboard, which holds what initSettings gives. The
   // same row in both: its words, states, Terminal steps, busy state and follow; one reading of who Claude Code is (account),
   // shared with the foot. stop() ends what it watches (its steps' follow and their 3 s reading) and it is painted no more.
@@ -597,8 +597,7 @@ export function initSettings(deps) {
     return { el, stop };
   }
   const CHECKING = { state: "checking", kind: "checking", line: CONNECT.checking, act: "wait" };
-  // What a row asks of the person, by its right column's act (the PLAN item of 2026-12-16, "the connect card says what a row
-  // needs"): null only while it checks (so `settled` is true exactly when no row's need is null); "check" when it couldn't
+  // What a row asks of the person, by its right column's act: null only while it checks (so `settled` is true exactly when no row's need is null); "check" when it couldn't
   // check (its Check again). "none" asks nothing: ready, ChatGPT found, or models off; `rows` tells those apart. ChatGPT's
   // Set up is "install": Codex is installed from OpenAI's page, as Claude Code's Install in Terminal installs it.
   const NEEDS = { wait: null, ready: "none", none: "none", "sign-in": "sign-in", update: "update", install: "install", setup: "install", check: "check" };
@@ -686,7 +685,7 @@ export function initSettings(deps) {
     actions(r, "check", () => [h("button", { type: "button", id: "chatgpt-check", onclick: checkChatgpt }, "Check again")]);
   }
 
-  /** Before the files folder changes (step 3.4; owner, 2026-12-08, "Change… saves any unsaved edits first", "Show the dialog"):
+  /** Before the files folder changes:
    *  every open design system is checked for a model at work before anything is saved; then the open files are saved
    *  (app.js's saveOpenFiles); then each design system with unsaved edits, one after another, through its own Save dialog,
    *  stopping at the first Cancel. Resolves true when all is saved, else false with why said (F6): in the folder row when
@@ -742,7 +741,7 @@ export function initSettings(deps) {
       if (change?.getClientRects().length) change.focus({ preventScroll: true }); // never a hidden one
     }));
   }
-  /** Before the Mac app quits, closes its window or reloads (shell-quit-save-spec.md; owner, 2026-12-14, "Yes, fix it now"):
+  /** Before the Mac app quits, closes its window or reloads:
    *  the field being typed in is committed as a press elsewhere would commit it, only in the Design panel, the pages list and
    *  the canvas's name field (never on hide: the Mac app's page is hidden whenever its window is behind, and a blur then would
    *  leave the keys on the canvas, where ⌫ deletes a layer). One yield lets that field's own writes go out; then every open
@@ -936,7 +935,7 @@ export function initSettings(deps) {
       say("folder", `Opening Claudesign on “${d.name}”…`);
       if (button) whileBusy(button, () => new Promise(() => {}));
     }
-    // The new folder is used from Baker's next start (A9; shell-start-alerts-spec.md §2.2, owner, 2026-12-20, "yes to all"): the
+    // The new folder is used from Baker's next start: the
     // server is borrowed, so the app can't start Baker again on it. Said in Settings ▸ General's folder row, where the folder is
     // changed; with Settings closed (Baker ▸ Files Folder…) it opens there, as the folder-changed return does. No toast and no
     // dialog: nothing failed (F6). The keyboard stays where it is. The app is told it was shown by ack(), inside this dispatch;
@@ -958,18 +957,18 @@ export function initSettings(deps) {
    *  log and asks again; the dialog still open is armed again in place, so nothing moves (L1). A page that can't draw it hands
    *  nothing to waitUntil, and the app shows macOS's sheet (F4's exception). The words are the sheet's, with the one sentence
    *  only the page can write: what is not saved (W3: none, nothing said).
-   *  `keep` (shell-keep-edits-spec.md; owner, 2026-12-17, "take all"): the app starts the server again under this page, with no
+   *  `keep`: the app starts the server again under this page, with no
    *  reload. Try Again is then busy until { do: "server", state: "started" }; meanwhile Quit stays and tells the app ("quit" to
    *  its handler), and Show Log waits. On started the page takes the new server's token (app.js, restarted), the dialog closes
    *  and the keyboard goes back where it was.
-   *  A start that fails under the kept page (shell-start-alerts-spec.md; owner, 2026-12-17, "take recommendation"): the app asks
+   *  A start that fails under the kept page: the app asks
    *  { do: "server", state: "start-failed", reason, title, body, answers, log, keep, waitUntil } with its start alert's words and
    *  buttons, and the same dialog is armed again in place with them (one is drawn if none is open). The page adds only the
    *  unsaved sentence; Quit and Choose Folder… are plain, not red (the owner's decision 1).
-   *  A start that fails after a folder change (A-R; the spec's 12-20 revision §2.1, owner, 2026-12-20, "yes to all") is the same
+   *  A start that fails after a folder change is the same
    *  ask with `keep: false`, over Settings: every answer loads Baker again or quits, so its unsaved sentence is “will be lost”. */
   const STOPPED_ACTS = ["try-again", "quit", "show-log"]; // the sheet's order: the first is the default, drawn at the right
-  // Its words, in one place (shell-keep-edits-spec.md §1, word for word; “if”, the owner's decision 3 of 2026-12-17). The labels
+  // Its words, in one place. The labels
   // are the sheet's (F11).
   const STOPPED_SAYS = {
     title: "Claudesign stopped working",

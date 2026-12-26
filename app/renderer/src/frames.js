@@ -330,8 +330,7 @@ export function guard(say) {
   }
 }
 
-/** Runs inside a frame, before any script of the screen's (the BK pass, part B′ of canvas-router-d2-design.md; owner, 2026-12-17,
- *  "take all"). A frame's document is about:srcdoc, but its links resolve against Baker's <base>, so a hash router's
+/** Runs inside a frame, before any script of the screen's. A frame's document is about:srcdoc, but its links resolve against Baker's <base>, so a hash router's
  *  pushState(state, "", "#/a") names http://…/#/a, which differs from the document in more than its fragment: the browser refuses
  *  it (SecurityError). Each of pushState and replaceState runs as the browser has it first; only when it throws SecurityError,
  *  and the address it was given differs from the base or the document only in its fragment, is it run again with
@@ -726,12 +725,12 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
     getSelection().removeAllRanges();
     el.blur();
   }
-  // Keys typed as an editing opens (qa, 2026-12-07: "nothing typed may be lost"). The shell holds what is typed from what
+  // Keys typed as an editing opens. The shell holds what is typed from what
   // starts an editing and gives it with "edit", with the keyboard (giveKeyboard); a key that still reaches the shell after that
   // comes in "type". A key can come here before a "type" sent ahead of it: so what this frame gets itself is kept (early) until
   // the shell says nothing more is on its way ("flush", its answer to "took"), and then pressed. Every key is so pressed in the order it was typed. A frame has the keyboard only to edit a text,
   // or when it plays (focus mode: its own fields), where nothing is kept.
-  // What is kept is all that is typed, in one queue (qa, 2026-12-08: "Lại" came out "ạLi"): keys; text that comes with no key
+  // What is kept is all that is typed, in one queue: keys; text that comes with no key
   // (an input method's commit, the accent picker, dictation), held at its beforeinput; a paste; the editing's own ⌘ keys.
   // A composition cannot be held (its events cannot be stopped): as one starts, what is kept is pressed first, and keys the
   // shell passes on meanwhile wait for its end (later). Keys that reach this frame with no editing (the keyboard still here
@@ -889,8 +888,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
     if (!e.isTrusted || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
     if ((e.metaKey || e.ctrlKey) && e.code === "KeyR" && !e.shiftKey && !e.altKey) e.preventDefault();
   }));
-  // A drag of files from outside Baker never reaches the screen (D2's sub-line, D10; PLAN.md, “Dropping files on the canvas”,
-  // owner 2026-12-21). Taken here first, on the window's capture, before any listener of the screen's: none of them sees it, and
+  // A drag of files from outside Baker never reaches the screen. Taken here first, on the window's capture, before any listener of the screen's: none of them sees it, and
   // its default (opening the file in the frame) never runs. The page is told the drag's course ("filedrag": over, at most each
   // 100 ms; leave, out of the frame; drop; end), with the point in the frame's pixels, never the files: in Chrome a drag that
   // came in over a frame stays with it even once the page's catcher covers it (qa's control page, 2026-12-21; a move or a key after
@@ -1054,13 +1052,14 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
       // 1.5 s). The layer rule is the page's, sent with the question. Only plain data goes back: no element, each finding's
       // layer by its id (its own data-bk-id, or the nearest above it: a layer the system's script made has none). At most 200.
       const idOf = (el) => { for (let n = el; n && n.getAttribute; n = n.parentElement) { const id = n.getAttribute("data-bk-id"); if (id) return id; } return ""; };
-      const drawn = Promise.all([document.fonts.ready, ...[...document.images].map((i) => i.decode().catch(() => {}))]);
+      const failed = new WeakSet(); // the pictures whose decode rejected: no-picture's (item 19, row 5)
+      const drawn = Promise.all([document.fonts.ready, ...[...document.images].map((i) => i.decode().catch(() => { failed.add(i); }))]);
       Promise.race([drawn, new Promise((r) => setTimeout(r, 1500))]).then(() => {
         let found = null;
         try {
           layoutMade ||= layoutKit && layoutKit();
           layoutMade.useLayerRule(m.layers || null, m.standIn || null);
-          found = layoutMade.layoutOf(document, { width: innerWidth, height: innerHeight, components: Array.isArray(m.components) ? m.components : [], standIn: m.standIn || null, margins: m.margins && typeof m.margins === "object" ? m.margins : null })
+          found = layoutMade.layoutOf(document, { width: innerWidth, height: innerHeight, components: Array.isArray(m.components) ? m.components : [], standIn: m.standIn || null, margins: m.margins && typeof m.margins === "object" ? m.margins : null, pictures: { failed, origin: parentOrigin }, contrast: true })
             .slice(0, 200).map(({ el, other, ...f }) => Object.assign(f, { id: idOf(el) }, other ? { otherId: idOf(other) } : {}));
         } catch { found = null; }
         send({ type: "layout", seq: m.seq, found });
@@ -1119,8 +1118,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
       early = []; catching = false; asked = false; clearTimeout(catchTimer); composing = false; later = [];
     } else if (m.type === "hit") {
       // An image or an icon the point is not given to (pointer-events: none, or under its holder's own drawing) is still what
-      // the designer points at when the point is inside its box (owner, 2026-12-16: "the assets are not able to be selected";
-      // canvas-media-layers-ux.md §4). Only when the element hit is no image or icon: one inside the element hit, or, set
+      // the designer points at when the point is inside its box. Only when the element hit is no image or icon: one inside the element hit, or, set
       // with pointer-events: none and placed out of the flow, one inside its parent (an icon laid over a field). None that a
       // negative z-index puts underneath (ux ruling 6, 2026-12-16). The deepest such, the later in the markup on a tie, stands
       // for the element hit. Read only: boxes and computed style (C8). The shell then takes the layer at the level a press
@@ -1471,15 +1469,14 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
   if (self) self.remove();
 }
 
-// An emptied text (PLAN, D4) is 0 px tall, so it could not be hovered or pressed on the canvas. In the frame's copy only, it
+// An emptied text is 0 px tall, so it could not be hovered or pressed on the canvas. In the frame's copy only, it
 // keeps one line of its own height (a zero-width space after it, in its own font), and an inline one an em of width too.
 // Under :where(), so the design system's own rules win; the saved markup never has any of it. (lead, 2026-12-06)
 const EMPTY_TEXT = ':where([data-bk-empty])::after { content: "\\200b"; }\n'
   + ":where(span, a, label, b, strong, i, em, u, s, small, sup, sub, mark, code, abbr, cite, q, time):where([data-bk-empty]) { display: inline-block; min-width: 1em; }";
 
 // A screen's own scroll bars are hidden in its frame, as a phone hides them, so a scrollable layer keeps its whole width, and it
-// still scrolls by wheel and trackpad (owner, 2026-12-21: “the layer show scroll bar on the canvas, this should be hidden because
-// the bar create unwanted space on the scrollable UI frame”, “Hide everywhere”: the canvas, Play and focus). Both engines:
+// still scrolls by wheel and trackpad. Both engines:
 // scrollbar-width for Chrome and newer WebKit, ::-webkit-scrollbar for the Mac app's older WebKit. Important, so a screen's own
 // scroll bar rule doesn't bring the room back. In the frame's copy only: no save or export has it (D3, C8).
 const NO_SCROLLBARS = "* { scrollbar-width: none !important; }\n::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }";
@@ -1578,7 +1575,7 @@ function frameMarkup(screen, theme, token) {
 }
 
 const live = new Map(); // contentWindow → frame
-// ── A screen that tries to leave (claudesign-frame-block-ux.md, option B; owner, 2026-12-16, "yes, B now, A later") ──
+// ── A screen that tries to leave ──
 // The page's policy (frame-src 'none') refuses a frame's own navigation: a script setting location, a <meta refresh>. Chrome
 // then puts its own error page in the frame, and the frame fires a load Baker did not cause; WebKit keeps the screen and fires
 // none. The page gets a securitypolicyviolation for frame-src, and it names no frame: its target is the document, and every
@@ -1588,7 +1585,7 @@ const live = new Map(); // contentWindow → frame
 // batch is closed and each violation in it has had its 1000 ms to be found. A frame found later is told on its own.
 // At most one redraw a frame in 10 s (Canvas's review, 2026-12-16): a screen that navigates on every load would otherwise be
 // drawn again, refused and drawn again without end. Past that, the frame is stuck: the page covers it with Baker's own still card
-// instead of the browser's page (owner, 2026-12-16, "3"; ux Addendum 1, A3), and it is still told. Any redraw of a stuck frame
+// instead of the browser's page, and it is still told. Any redraw of a stuck frame
 // (Show again, an edit) counts as its redraw (drawn), so a screen that tries again within 10 s is covered again at once.
 // A violation with no frame of Baker's found, but with a load of another frame in its window (a design system page's preview,
 // in Chrome), is that frame's: it is not told here as unnamed. blockWatch is the rule alone, given its clock, so it can be
@@ -2024,12 +2021,15 @@ export async function layoutIn(frame) {
  *  without themes): [{ screen, theme, findings }] in the order given, findings as layoutIn gives them (null: no answer).
  *  A screen's frame on the canvas is used when it is there and current; else one is made for the question, out of sight, and
  *  removed after it. At most 4 at a time. The canvas and the selection are not touched. */
-export async function layoutOfFile(screens, themes = PROFILE.themes ? PROFILE.themes.values : ["default"]) {
+//  width: the width to lay it out at (item 19, row 4: 360 for a phone file), the file's by default; at another width no canvas frame
+//  is used. Drawing it leaves the screen's own marks as they were (codeBy, changed: what a stuck canvas frame says), so reading writes
+//  nothing (C8).
+export async function layoutOfFile(screens, themes = PROFILE.themes ? PROFILE.themes.values : ["default"], width = DEVICE.width) {
   const jobs = screens.flatMap((screen) => themes.map((theme) => ({ screen, theme })));
   const results = new Array(jobs.length);
   let holder = null, next = 0;
   const one = async ({ screen, theme }) => {
-    const shown = [...live.values()].find((f) => f.screen === screen && f.theme === theme && frameCurrent(f) && f.iframe.isConnected);
+    const shown = width === DEVICE.width && [...live.values()].find((f) => f.screen === screen && f.theme === theme && (f.width ?? DEVICE.width) === width && frameCurrent(f) && f.iframe.isConnected);
     if (shown) return layoutIn(shown);
     if (!holder) {
       holder = document.createElement("div");
@@ -2037,8 +2037,9 @@ export async function layoutOfFile(screens, themes = PROFILE.themes ? PROFILE.th
       holder.style.cssText = "position:fixed;left:-100000px;top:0;visibility:hidden;pointer-events:none;contain:strict;width:0;height:0";
       document.body.append(holder);
     }
-    const frame = createFrame(screen, theme);
-    frame.iframe.style.cssText = `border:0;width:${DEVICE.width}px;height:${DEVICE.height}px`;
+    const marks = { codeBy: screen.codeBy, changed: screen.changed }, frame = createFrame(screen, theme);
+    Object.assign(screen, marks); frame.width = width; // never taken for another question at another width while it lives
+    frame.iframe.style.cssText = `border:0;width:${width}px;height:${DEVICE.height}px`;
     const loaded = new Promise((resolve) => { frame.iframe.addEventListener("load", resolve, { once: true }); setTimeout(resolve, 8000); });
     holder.append(frame.iframe);
     await loaded;
@@ -2087,10 +2088,17 @@ export function layoutSettled(frame) {
   return new Promise((resolve) => (settling.get(frame) || settling.set(frame, []).get(frame)).push(resolve));
 }
 /** Watch a canvas frame: its document, and each later one, is checked, and onAnswer told. */
-export function watchLayout(frame, onAnswer) {
-  checks.set(frame, { onAnswer, timer: 0, due: false });
+export function watchLayout(frame, onAnswer, onWide = null) {
+  checks.set(frame, { onAnswer, onWide, timer: 0, due: false });
   if (!frame.drawing) checkLater(frame);
 }
+// A phone file's screens are laid out once more at 360 wide, out of sight (item 19, row 4; the coordinator, 2026-12-26), for what
+// runs past the sides of a smaller phone: a document's turn comes after its own check has answered, and after every check due on
+// the canvas, the lowest rank of all, never while the canvas moves (held). One frame at a time, made for it and removed after it
+// (layoutOfFile). frame → the document (its token) it is due for.
+const NARROW = 360;
+const wide = new Map();
+const phoneFile = () => DEVICE.width > NARROW && DEVICE.width <= 480;
 function checkLater(frame) {
   const c = checks.get(frame);
   if (!c) return;
@@ -2101,7 +2109,7 @@ async function nextCheck() {
   if (checking) return;
   let pick = null;
   for (const [frame, c] of checks) if (c.due && frame.iframe.isConnected && (!pick || checkWith.rank(frame) < checkWith.rank(pick[0]))) pick = [frame, c];
-  if (!pick) return;
+  if (!pick) return nextWide();
   if (checkWith.held()) { if (!checkHeld) checkHeld = setTimeout(() => { checkHeld = 0; nextCheck(); }, 100); return; } // asked again once the canvas is still
   const [frame, c] = pick, token = frame.token;
   c.due = false; checking = true;
@@ -2109,7 +2117,27 @@ async function nextCheck() {
   try { found = await layoutIn(frame); } catch { found = null; }
   checking = false;
   window.__layoutRuns = (window.__layoutRuns || 0) + 1; // counted so the checks can see it
-  if (checks.get(frame) === c && frame.token === token && !frame.drawing) { checkedAs.set(frame, token); c.onAnswer(found); settleCheck(frame); }
+  if (checks.get(frame) === c && frame.token === token && !frame.drawing) { checkedAs.set(frame, token); c.onAnswer(found); settleCheck(frame); if (c.onWide && found && phoneFile()) wide.set(frame, token); }
+  requestAnimationFrame(() => nextCheck());
+}
+async function nextWide() {
+  let pick = null;
+  for (const [frame, token] of wide) {
+    const c = checks.get(frame);
+    if (!c || frame.token !== token || !frame.iframe.isConnected) { wide.delete(frame); continue; }
+    if (!frame.drawing && (!pick || checkWith.rank(frame) < checkWith.rank(pick[0]))) pick = [frame, c, token];
+  }
+  if (!pick) return;
+  // The canvas's own checks first: while one is due soon or a frame draws, or the canvas moves, it is asked again shortly.
+  const first = [...checks].some(([frame, c]) => c.timer || (frame.drawing && frame.iframe.isConnected));
+  if (first || checkWith.held()) { if (!checkHeld) checkHeld = setTimeout(() => { checkHeld = 0; nextCheck(); }, 100); return; }
+  const [frame, c, token] = pick;
+  wide.delete(frame); checking = true;
+  let found = null;
+  try { found = (await layoutOfFile([frame.screen], [frame.theme], NARROW))[0]?.findings ?? null; } catch { found = null; }
+  checking = false;
+  window.__wideRuns = (window.__wideRuns || 0) + 1; // counted so the checks can see it
+  if (checks.get(frame) === c && frame.token === token && !frame.drawing && found) c.onWide(found, NARROW);
   requestAnimationFrame(() => nextCheck());
 }
 

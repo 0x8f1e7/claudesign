@@ -1,5 +1,4 @@
-// A file's own pictures (C9 step 1; PLAN.md, “Dropping files on the canvas (owner, 2026-12-21)”, and “Fills: gradient, image,
-// video”, decisions 1 and 4). One rule for whoever takes a picture in: the store's route (/api/file/asset), the HTML export
+// A file's own pictures. One rule for whoever takes a picture in: the store's route (/api/file/asset), the HTML export
 // (⌘E, which carries them inline) and Shell's zip v2 on import. Pure: no I/O, nothing of dev-server's.
 //
 // A picture lives in its file's folder as assets/<name>, one copy however many screens and revisions use it, and a screen names
@@ -93,6 +92,47 @@ export function pictureName(bytes, originalName) {
   if (checked.refuse) return { refuse: checked.refuse, why: PICTURE_SAID[checked.refuse](originalName, bytes?.length || 0) };
   const hash = crypto.createHash("sha256").update(bytes).digest("hex").slice(0, 16);
   return { name: `${pictureSlug(originalName)}-${hash}.${checked.kind}`, kind: checked.kind, hash };
+}
+
+/** A picture's size as it is drawn, { width, height } in its own pixels, read from its header (PNG, JPEG, GIF, WebP): a JPEG's
+ *  Exif turn is counted, as a browser counts it. null when the header doesn't say. For the model's line about an attached picture. */
+export function pictureSize(bytes) {
+  const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), said = (width, height) => (width > 0 && height > 0 ? { width, height } : null);
+  try {
+    const { kind } = checkPicture(b);
+    if (kind === "png") return b.toString("latin1", 12, 16) === "IHDR" ? said(b.readUInt32BE(16), b.readUInt32BE(20)) : null;
+    if (kind === "gif") return said(b.readUInt16LE(6), b.readUInt16LE(8));
+    if (kind === "webp") {
+      const form = b.toString("latin1", 12, 16);
+      if (form === "VP8X") return said(b.readUIntLE(24, 3) + 1, b.readUIntLE(27, 3) + 1);
+      if (form === "VP8L") { const v = b.readUInt32LE(21); return b[20] === 0x2f ? said((v & 0x3fff) + 1, ((v >>> 14) & 0x3fff) + 1) : null; }
+      return form === "VP8 " && starts(b, [0x9d, 0x01, 0x2a], 23) ? said(b.readUInt16LE(26) & 0x3fff, b.readUInt16LE(28) & 0x3fff) : null;
+    }
+    if (kind !== "jpg") return null;
+    let turned = false;
+    for (let at = 2; at + 4 <= b.length;) {
+      if (b[at] !== 0xff) return null;
+      const mark = b[at + 1];
+      if (mark === 0xff) { at += 1; continue; } // fill bytes before a marker
+      if (mark === 0x01 || (mark >= 0xd0 && mark <= 0xd8)) { at += 2; continue; } // a marker with no length
+      if (mark === 0xd9 || mark === 0xda) return null; // the picture itself began, and no size was said
+      const length = b.readUInt16BE(at + 2);
+      if (length < 2) return null;
+      if (mark >= 0xc0 && mark <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(mark)) { const height = b.readUInt16BE(at + 5), width = b.readUInt16BE(at + 7); return turned ? said(height, width) : said(width, height); }
+      if (mark === 0xe1 && b.toString("latin1", at + 4, at + 10) === "Exif\0\0") turned = exifTurned(b.subarray(at + 10, at + 2 + length));
+      at += 2 + length;
+    }
+  } catch { /* a header cut short says nothing */ }
+  return null;
+}
+/** True when an Exif block says the picture is drawn on its side (orientation 5 to 8). */
+function exifTurned(x) {
+  try {
+    const little = x.toString("latin1", 0, 2) === "II", u16 = (at) => (little ? x.readUInt16LE(at) : x.readUInt16BE(at)), u32 = (at) => (little ? x.readUInt32LE(at) : x.readUInt32BE(at));
+    const dir = u32(4), count = u16(dir);
+    for (let i = 0; i < count; i++) if (u16(dir + 2 + i * 12) === 0x0112) return u16(dir + 10 + i * 12) >= 5 && u16(dir + 10 + i * 12) <= 8;
+  } catch { /* cut short: not turned */ }
+  return false;
 }
 
 // ── References in a screen ──

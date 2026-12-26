@@ -1,4 +1,4 @@
-// Remove a picture from a file (ux image-making-ux-2026-12-22.md §5.4; owner, 2026-12-23 “yes”): the pure part, the use check
+// Remove a picture from a file: the pure part, the use check
 // and its words. The server reads every page's screens and frames from disk (the file's own components and their variants are
 // frames), adds the unsaved screens the page sends, and asks here whether any of them names the picture. Pure: no I/O.
 //

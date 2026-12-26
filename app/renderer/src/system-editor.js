@@ -393,8 +393,9 @@ export function initSystemEditor(deps) {
     paintChat();
     const done = (fields) => { ask.busy = null; Object.assign(reply, { pending: false, worked: Date.now() - reply.since }, fields); if (!answered) you.unsent = reply.unsent = true; paintChat(); keepChat(); }; // every answer, or why there is none, is kept, with the request's own time (§2.6)
     let res;
+    const turn = deps.turn?.(stopper.signal); // a drop on its canvas still being written: the draft is read after it
     try {
-      res = await post("/api/system/ask", { id, prompt, ...(files.length ? { attachments: files } : {}), ...(web ? web.body(pages) : {}), ...(said.length ? { conversation: said } : {}), draft: { tokens: d.tokens, readme: d.readme, bundleCss: d.bundleCss,
+      res = await post("/api/system/ask", { ...(turn && (await turn)), id, prompt, ...(files.length ? { attachments: files } : {}), ...(web ? web.body(pages) : {}), ...(said.length ? { conversation: said } : {}), draft: { tokens: d.tokens, readme: d.readme, bundleCss: d.bundleCss,
         components: d.components.map((c) => ({ name: c.name, rootClass: c.rootClass, readme: c.readme, preview: c.preview })) } }, stopper.signal, (p) => { if (takeProgress(reply, p) && reply.pending) paintChat(); });
     } catch (e) { ask.text = typed; ask.files.push(...files); web?.restore(pages); return done({ error: e.name === "AbortError" ? "Stopped. Nothing was changed." : "The model could not be asked: Claudesign did not answer. Check that it is still running." }); }
     if (!res.ok) { ask.text = typed; ask.files.push(...files); web?.restore(pages); return done({ error: `The model could not be asked: ${await refusal(res)}` }); } // its files and pages back with its words, as on no answer (F6)

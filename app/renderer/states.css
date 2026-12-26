@@ -49,7 +49,7 @@ button:focus-visible, select:focus-visible, summary:focus-visible, input[type="c
 /* A dropdown inside a field (the side panel's .fld, the colour picker's model): the field's 1px accent border is its one
    ring, also while its menu is open; the select inside draws none. */
 #right .fig .fld select:focus-visible, .color-picker .fld select:focus-visible { outline: none !important; }
-#right .fig .fld:has(select[aria-expanded="true"]), .color-picker .fld:has(select[aria-expanded="true"]), #right .fig .fld.off:has(select:focus) { border-color: var(--accent); }
+#right .fig .fld:has(select[aria-expanded="true"]), .color-picker .fld:has(select[aria-expanded="true"]) { border-color: var(--accent); }
 /* A tab is its name and its close button: the ring goes round the tab. */
 #tabs .tab button.open:focus-visible { outline: none !important; }
 #tabs .tab:has(button.open:focus-visible) { outline: 2px solid var(--ring); outline-offset: -2px; }
@@ -66,8 +66,8 @@ button:focus-visible, select:focus-visible, summary:focus-visible, input[type="c
 #mode button:not([aria-selected="true"]):hover { background: var(--tint-quiet); }
 #mode button:not([aria-selected="true"]):active { background: var(--tint-pressed); }
 
-.segmented button:not([aria-checked="true"]):hover { background: var(--tint-hover); }
-.segmented button:not([aria-checked="true"]):active { background: var(--tint-pressed); }
+.segmented button:not([aria-checked="true"]):hover:not(:disabled, [aria-busy="true"]) { background: var(--tint-hover); }
+.segmented button:not([aria-checked="true"]):active:not(:disabled, [aria-busy="true"]) { background: var(--tint-pressed); }
 .dash-search .clear:hover { background: var(--tint-hover); } .dash-search .clear:active { background: var(--tint-pressed); }
 
 .item:hover, .menu button:hover:not(:disabled, [aria-busy="true"]) { background: var(--tint-hover); }
@@ -100,6 +100,19 @@ dialog .buttons button.primary:active:not(:disabled, [aria-busy="true"]) { backg
 /* ── Disabled: the same everywhere ── */
 button:disabled:not([aria-busy="true"]), select:disabled:not([aria-busy="true"]) { color: var(--text-3) !important; }
 dialog .buttons button.primary:disabled, .dash-main header > button.primary:disabled, .dash-main .dash-empty > button.primary:disabled { background: var(--field); }
+/* A field and a segmented control that are off, by the control's own :disabled, wherever they are drawn (property-canvas-ux-rulings.md B3,
+   2026-12-24): no fill, a line round them, no hover, no press. .off says it for a field whose control isn't disabled, a text that is only
+   read. The words stay readable: --text-3 is 4.8:1 at least on what is under them, the chosen segment's --text-2 6.7:1, light and dark
+   (check-panel-short-node.mjs works them out). A dropdown still live in a field that is off (W and H) keeps its chevron, its press and
+   the accent line. */
+.fld.off, .fld:has(> input:disabled), .fld:has(> select:disabled:not(.mode)) { background: none !important; cursor: default !important; }
+.fld.off:not(:has(select:focus, select[aria-expanded="true"])), .fld:has(> input:disabled):not(:has(select:focus, select[aria-expanded="true"])), .fld:has(> select:disabled:not(.mode)) { border-color: var(--line) !important; }
+.fld.off input, .fld input:disabled { color: var(--text-3) !important; cursor: default !important; }
+.fld.pick.off::after, .fld.pick:has(> select:disabled)::after, .fld .slot:disabled, .fld .size:has(select:disabled) > .icon { display: none !important; }
+.fld .size:has(select:disabled) > .word { opacity: 1 !important; }
+.fld .chip:disabled { background: var(--panel) !important; }
+.seg:has(> button:disabled):not(:has(> button:enabled)), .segmented:has(> button:disabled):not(:has(> button:enabled)) { background: none !important; box-shadow: inset 0 0 0 1px var(--line); }
+.seg button[aria-pressed="true"]:disabled, .segmented button:is([aria-checked="true"], [aria-selected="true"]):disabled { background: var(--field) !important; box-shadow: inset 0 0 0 1px var(--line) !important; color: var(--text-2) !important; }
 
 /* ── Fields: a border on hover says "you can type here" before the focus border says "you are" ── */
 .row input[type="text"]:hover:not(:focus), #design input[type="text"]:hover:not(:focus), .pair input:hover:not(:focus),

@@ -26,9 +26,21 @@ export const WORDS = {
   // A held screen selected whole (D8): beside the held words, here rather than in save-gate.mjs, which check-canvas-small-node
   // holds to main's text.
   held: "Layers can’t be moved on this screen. Take the code out to work on it.",
-  instance: (name) => `This is part of ${name}. Change it on ${name}.`,
+  // A layer inside an instance (C24): INSTANCE_SHAPE's words (app.js), with the way out, for the drag and the arrows alike.
+  instance: (name) => `${name} is an instance, so its layers come from ${name}. Change them on ${name}, or Detach it.`,
   token: (axis, name) => `${axis} is the token ${name}. Detach it to move the layer.`,
   unit: (axis, value) => `${axis} was ${value}; it’s now in px.`,
+  // A drop that can't be (CF2), said at release, never while passing over it.
+  elsewhere: (name) => `Layers move within their screen. Use Cut and Paste to put ${name} on another screen.`,
+  body: (name) => `Drop ${name} inside a layer of this screen.`,
+  nest: (name, target) => `${name} can’t go inside ${target}: a web page doesn’t allow it there.`,
+  parents: "Select layers in one parent to drag them together.",
+  placed: "Select layers placed the same way to drag them together.",
+  // A layer that stayed in place while the screen scrolled, dropped into another parent, in its flow or not (ux rulings 2 and 8, 2026-12-24). n: the fixed ones only.
+  fixed: (name, n = 1) => (n > 1 ? `${n} layers no longer stay in place when the screen scrolls.` : `${name} no longer stays in place when the screen scrolls.`),
+  unsaved: (name) => `${name} can’t go there: Claudesign couldn’t save this screen afterwards.`, // refused by the round check for a reason that isn't nesting
+  broke: "The move didn’t finish, so nothing was changed. Try again.",
+  brokeAfter: "The move may not be complete. ⌘Z takes it back.",
 };
 
 const ARROW_KEYS = { ArrowUp: ["y", -1], ArrowDown: ["y", 1], ArrowLeft: ["x", -1], ArrowRight: ["x", 1] };
@@ -72,8 +84,12 @@ export function arrowDir(layout, key) {
 /** Whether an arrow moves towards the seen start (its words are “already first”) or the end (“already last”). */
 export const towardsStart = (key) => key === "ArrowUp" || key === "ArrowLeft";
 
-/** Whether a slot is the layer's own (just before or after itself): a release there writes nothing (V11). */
-export const ownSlot = (index, self) => index === self || index === self + 1;
+/** Whether a slot is the layer's own (just before or after itself): a release there writes nothing (V11). self: its place, or for
+ *  several dragged together theirs, in order: their own slot only when nothing stands between them. */
+export const ownSlot = (index, self) => {
+  const at = Array.isArray(self) ? self : [self];
+  return at.length > 0 && at.every((n, i) => n === at[0] + i) && index >= at[0] && index <= at.at(-1) + 1;
+};
 
 const overlapY = (a, b) => Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > 0;
 const distance = (r, p) => Math.hypot(Math.max(r.x - p.x, 0, p.x - (r.x + r.width)), Math.max(r.y - p.y, 0, p.y - (r.y + r.height)));
@@ -224,4 +240,141 @@ export function whyNot(o) {
   if (o.instance) return WORDS.instance(o.instance);
   if (o.root) return WORDS.root;
   return "";
+}
+
+// ── A layer dragged out of its parent ─────────────
+// The layer that takes a drop is the innermost one under the pointer that can hold layers, by element, role and computed style,
+// never by a class (D1). What follows are the rules; app.js asks the frame and writes.
+
+/** What the drag reads of a layer that may take the drop. */
+export const TARGET_PROPS = [...PARENT_PROPS, "position"];
+/** The edge band and the smallest layer entered, in screen px at any zoom, along the main axis of the layer's own parent: nearer an
+ *  edge, or in a smaller layer, the drop goes beside it. ⌘ passes both. The dragged layer's own parent has neither: it is left only past
+ *  its edges, so a layer reaches its first and its last place (the coordinator, 2026-12-24). */
+export const BAND = 8, FLOOR = 24;
+/** How long a release waits for the frame's answer to its own point; after that nothing is written, and it is said. */
+export const DROP_WAIT = 2000;
+
+/** Whether point p is aimed inside box r along an axis, at zoom z. */
+export function aimsInside(axis, r, p, z) {
+  const [a, size, v] = axis === "y" ? [r.y, r.height, p.y] : [r.x, r.width, p.x];
+  return size * z >= FLOOR && (v - a) * z > BAND && (a + size - v) * z > BAND;
+}
+/** Whether p is in box r, its edges included. */
+export const inBox = (r, p) => p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height;
+/** For a drop in a screen's blank, the point that gives the nearest end of its top layer's flow: the corner of its box r at its nearer end;
+ *  in a wrap, a grid or words, which run over several rows, the pointer itself (slotAt takes the layer nearest it). */
+export const nearEnd = (layout, r, p) => (layout.line === "beside" ? p : (layout.axis === "y" ? p.y < r.y + r.height / 2 : p.x < r.x + r.width / 2) ? { x: r.x, y: r.y } : { x: r.x + r.width, y: r.y + r.height });
+/** Of several with a box (r), the one nearest p; null for none. */
+export const nearest = (list, p) => list.reduce((best, g) => (!best || distance(g.r, p) < distance(best.r, p) ? g : best), null);
+/** The box around several, those that aren't drawn left out; null when none is. */
+export function unionOf(rects) {
+  const all = rects.filter((r) => r && (r.width || r.height));
+  if (!all.length) return null;
+  const x = Math.min(...all.map((r) => r.x)), y = Math.min(...all.map((r) => r.y));
+  return { x, y, width: Math.max(...all.map((r) => r.x + r.width)) - x, height: Math.max(...all.map((r) => r.y + r.height)) - y };
+}
+/** A parent's content box: its border box less its borders and padding. */
+export function contentBox(ps, box) {
+  const n = (p) => parseFloat(ps[p]) || 0, l = n("border-left-width") + n("padding-left"), t = n("border-top-width") + n("padding-top");
+  return { x: box.x + l, y: box.y + t, width: Math.max(0, box.width - l - n("border-right-width") - n("padding-right")), height: Math.max(0, box.height - t - n("border-bottom-width") - n("padding-bottom")) };
+}
+/** The insertion line in a parent with nothing in its flow: along its content box's top. */
+export const emptyLine = (inner) => ({ x1: inner.x, y1: inner.y, x2: inner.x + inner.width, y2: inner.y });
+
+const CONTROL_ROLES = /^(button|link|tab|menuitem|option|checkbox|radio|switch)$/;
+/** A control by its element or its role. One that holds no layers of its own isn't entered without ⌘. */
+export const isControl = ({ tag, href = false, role = "" }) => /^(button|label|summary)$/.test(tag) || (tag === "a" && href) || CONTROL_ROLES.test(String(role).trim().toLowerCase());
+
+/** Whether a layer places what it holds absolutely: positioned, neither flex nor grid, and either its shown children are all
+ *  placed absolutely or it holds nothing at all. kids: its shown children, { position }; loose: a word or a picture in it that is
+ *  no child layer placed absolutely. A drawn frame is one; a positioned badge with a label is not. */
+export const isFree = ({ position, display, kids = [], loose = false }) =>
+  /^(relative|absolute|fixed|sticky)$/.test(position || "") && !/flex|grid|contents/.test(display || "") && !loose && kids.every((k) => /^(absolute|fixed)$/.test(k.position));
+
+/** What a web page doesn't allow though its parser keeps it: a button or a link inside a button, a block inside a heading. What the
+ *  parser tears apart (a block inside a p, a link inside a link, a button inside a button) is found by reading the page back
+ *  (app.js, dropFault). inside: the tags dragged; around: those of the layer that takes them and what holds it. */
+const BLOCK = /^(address|article|aside|blockquote|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|table|ul)$/;
+export const badNest = (inside, around) => (around.includes("button") && inside.some((t) => t === "a" || t === "button")) || (around.some((t) => /^h[1-6]$/.test(t)) && inside.some((t) => BLOCK.test(t)));
+/** What reading markup again tears apart: for each element of a copy of a document, whether it has another parent then, is gone, or is
+ *  there twice. A set of “element in parent”, by their numbers (their place among all; numbers, for a copy where one was moved). parse:
+ *  text → document. The copy is written on (its numbers): never the screen's own document. */
+export function tornIn(doc, all, parse) {
+  const N = "data-bk-n", mark = (el) => el?.getAttribute?.(N) ?? "", torn = new Set(), back = new Map();
+  all.forEach((el, i) => el.setAttribute(N, String(i)));
+  for (const el of parse(`<!doctype html>\n${doc.documentElement.outerHTML}`).querySelectorAll(`[${N}]`)) back.set(mark(el), back.has(mark(el)) ? null : mark(el.parentElement));
+  for (const el of all) if (back.get(mark(el)) !== mark(el.parentElement)) torn.add(`${mark(el)} in ${mark(el.parentElement)}`);
+  return torn;
+}
+
+/** Where a point of the frame is inside a layer that is the containing block: from its padding box, what it is scrolled by
+ *  included, its own scale taken out. room: { x, y, w, h (as drawn), left, top (its borders), pw, ph (its padding box), sx, sy
+ *  (scrolled by), ow, oh (its size as laid out) }. */
+export function inRoom(room, p) {
+  const kx = room.ow ? room.w / room.ow : 1, ky = room.oh ? room.h / room.oh : 1;
+  return { x: (p.x - room.x) / (kx || 1) - room.left + room.sx, y: (p.y - room.y) / (ky || 1) - room.top + room.sy };
+}
+/** The sides a layer dropped at `at` gets in its new parent, in whole px, the constraints it had kept. */
+export function landAt(at, size, room, how = {}) {
+  const base = (a, s, r) => ({ start: a, end: r - a - s, center: a - r / 2 });
+  return { ...shift(base(at.x, size.w, room.pw), 0, how.h || "start", H_SIDES), ...shift(base(at.y, size.h, room.ph), 0, how.v || "start", V_SIDES) };
+}
+/** The size a layer dropped into another parent, placed absolutely, needs written to stay as it is drawn: { width?, height? }.
+ *  abs: it was placed absolutely already. look: the frame's inspect answer; trial: its "absbox" answer (a layer in flow), or null;
+ *  own: its own declared width and height; at: where it lands; how: its constraints. What hugs keeps hugging (C13): nothing, or
+ *  max-content where the room beside it is less than it needs; its px only when it was already squeezed. A % is written in px. */
+export function dropSize({ abs, instance = false, look, trial = null, own = {}, at, room, how = {} }) {
+  const { w, h, bx = 0, by = 0 } = look, h0 = how.h || "start", v0 = how.v || "start", px0 = (n) => px(r2(Math.max(0, n)));
+  const roomFor = (x, all) => (h0 === "end" ? x + w : all - x), short = roomFor(at.x, room.pw) < w - 0.5, out = {};
+  const keep = abs ? {} : holdsBox({ instance, sizeW: look.sizeW, sizeH: look.sizeH, w: trial ? trial.w : w, h: trial ? trial.h : h, bx, by, absW: trial?.absW, absH: trial?.absH, mcW: trial?.mcW, mcH: trial?.mcH });
+  const squeezed = abs ? roomFor(look.x, look.pw) <= w + 0.5 : Number.isFinite(trial?.mcW) && Math.abs(trial.mcW - w) > 0.5;
+  if (keep.width != null) out.width = typeof keep.width === "string" ? keep.width : px0(keep.width);
+  else if (h0 !== "both" && look.sizeW === "hug" && (short || (abs && squeezed))) out.width = squeezed ? px0(w - bx) : "max-content";
+  if (keep.height != null) out.height = px0(keep.height);
+  if (!out.width && h0 !== "both" && /%/.test(own.width || "")) out.width = px0(w - bx);
+  if (!out.height && v0 !== "both" && /%/.test(own.height || "")) out.height = px0(h - by);
+  return out;
+}
+/** What says a layer's size in its own px: computed values, so no scale or turn around it is in them, and they aren't rounded. */
+export const SIZE_PROPS = ["width", "height", "min-width", "min-height", "box-sizing", ...["left", "right", "top", "bottom"].flatMap((s) => [`padding-${s}`, `border-${s}-width`])];
+/** That size from those values: { w, h, minW, minH }, its edges in; null for one with none in px (an inline layer, auto, a %). ex, ey: what
+ *  a width or a height written on it leaves out (its padding and borders, none with border-box). Null when the frame didn't answer. */
+export function ownSize(v) {
+  if (!v) return null;
+  const n = (p) => parseFloat(v[p]) || 0, edges = (a, b) => (v["box-sizing"] === "border-box" ? 0 : n(`padding-${a}`) + n(`padding-${b}`) + n(`border-${a}-width`) + n(`border-${b}-width`)), ex = edges("left", "right"), ey = edges("top", "bottom");
+  const all = (p, e) => (/^[\d.]+px$/.test(v[p] || "") ? parseFloat(v[p]) + e : null);
+  return { w: all("width", ex), h: all("height", ey), minW: all("min-width", ex), minH: all("min-height", ey), ex, ey };
+}
+const AXES = [["width", "w", "ex", "minW", "sizeW", "h"], ["height", "h", "ey", "minH", "sizeH", "v"]], SAME = 0.5;
+/** The px a drop writes, in the layer's own px: the frame's boxes, which they were worked out from, are as drawn, a scale around them in.
+ *  None where the layer has it written (own). */
+export const inOwnPx = (css, was, own = {}) => Object.fromEntries(Object.entries(css).flatMap(([p, v]) => {
+  const a = AXES.find((x) => x[0] === p), at = a && was?.[a[1]] != null && /^[\d.]+px$/.test(v) ? was[a[1]] - was[a[2]] : null;
+  return at === null ? [[p, v]] : /^[\d.]+px$/.test(own[p] || "") && Math.abs(parseFloat(own[p]) - at) <= SAME ? [] : [[p, px(r2(Math.max(0, at)))]];
+}));
+/** Whether a layer's size may be lost in another parent, so it is tried there (frames.js "landsize"): not where it is written on the layer
+ *  in px, its own or its landing's, nor where its sides hold it (Both), nor where it hugs its content with no minimum holding it. */
+export const maySizeGo = ({ look, was, css = {}, own = {}, how = {} }) => AXES.some(([p, size, e, min, kind, side]) => {
+  if (how[side] === "both" || was?.[size] == null) return false;
+  if (look[kind] === "hug") return !own[`min-${p}`] && was[min] > was[e] + SAME && Math.abs(was[size] - was[min]) <= SAME;
+  const set = css[p] || own[p] || "";
+  return !(/^[\d.]+px$/.test(set) && Math.abs(parseFloat(set) + was[e] - was[size]) <= SAME);
+});
+/** What a layer dropped, placed absolutely, still needs written to keep its size, once its landing's CSS was tried in its new parent. was,
+ *  there: its size before, and there (ownSize); there null: the frame didn't answer. A size a rule of its old parent gave (“.list > div”)
+ *  is lost there, or a rule of the new one gives another: its px is written (the coordinator, 2026-12-24; as Absolute does, C13), and also
+ *  when that isn't known. A layer that hugs its content goes on hugging; where a minimum of its old parent held it, that minimum is
+ *  written. Nothing where the size comes out the same, or where its sides hold it (Both). */
+export function keepsDrawn({ look, was, there = null, how = {} }) {
+  const out = {};
+  for (const [p, size, e, min, kind, side] of AXES) {
+    if (how[side] === "both" || was?.[size] == null) continue;
+    const hugs = look[kind] === "hug", own = px(r2(Math.max(0, was[size] - (there || was)[e])));
+    if (!there) { if (!hugs) out[p] = own; continue; }
+    if (there[size] == null || Math.abs(there[size] - was[size]) <= SAME) continue;
+    if (!hugs) out[p] = own;
+    else if (there[size] < was[size] && was[min] != null && Math.abs(was[size] - was[min]) <= SAME) out[`min-${p}`] = own;
+  }
+  return out;
 }

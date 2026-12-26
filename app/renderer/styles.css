@@ -1512,6 +1512,10 @@ dialog .ready { margin: 0 0 10px; color: var(--text); font-weight: 500; }
 #right section.fig > p.empty { margin: 0 0 4px; padding: 0; }
 #right section.fig > button.quiet { display: block; max-width: calc(100% + 8px); margin-left: -8px; line-height: 24px; overflow: hidden; text-overflow: ellipsis; }
 #right section.fig.empty { padding-bottom: 12px; } #right section.fig.empty > header { margin-bottom: 0; } #right section.fig.empty > header h2 { font-weight: 500; color: var(--text-2); }
+/* A section that is its header alone (Position, when the parent places the layer): 49 px, as an empty one, its title kept strong. X and
+   Y are words, 8 px before the buttons: 6 and the header's gap of 2 (B3, owner, 2026-12-24). */
+#right section.fig.line { padding-bottom: 12px; } #right section.fig.line > header { margin-bottom: 0; }
+#right .fig .xy { min-width: 0; margin-right: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
 #right section.fig.head > header h2 { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #right section.fig.head > header .kind { flex: 0 100000 auto; min-width: 2em; overflow: hidden; white-space: nowrap; } /* the element as written gives way to the name first (its shrink outweighs the name's), down to "…"; only then is the name cut. fitName cuts it in the middle (V2; names review C, 2026-12-06) */
 #right section.fig.head > header h2 { flex: 0 1 auto; min-width: 0; } #right section.fig.head > header .spacer { flex: 1 0 8px; } /* 8 px at least between the name and the chip */
@@ -1526,12 +1530,21 @@ dialog .ready { margin: 0 0 10px; color: var(--text); font-weight: 500; }
 #right .fig .fld { position: relative; display: flex; align-items: center; gap: 5px; height: 28px; min-width: 0; padding: 0 7px; background: var(--field); border: 1px solid transparent; border-radius: 6px; cursor: text; }
 #right .fig .fld:hover { border-color: var(--line); } #right .fig .fld:focus-within { border-color: var(--accent); }
 #right .fig .fld .lead { flex: none; display: grid; place-items: center; min-width: 10px; color: var(--text-3); font-size: 11px; }
+/* A field's icon or letter, and a label that stands over one number field, change the number when dragged (property-canvas-ux-rulings.md
+   B4, 2026-12-24). The icon is pressed from the field's left edge to its value, 23 × 28, by padding taken back by margins, so nothing
+   moves; a label by its words only. .still: an Auto, which has a tooltip and no drag. */
+#right .fig .fld .lead:is(.drag, .still) { align-self: stretch; min-width: 23px; margin: -1px -5px -1px -8px; padding: 0 5px 0 8px; }
+#right .fig .lbl:is(.drag, .still) { width: fit-content; justify-self: start; }
+#right .fig :is(.lead, .lbl).drag { cursor: ew-resize; } #right .fig :is(.lead, .lbl).still { cursor: default; }
+#right .fig :is(.lead, .lbl).drag:hover, #right .fig .fld.dragging .lead { color: var(--text); }
+/* While one is dragged: the drag's cursor everywhere, no text selected, and nothing under the pointer takes it, a screen neither. */
+:root.number-drag { cursor: ew-resize !important; }
+:root.number-drag * { cursor: ew-resize !important; pointer-events: none !important; user-select: none !important; -webkit-user-select: none !important; }
 #right .fig .fld .lead.ag { font-weight: 600; font-size: 12px; color: var(--text-2); }
 #right .fig .fld input[type="text"] { all: unset; flex: 1; min-width: 0; height: 100%; color: var(--text); font: inherit; font-variant-numeric: tabular-nums; cursor: text; }
 #right .fig .fld input[type="text"]::placeholder { color: var(--text-3); }
 #right .fig .fld input.token { flex: 0 1 auto; height: 20px; padding: 0 6px; border-radius: 4px; background: var(--panel); box-shadow: 0 0 0 1px var(--line); font-size: 11px; }
 #right .fig .fld .unit { color: var(--text-3); }
-#right .fig .fld.off { background: none; border-color: var(--line); cursor: default; } #right .fig .fld.off input { color: var(--text-3); cursor: default; }
 /* all: unset does not undo the !important padding every select is given for its chevron (above): without this, a field's
    select kept 24px of nothing, and W and H cut their number to "143." (owner, 2026-12-04). */
 #right .fig .fld select { all: unset; flex: 1; min-width: 0; padding-right: 0 !important; align-self: center; color: var(--text); font: inherit; cursor: default; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1560,7 +1573,6 @@ dialog .ready { margin: 0 0 10px; color: var(--text); font-weight: 500; }
 #right .fig .seg button { all: unset; flex: 1; display: grid; place-items: center; border-radius: 6px; color: var(--text-2); cursor: default; }
 #right .fig .seg button:hover:not(:disabled, [aria-busy="true"]) { color: var(--text); }
 #right .fig .seg button[aria-pressed="true"] { background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); }
-#right .fig .seg button:disabled { color: var(--text-3); opacity: 0.55; }
 #right .fig .seg button:focus-visible, #right .fig .ico:focus-visible, #right .fig .grid9 button:focus-visible, #check .ico:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 #right .fig .ico, #check .ico { all: unset; flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--text-2); cursor: default; }
 #right .fig .ico:hover:not(:disabled, [aria-busy="true"]), #check .ico:hover:not(:disabled, [aria-busy="true"]) { background: var(--hover); color: var(--text); } /* a disabled one takes no hover (F1; ux review of step 5) */
@@ -1616,12 +1628,12 @@ dialog .ready { margin: 0 0 10px; color: var(--text); font-weight: 500; }
    placeholder does. A font bound to a token is its chip, as a token in a number field. A field with no menu has no chevron. */
 #right .fig .fld select.unset { color: var(--text-3); }
 #right .fig .fld select.token { flex: 0 1 auto; height: 20px; line-height: 20px; padding: 0 6px !important; border-radius: 4px; background: var(--panel); box-shadow: 0 0 0 1px var(--line); font-size: 11px; }
-#right .fig .fld.pick.off::after { display: none; } #right .fig .fld.off select { color: var(--text-3); }
 /* A Text row's value is cut with "…"; its title has the whole text. */
 #right .row input[type="text"] { text-overflow: ellipsis; }
 /* A menu row's hint on the right (a font token's family), then its check, close to it. */
 .select-menu button kbd { flex: none; white-space: nowrap; } .select-menu button kbd + .icon { margin-left: -14px; }
 #right .fig .note { margin: 8px 0 0; }
+#right .fig .note.sides { padding: 0; } #right .fig .note.sides + .g { margin-top: 8px; } /* Stroke's note on its sides' colours, between two rows */
 #code-layout .row { align-items: center; padding-top: 2px; padding-bottom: 2px; }
 #code-layout select.unset { color: var(--text-3); }
 /* Someone only looking (a shared link, or a viewer of the folder) has the file's pages, when it has more than one, in
@@ -2496,8 +2508,7 @@ div.run-head { cursor: default; }
 .insert-card .ins-foot .fld.pick { cursor: default; padding-right: 22px; }
 .insert-card .ins-foot .fld.pick::after { content: ""; position: absolute; right: 9px; top: 11px; width: 4px; height: 4px; border: solid var(--text-3); border-width: 0 1.25px 1.25px 0; transform: rotate(45deg); pointer-events: none; }
 .insert-card .ins-foot .fld select { all: unset; flex: 1; min-width: 0; padding-right: 0 !important; align-self: center; color: var(--text); font: inherit; cursor: default; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.insert-card .ins-foot .fld select.unset, .insert-card .ins-foot .fld.off select { color: var(--text-3); }
-.insert-card .ins-foot .fld.pick.off::after { display: none; }
+.insert-card .ins-foot .fld select.unset { color: var(--text-3); }
 .insert-card .ins-foot .check { display: flex; align-items: center; gap: 8px; height: 28px; color: var(--text); cursor: default; user-select: none; -webkit-user-select: none; }
 .insert-card .ins-foot .check input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
 
@@ -2639,3 +2650,38 @@ body[data-host] #theme, body[data-host] #device, body[data-host] #device-icon { 
 
 /* A component that isn't visible in its preview, said in Design (canvas-component-frame-ux.md §1): as the off line reads. */
 #right #host-none { margin: 0; padding: 0 16px 8px; color: var(--text-2); font-size: 12px; line-height: 18px; }
+
+/* The zoom menu’s level, typed (property-canvas-ux-rulings.md B7): the side panel's field, 28 high, at the menu's inner radius (8 − 4, L4), its text on
+   the rows' line. Its border is its one ring (F2). */
+#zoom-menu .level { display: block; box-sizing: border-box; width: 100%; height: 28px; margin: 0 0 4px; padding: 0 9px; border: 1px solid transparent; border-radius: 4px; background: var(--field); color: var(--text); font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; outline: 0; cursor: text; user-select: text; -webkit-user-select: text; }
+#zoom-menu .level:hover { border-color: var(--line); } #zoom-menu .level:focus { border-color: var(--accent); }
+
+/* A picture's Fill (panel-image-fill-ux.md; owner, 2026-12-26): one button as a field, the picture at 14 × 14 over the checker, then
+   “Image”. Its border is its one ring (F2): a mouse press leaves none, the open card keeps it. */
+#right .fig button.fld.image { width: 100%; margin: 0; gap: 8px; color: var(--text); font: inherit; text-align: left; cursor: default; outline: none !important; }
+#right .fig button.fld.image:focus:not(:focus-visible, [aria-expanded="true"]) { border-color: transparent; }
+#right .fig button.fld.image:hover:not(:disabled, :focus-visible, [aria-expanded="true"]) { border-color: var(--line); }
+#right .fig button.fld.image[aria-expanded="true"] { border-color: var(--accent); }
+#right .fig button.fld.image:active:not(:disabled, [aria-busy="true"]) { background: var(--field-pressed); }
+#right .fig button.fld.image:disabled { color: var(--text-3); }
+.fld.image .sw { flex: none; display: grid; place-items: center; width: 14px; height: 14px; border-radius: 3px; box-shadow: 0 0 0 1px var(--line); background: var(--checker); }
+.fld.image .sw img { display: block; width: 14px; height: 14px; border-radius: 3px; object-fit: cover; }
+.fld.image .sw.miss, .image-card .ic-shown.miss { color: #00000099; } /* the checker is light in dark mode too */
+
+/* The Image card (image-card.js): the colour picker's surface and body; the picture whole, 216 × 160, over the checker. */
+.image-card:focus { outline: none; } /* it has the keyboard after a press in it; no ring of its own (F2) */
+.image-card > header b { font-weight: 600; user-select: none; -webkit-user-select: none; }
+.image-card .fld.pick { flex: none; cursor: default; padding-right: 22px; }
+.image-card[data-ring="off"] .fld.pick:focus-within:not(:has(select[aria-expanded="true"])) { border-color: transparent; }
+.image-card[data-ring="off"] .fld.pick:hover:not(:has(select[aria-expanded="true"])) { border-color: var(--line); } /* opened or pressed with the mouse: no border of the keyboard's until a key (F2); its own while its list is open */
+.image-card .fld.pick::after { content: ""; position: absolute; right: 9px; top: 11px; width: 4px; height: 4px; border: solid var(--text-3); border-width: 0 1.25px 1.25px 0; transform: rotate(45deg); pointer-events: none; }
+.image-card .fld select { all: unset; flex: 1; min-width: 0; padding-right: 0 !important; color: var(--text); font: inherit; cursor: default; }
+.image-card .fld select.mixed { color: var(--text-2); }
+.image-card .ic-shown { position: relative; flex: none; display: grid; place-items: center; height: 160px; border-radius: 6px; background: var(--checker); overflow: hidden; }
+.image-card .ic-shown img { display: block; width: 100%; height: 160px; object-fit: contain; }
+.image-card .ic-shown::after { content: ""; position: absolute; inset: 0; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--line); }
+.image-card .cp-empty { margin-top: -4px; } .image-card .cp-empty[hidden] { display: none; }
+.image-card .ic-replace { flex: none; width: 100%; height: 28px; margin: 0; padding: 0 8px; border: 1px solid transparent; border-radius: 6px; background: var(--field); color: var(--text); font: inherit; font-weight: 500; cursor: default; }
+.image-card .ic-replace:hover:not(:disabled, [aria-busy="true"]) { background: var(--field-hover); } .image-card .ic-replace:active:not(:disabled, [aria-busy="true"]) { background: var(--field-pressed); }
+.image-card .ic-from p { margin: 0 0 6px; color: var(--text-3); } .image-card .ic-from p.ic-note { margin: 6px 0 0; } .image-card .ic-from[hidden] { display: none; }
+.image-card .asset-grid[data-kind="image"] { grid-template-columns: repeat(3, 1fr); padding: 0; }

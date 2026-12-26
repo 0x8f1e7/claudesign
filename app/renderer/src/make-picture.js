@@ -235,7 +235,11 @@ export function makePicture(deps) {
   const stops = new WeakMap(), retries = new WeakMap(), ids = new WeakMap(), others = new WeakMap(); // others: another window’s run card → the block drawn for it
   let fieldOpen = false, wait = null, runs = 0, idN = 0, running = null, busyHold = null;
   let unbegun = null; // { m, flow }: the run the server accepted, until its block is in the chat (the field's spinner holds it up to 300 ms)
-  let ref = null, lostRef = false, dragging = false, invalid = false, noteKept = false;
+  let ref = null, lostRef = false, dragging = false, invalid = false, noteKept = false, hinted = null;
+  // The composer’s place now, one a file (as web-research.js): words that wait for the server, and a reference still being read, end in
+  // the place they began in, put away with that file (putAway) when another is in front.
+  let seat = {};
+  const waiting = () => wait?.seat === seat;
   const wordsId = (m) => ids.get(m) || ids.set(m, `${deps.id}-picture-w-${++idN}`).get(m);
 
   // ── The field (§2): one block, kept while it is open ─────────────────────────────────────────────────────────────────────
@@ -254,7 +258,7 @@ export function makePicture(deps) {
 
   /** Row 3: the rest hint, a reason (the info icon, the box marked), or a note (the checking line, a replaced reference). */
   function showHint(reason = null, note = null) {
-    invalid = !!reason; noteKept = !!note && !reason;
+    invalid = !!reason; noteKept = !!note && !reason; hinted = reason;
     box.classList.toggle("invalid", invalid);
     if (reason) { input.setAttribute("aria-invalid", "true"); hintText.textContent = reason; hint.title = reason; hint.replaceChildren(icon("info", { size: 12 }), hintText, count); }
     else { input.removeAttribute("aria-invalid"); hintText.textContent = note || FIELD_WORDS.hint; hint.title = note || FIELD_WORDS.hintTitle; hint.replaceChildren(hintText, count); }
@@ -275,17 +279,17 @@ export function makePicture(deps) {
     e.preventDefault(); e.stopPropagation();
     take(files);
   });
-  const leave = () => setTimeout(() => { if (fieldOpen && !wait && !input.value.trim() && !ref && !block.contains(globalThis.document?.activeElement)) closeField(false); }, 0);
+  const leave = () => setTimeout(() => { if (fieldOpen && !waiting() && !input.value.trim() && !ref && !block.contains(globalThis.document?.activeElement)) closeField(false); }, 0);
   block.addEventListener("focusout", leave);
   chooser.addEventListener("change", () => { const files = [...(chooser.files || [])]; chooser.value = ""; if (files.length) take(files); });
   // A file dragged over the block (§2): the box outlined, row 2 says where it goes. The composer’s own drop (attach) never sees it.
   const files = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
-  for (const type of ["dragenter", "dragover"]) block.addEventListener(type, (e) => { if (!files(e) || wait) return; e.preventDefault(); e.stopPropagation(); if (!dragging) { dragging = true; paintRef(); } });
+  for (const type of ["dragenter", "dragover"]) block.addEventListener(type, (e) => { if (!files(e) || waiting()) return; e.preventDefault(); e.stopPropagation(); if (!dragging) { dragging = true; paintRef(); } });
   block.addEventListener("dragleave", (e) => { if (dragging && !block.contains(e.relatedTarget)) { dragging = false; paintRef(); } });
-  block.addEventListener("drop", (e) => { if (!files(e)) return; e.preventDefault(); e.stopPropagation(); dragging = false; paintRef(); if (!wait) take([...(e.dataTransfer?.files || [])]); });
+  block.addEventListener("drop", (e) => { if (!files(e)) return; e.preventDefault(); e.stopPropagation(); dragging = false; paintRef(); if (!waiting()) take([...(e.dataTransfer?.files || [])]); });
 
   // ── Row 2, the reference (§2): nothing, the selected layer’s picture offered, or the one chosen ──────────────────────────────
-  const quiet = (label, run, extra = {}) => { const b = h("button", { type: "button", class: "quiet picture-ref-btn", ...extra, onclick: () => { if (wait || b.getAttribute("aria-disabled") === "true") return; run(); } }, ...label); return b; };
+  const quiet = (label, run, extra = {}) => { const b = h("button", { type: "button", class: "quiet picture-ref-btn", ...extra, onclick: () => { if (waiting() || b.getAttribute("aria-disabled") === "true") return; run(); } }, ...label); return b; };
   let refKey = "";
   function offerNow() {
     const o = canvas.offer?.(), asset = o && assetName(bareToAsset(o.src)); // assets/<name> as written is the same picture (picture-path.mjs)
@@ -293,16 +297,16 @@ export function makePicture(deps) {
   }
   function paintRef(force = false) {
     const offer = ref ? null : offerNow();
-    const key = JSON.stringify([dragging, ref && [ref.asset, ref.name], offer, lostRef, !!wait]);
+    const key = JSON.stringify([dragging, ref && [ref.asset, ref.name], offer, lostRef, waiting()]);
     if (key === refKey && !force) return;
     refKey = key;
     const had = block.contains(globalThis.document?.activeElement) && refRow.contains(globalThis.document?.activeElement);
-    const off = wait ? { "aria-disabled": "true" } : {};
+    const off = waiting() ? { "aria-disabled": "true" } : {};
     let kids;
     if (dragging) kids = [h("span", { class: "picture-ref-note" }, FIELD_WORDS.dropHere)];
     else if (ref) {
       const x = h("button", { type: "button", class: "web-remove", "aria-label": FIELD_WORDS.removeRef(ref.name), title: FIELD_WORDS.removeTitle, ...off,
-        onclick: () => { if (wait) return; ref = null; paintRef(); refRow.querySelector("button")?.focus(); } }, icon("close", { size: 12 }));
+        onclick: () => { if (waiting()) return; ref = null; paintRef(); refRow.querySelector("button")?.focus(); } }, icon("close", { size: 12 }));
       kids = [h("span", { class: "file picture-chip" }, h("img", { src: ref.thumb, alt: "" }), h("span", { class: "name", title: ref.name }, ref.name), x)];
     } else if (offer) {
       const svg = offer.svg ? { "aria-disabled": "true", title: FIELD_WORDS.offerSvg } : { title: offer.name };
@@ -327,6 +331,7 @@ export function makePicture(deps) {
   async function take(list) {
     const pictures = list.filter(Boolean);
     if (!pictures.length) return;
+    const mine = seat;
     let taken = null, refused = null;
     for (const f of pictures) {
       const name = shownName(f.name || "");
@@ -339,6 +344,7 @@ export function makePicture(deps) {
       taken.thumb = `data:${taken.type};base64,${taken.base64}`;
       break;
     }
+    if (mine !== seat) { if (mine.open) Object.assign(mine, taken ? { ref: taken, lostRef: false, why: null } : { why: refused }); return; } // read while another file came in front: it is its own file’s
     if (!fieldOpen) return;
     if (!taken) { showHint(refused); return; } // the refused file is not taken; the reason holds until the next input or choice
     use(taken);
@@ -356,13 +362,13 @@ export function makePicture(deps) {
   /** Esc, Cancel, or the field left empty: closed with nothing sent. While it waits for the server, the post is given up. */
   function closeField(back) {
     if (!fieldOpen) return;
-    if (wait) { wait.ctrl.abort(); endWait(); }
+    if (waiting()) { wait.ctrl.abort(); endWait(); }
     fieldOpen = false; input.value = ""; ref = null; lostRef = false; dragging = false; showHint();
     deps.changed();
     if (back) deps.button()?.focus();
   }
   function enter() {
-    if (wait || invalid) return; // waiting (F5); a reason holds until the next input or choice (§2.1)
+    if (waiting() || invalid) return; // waiting (F5); a reason holds until the next input or choice (§2.1)
     const got = checkWords(input.value);
     if (!got) return; // empty: nothing happens
     const off = got.refused ? null : pictureOff(modelState(), { mine: !!running, busy: busyNow() });
@@ -373,17 +379,25 @@ export function makePicture(deps) {
   }
   // ── Busy on the field (F5): nothing before 180 ms, then the spinner in the icon’s place for at least 300 ms ──────────────────
   function startWait(ctrl) {
-    wait = { ctrl, shownAt: 0, timer: setTimeout(() => { if (wait?.ctrl === ctrl) { wait.shownAt = performance.now(); ico.replaceChildren(spinner()); } }, SHOW_AFTER) };
-    input.readOnly = true; block.setAttribute("aria-busy", "true"); paintRef();
+    wait = { ctrl, seat, shownAt: 0, timer: setTimeout(() => { if (wait?.ctrl === ctrl) { wait.shownAt = performance.now(); paintWait(); } }, SHOW_AFTER) };
+    paintWait();
+  }
+  /** The field as it stands: busy while the words waiting are the ones in it. */
+  function paintWait() {
+    const on = waiting(), spin = on && !!wait.shownAt;
+    input.readOnly = on;
+    if (on) block.setAttribute("aria-busy", "true"); else block.removeAttribute("aria-busy");
+    if (spin !== (ico.dataset.is === "spin")) { ico.dataset.is = spin ? "spin" : "image"; ico.replaceChildren(spin ? spinner() : icon("image")); }
+    paintRef();
   }
   async function waitShown() { for (let left; wait?.shownAt && (left = wait.shownAt + SHOWN_AT_LEAST - performance.now()) > 0;) await new Promise((r) => setTimeout(r, left)); }
-  function endWait() { if (!wait) return; clearTimeout(wait.timer); wait = null; input.readOnly = false; block.removeAttribute("aria-busy"); ico.replaceChildren(icon("image")); paintRef(); }
+  function endWait() { if (!wait) return; clearTimeout(wait.timer); wait = null; paintWait(); }
   /** A busy refusal holds the row off with its sentence until the next menu open after 30 s (§1). */
   function busyNow() { if (busyHold && Date.now() >= busyHold.until) busyHold = null; return busyHold?.why || null; }
 
   // ── The run (§4): one block in the chat it was typed in, beside any request (F15 narrowed) ─────────────────────────────────
   async function make(words, reference, where, target) {
-    const run = ++runs, ctrl = new AbortController();
+    const run = ++runs, ctrl = new AbortController(), mine = seat; // mine: the place the words were typed in, whichever file is in front by then
     startWait(ctrl);
     let begun = false, accepting = null, finish = null, checking = false;
     const m = { role: "model", kind: "picture", text: "", words, ...(reference && { reference: reference.name, refThumb: reference.thumb }),
@@ -396,13 +410,14 @@ export function makePicture(deps) {
       await waitShown();
       if (run !== runs || ctrl.signal.aborted) return;
       endWait();
-      fieldOpen = false; input.value = ""; ref = null; lostRef = false; showHint();
+      const here = mine === seat;
+      if (here) { fieldOpen = false; input.value = ""; ref = null; lostRef = false; showHint(); } else Object.assign(mine, { open: false, text: "", ref: null, lostRef: false, why: null });
       m.since = Date.now();
       m.steps = [{ kind: "picture", label: BLOCK_WORDS.making, status: "active" }];
       host.begin?.(m, where);
       begun = true; unbegun = null;
       deps.changed();
-      deps.focusText();
+      if (here) deps.focusText();
     })();
     /** “Checking the picture” after “Making the picture” (§4), once: true when it was added now. Also at the end, so an answer
      *  that settles before the line’s own turn still keeps the row. */
@@ -414,7 +429,7 @@ export function makePicture(deps) {
     };
     const progress = (p) => {
       if (!p || typeof p !== "object") return;
-      if (p.step === "checking-codex") { if (!accepting && fieldOpen) showHint(null, FIELD_WORDS.checking); return; } // in the field, before the block (§11)
+      if (p.step === "checking-codex") { if (!accepting && mine === seat && fieldOpen) showHint(null, FIELD_WORDS.checking); return; } // in the field, before the block (§11)
       if (p.accepted === true && typeof p.card === "string" && CARD_ID.test(p.card) && !m.id) { m.id = p.card; m.keptBy = "server"; } // the run’s card, written by the server from now on (§12.2): a chat reread holds it as this block, and the page never writes it (A5, F15)
       if (p.accepted === true || p.step === "making") { unbegun ||= { m, flow: where?.flow }; return void accept().catch(() => {}); } // a quit asks about it from here (§12.1); a fault is taken below
       if (p.step === "checking") { checking = true; accept().catch(() => {}).then(() => { if (begun && m.pending && checkingRow()) host.redraw?.(m); }); }
@@ -433,7 +448,8 @@ export function makePicture(deps) {
       await waitShown(); endWait();
       let why = said || (reason === "no-answer" ? FIELD_WORDS.noAnswer : BLOCK_WORDS.failed);
       if (reason === "picture-busy") { why = busyWords(busy); busyHold = { until: Date.now() + PICTURE.busyHold, why }; }
-      if (fieldOpen) { showHint(why); input.focus(); input.select(); }
+      if (mine !== seat) mine.why = why;
+      else if (fieldOpen) { showHint(why); input.focus(); input.select(); }
       return;
     }
     try { await accept(); } catch { /* the block couldn't be begun (host.begin threw): ended below, never left pending */ } // a 200 before any line: it was accepted
@@ -774,7 +790,18 @@ export function makePicture(deps) {
     return h("div", { class: "msg-pair picture-pair" }, bubble(m), answer);
   }
 
+  /** The field leaves with its file, and comes back with it (web-pages.js putAway): its words, its reference and the reason in its line. */
+  function putAway() {
+    const away = Object.assign(seat, { open: fieldOpen, text: input.value, ref, lostRef, why: hinted });
+    seat = {}; fieldOpen = false; input.value = ""; ref = null; lostRef = false; dragging = false; showHint(); paintWait();
+    return away;
+  }
+  function takeOut(away) {
+    seat = away; fieldOpen = away.open; input.value = away.text; ref = away.ref; lostRef = away.lostRef; showHint(away.why); paintWait();
+  }
+
   return {
+    putAway, takeOut, holds: (away) => away.open && (!!away.text.trim() || !!away.ref),
     label: ROW, openField, closeField, field: () => (fieldOpen ? block : null), fieldNodes: () => [block],
     /** The menu row’s reason now (§1), or null. A busy refusal older than 30 s is forgotten at this open. */
     rowOff: () => pictureOff(modelState(), { mine: !!running, busy: busyNow() })?.why || null,

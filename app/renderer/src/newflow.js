@@ -206,7 +206,7 @@ export function initNewFlow(dialog, deps) {
       try {
         for (let tries = 0; ; tries++) {
           await asGiven(ref, group);
-          res = await post("/api/build/flow", { flow: ref, files: group.map((x) => x.file), ...(r.files?.length ? { attachments: r.files } : {}), ...r.web, ...unkeptOf(group) }, undefined, heed);
+          res = await post("/api/build/flow", { ...r.as, flow: ref, files: group.map((x) => x.file), ...(r.files?.length ? { attachments: r.files } : {}), ...r.web, ...unkeptOf(group) }, undefined, heed);
           if (res.status !== 409 || tries === 4 || r.stop) break;
           await new Promise((done) => setTimeout(done, 1500));
         }
@@ -250,7 +250,7 @@ export function initNewFlow(dialog, deps) {
         let res;
         for (let tries = 0; ; tries++) {
           await asGiven(ref, [row]);
-          res = await post("/api/build", { flow: ref, file: row.file, starters, ...(r.files?.length ? { attachments: r.files } : {}), ...r.web, ...(hasUnkept(row) ? { note: row.unkept } : {}) }, undefined, heed);
+          res = await post("/api/build", { ...r.as, flow: ref, file: row.file, starters, ...(r.files?.length ? { attachments: r.files } : {}), ...r.web, ...(hasUnkept(row) ? { note: row.unkept } : {}) }, undefined, heed);
           if (res.status !== 409 || tries === 4 || r.stop) break;
           await new Promise((done) => setTimeout(done, 1500));
         }
@@ -340,7 +340,7 @@ export function initNewFlow(dialog, deps) {
    *  and web-search answers as its planning call carried them ({ pages, research }, or {} with none), sent with every build call
    *  of this request only, so a request with none sends what it did (owner's M6 yes, 2026-12-24). */
   async function build(ref, entries, files = [], stopper = null, label = "", gate = null, report = null, web = {}) {
-    const project = deps.projects().find((p) => p.id === ref.split("/")[0]), profile = await deps.loadProfile((project.cards || []).find((c) => c.name === ref.split("/")[1])?.profile || project.profile), r = { spent: 0, stop: false, files, gate, report, web };
+    const project = deps.projects().find((p) => p.id === ref.split("/")[0]), profile = await deps.loadProfile((project.cards || []).find((c) => c.name === ref.split("/")[1])?.profile || project.profile), r = { spent: 0, stop: false, files, gate, report, web, as: stopper?.as }; // as: the model of the press, of a request that waited (app.js, AS_MODEL)
     if (stopper) stopper.stop = () => { r.stop = true; };
     const rows = await buildSafe(ref, r, profile, entries.length === 1 ? label || entries[0].file.replace(/\.html$/, "") : `${entries.length} new screens`, entries);
     return { rows, spent: r.spent };

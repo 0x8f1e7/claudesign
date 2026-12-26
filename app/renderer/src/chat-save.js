@@ -274,6 +274,8 @@ export function makeChatSaver(deps) {
     drop(test) { for (const [key, b] of [...boxes]) if (test(key)) { clearTimeout(b.timer); boxes.delete(key); telling.delete(key); } },
     /** Why a chat stopped, when its file (or system) went away, "gone", or another file took its address, "replaced"; else "". */
     stopped: (key) => { const b = boxes.get(key); return b?.dead ? b.stopped : ""; },
+    /** Whether this page knows the file's mark, so that `reopen`'s "other" does say another file is there. */
+    marked: (key) => !!boxes.get(key)?.mark,
     /** A chat stopped as `stopped` says, its address opened again and read afresh (`mark`, the read's): "same" when it is the
      *  same file back (its mark as before), and the chat goes on, its waiting messages tried again as before; else "other": its
      *  outbox is let go, and the page reads the new file's chat in its place (the old one's waiting messages were said when it

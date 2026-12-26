@@ -621,10 +621,11 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
   // While the late keys are pressed: how many of them were taken (an Esc among them counts, the editing ended there). Each last
   // word said meanwhile says it, so the shell keeps the rest (they are its until then).
   let lateTaken = null;
+  let pressedKeys = 0; // of the keys the shell passed on ("type") since this editing opened, how many are pressed: each report says it, so the shell knows which it hasn't
   const report = (extra) => {
     if (!editing) return;
     const r = editing.el.getBoundingClientRect();
-    send(Object.assign({ type: "text", n: editing.n, rect: [r.x, r.y, r.width, r.height], nodes: content(editing.el) }, lateTaken === null ? {} : { late: lateTaken }, extra));
+    send(Object.assign({ type: "text", n: editing.n, rect: [r.x, r.y, r.width, r.height], nodes: content(editing.el), typed: pressedKeys }, lateTaken === null ? {} : { late: lateTaken }, extra));
   };
   const kept = (range) => !!range && ([...editing.keep].some((id) => { const k = find(id); return !!k && range.intersectsNode(k); }) || [...(editing.made?.elements || [])].some((k) => range.intersectsNode(k)));
   const isKept = (n) => !!n && n.nodeType === 1 && (editing.keep.has(n.getAttribute("data-bk-id") || "") || !!editing.made?.elements.has(n));
@@ -752,8 +753,9 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
   const pressable = (k) => typeof k === "string" && (PRESSED.includes(k) || [...k].length === 1);
   const MOVES = { ArrowLeft: ["backward", "character"], ArrowRight: ["forward", "character"], ArrowUp: ["backward", "line"], ArrowDown: ["forward", "line"], Home: ["backward", "lineboundary"], End: ["forward", "lineboundary"] };
   // The ⌘ keys a text being edited gives a meaning to, kept in their turn: Baker's that end it (KEYS, commit), select all, undo
-  // and redo, the ⌘ arrows and ⌘ deletions. ⌘C, ⌘X, ⌘V (its paste is kept) and the rest act at once.
-  const CMD_HELD = ["KeyA", "KeyZ", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Backspace", "Delete"];
+  // and redo, copy and cut (⌘C right after Enter copies the words, 2026-12-24), the ⌘ arrows and ⌘ deletions. ⌘V (its paste is
+  // kept) and the rest act at once.
+  const CMD_HELD = ["KeyA", "KeyZ", "KeyC", "KeyX", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Backspace", "Delete"];
   const cmdHeld = (e) => !e.altKey && (KEYS[e.code] === "commit" || CMD_HELD.includes(e.code));
   // Keys pressed in the text being edited, as they would be typed: { k: the key, s: ⇧, a: ⌥ }; { k: "text", t } is text that
   // came with no key, or a paste; { k: "cmd", c: its code, s: ⇧ } is one of the ⌘ keys above, in its place among them.
@@ -773,6 +775,14 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
         const c = key.c, s = key.s === true, sel = getSelection(), r = selected();
         if (c === "KeyA") place("all");
         else if (c === "KeyZ") { note(); document.execCommand(s ? "redo" : "undo"); }
+        else if (c === "KeyC" || c === "KeyX") {
+          // The words selected, never the layer. The browser may refuse it here (the key was pressed in the page): the page copies them.
+          const words = r && !r.collapsed ? sel.toString() : "";
+          if (!words || (c === "KeyX" && kept(r))) continue;
+          let ok = false; try { ok = document.execCommand("copy"); } catch {}
+          if (!ok) send({ type: "copied", n: editing.n, t: words.slice(0, 200000) });
+          if (c === "KeyX") { note(); document.execCommand("delete"); }
+        }
         else if (MOVES[c]) { if (sel.modify) sel.modify(s ? "extend" : "move", MOVES[c][0], c === "ArrowUp" || c === "ArrowDown" ? "documentboundary" : "lineboundary"); }
         else if ((c === "Backspace" || c === "Delete") && r) {
           if (r.collapsed && sel.modify) sel.modify("extend", c === "Backspace" ? "backward" : "forward", "lineboundary");
@@ -820,6 +830,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
     }
     took();
   });
+  function pressLater() { pressedKeys += later.length; press(later.splice(0)); }
   let finishing = null; // a "finish" waiting for the shell's late keys: { m, timer }
   /** "finish", done: what this frame kept is pressed, and its last word said, before it stops (qa under load, 2026-12-08: a letter
    *  typed just before the press was kept here, and lost). late: keys typed before the press that reached the shell from here
@@ -835,7 +846,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
     if (editing && editing.n === m.n) {
       lateTaken = 0;
       for (const k of late.slice(0, 2000)) { if (!editing) break; lateTaken++; if (press([k]) === false) break; }
-      flush(); press(later.splice(0)); report({ done: "end" });
+      flush(); pressLater(); report({ done: "end" });
       lateTaken = null;
     }
     else send({ type: "text", n: m.n, done: "end" }); // ended already (Esc or a key of Baker's among the kept keys)
@@ -946,7 +957,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
   // A composition (Vietnamese through Telex, an accent picker in WebKit) goes where the caret is once what was kept is in.
   // While what is typed is kept, one a screen's script makes up is not heard: it would press the kept keys early, into the text being closed.
   addEventListener("compositionstart", (e) => { if (!editing || (catching && !e.isTrusted)) return; flush(); composing = true; }, true);
-  addEventListener("compositionend", (e) => { if (catching && !e.isTrusted) return; composing = false; if (later.length) press(later.splice(0)); }, true);
+  addEventListener("compositionend", (e) => { if (catching && !e.isTrusted) return; composing = false; if (later.length) pressLater(); }, true);
   addEventListener("keydown", (e) => {
     if (!editing) return;
     if (e.key !== "Backspace") editing.stop = null;
@@ -995,6 +1006,10 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
     text.replace(/\r\n?/g, "\n").split("\n").forEach((line, i) => { if (i) document.execCommand("insertLineBreak"); if (line) document.execCommand("insertText", false, line); });
   }, true);
   for (const type of ["drop", "dragstart"]) addEventListener(type, (e) => { if (editing) e.preventDefault(); }, true);
+  // Words copied in the text are newer than the layers copied before them, and so may be what is copied once the keyboard leaves Baker (null):
+  // no event tells the page of either while the keyboard is here.
+  for (const type of ["copy", "cut"]) addEventListener(type, () => { if (editing) send({ type: "copied", n: editing.n, t: "" }); });
+  addEventListener("blur", () => { if (editing) send({ type: "copied", n: editing.n, t: null }); });
   addEventListener("keyup", (e) => { if (editing && e.key === " ") e.preventDefault(); }, true);
   addEventListener("input", () => {
     if (!editing) return;
@@ -1067,7 +1082,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
     } else if (m.type === "edit") {
       away = -1; // what was kept since a blur stays kept, for this editing
       stopEditing();
-      composing = false; later = [];
+      composing = false; later = []; pressedKeys = 0;
       const el = find(m.id);
       if (!el) return;
       editing = { el, n: typeof m.n === "number" ? m.n : 0, keep: new Set((Array.isArray(m.keep) ? m.keep : []).map(String)), style: document.createElement("style") };
@@ -1088,7 +1103,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
       else early = [];
       report();
     } else if (m.type === "type") {
-      if (!composing) press(m.keys);
+      if (!composing) { if (Array.isArray(m.keys)) pressedKeys += m.keys.length; press(m.keys); }
       else if (Array.isArray(m.keys)) later.push(...m.keys.slice(0, Math.max(0, 2000 - later.length))); // typed before the composition: not into it
     } else if (m.type === "flush") {
       flush();
@@ -1123,7 +1138,10 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
       // negative z-index puts underneath (ux ruling 6, 2026-12-16). The deepest such, the later in the markup on a tie, stands
       // for the element hit. Read only: boxes and computed style (C8). The shell then takes the layer at the level a press
       // reaches (C2), as for any element hit, so hover and press agree (C1).
-      const at = document.elementFromPoint(m.x, m.y);
+      // A layer dragged out of its parent (CF2) is looked through, with all inside it (skip): the topmost element that is none of it.
+      // Only read; its style isn't touched (C8).
+      const skip = Array.isArray(m.skip) ? m.skip.map(find).filter(Boolean) : [], dragged = (n) => skip.some((s) => s.contains(n));
+      const at = skip.length ? document.elementsFromPoint(m.x, m.y).find((n) => !dragged(n)) || null : document.elementFromPoint(m.x, m.y);
       let from = at;
       if (at && !(at.closest && at.closest("img, svg"))) {
         const holder = at.parentElement || at, under = (n) => parseInt(getComputedStyle(n).zIndex, 10) < 0;
@@ -1131,7 +1149,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
         const sunk = (el) => { for (let n = el; n && n !== holder; n = n.parentElement) if (under(n)) return true; return false; };
         let depth = 2;
         for (const el of holder.querySelectorAll("img, svg")) {
-          if (!el.getAttribute("data-bk-id") || (el.localName === "svg" && el.parentElement && el.parentElement.closest("svg"))) continue;
+          if (!el.getAttribute("data-bk-id") || (el.localName === "svg" && el.parentElement && el.parentElement.closest("svg")) || dragged(el)) continue;
           const r = el.getBoundingClientRect();
           if (!(r.width > 0 && r.height > 0 && m.x >= r.left && m.x <= r.right && m.y >= r.top && m.y <= r.bottom)) continue;
           const cs = getComputedStyle(el), k = at.contains(el) ? 0 : 1;
@@ -1147,7 +1165,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
       if (from === at && at && !(at.closest && at.closest("svg") && at.localName !== "svg")) {
         let depth = -1;
         for (const el of at.querySelectorAll("*:not([data-bk-id])")) {
-          if (/^(script|style|template|br|link|meta|base|noscript)$/.test(el.localName) || (el.parentElement && el.parentElement.closest("svg"))) continue;
+          if (/^(script|style|template|br|link|meta|base|noscript)$/.test(el.localName) || (el.parentElement && el.parentElement.closest("svg")) || dragged(el)) continue;
           const r = el.getBoundingClientRect();
           if (!(r.width > 0 && r.height > 0 && m.x >= r.left && m.x <= r.right && m.y >= r.top && m.y <= r.bottom)) continue;
           const cs = getComputedStyle(el);
@@ -1195,6 +1213,11 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
         const r = el.getBoundingClientRect();
         return [r.x, r.y, r.width, r.height];
       }) });
+    } else if (m.type === "landroom") {
+      // Where a layer placed absolutely in this one would be measured from (a drop, CF2): its box as drawn, its borders, its padding
+      // box, what it is scrolled by, and its size as laid out (its own scale). Read only (C8).
+      const el = find(m.id), r = el && el.getBoundingClientRect();
+      send({ type: "landroom", seq: m.seq, room: el ? [r.x, r.y, r.width, r.height, el.clientLeft, el.clientTop, el.clientWidth, el.clientHeight, el.scrollLeft, el.scrollTop, el.offsetWidth || 0, el.offsetHeight || 0] : null });
     } else if (m.type === "shown") {
       // Whether a layer is drawn at all: not when it, or anything around it, is display:none (a box of no size is drawn). The
       // answer is true, false, or null when there is no such element (Create component's refusal, ux ruling 3, 2026-12-18).
@@ -1321,6 +1344,31 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
         if (lift) { par.setAttribute("style", pwas ?? ""); if (pwas === null) par.removeAttribute("style"); }
       }
       send({ type: "absbox", seq: m.seq, box });
+    } else if (m.type === "landsize") {
+      // What a layer's size would be placed absolutely in another parent, with the CSS its landing writes (a drop, CF2): computed values, as
+      // "styles" gives them. Asked once, at the release, when the drop is about to be written: never while a drag goes on, so Esc never
+      // touches the screen (C8), and never by inspect. Tried on a copy, with the layer's own style and not a drag's preview, put in at the
+      // end and taken out again before anything is drawn, the parent's style as it was. Its fields go without their name: a second radio
+      // with one would clear the screen's own. The write draws the screen anew, so what an element's own code did on the copy goes with it.
+      const el = find(m.id), into = find(m.into);
+      let values = null;
+      if (el && into && !el.contains(into)) {
+        const copy = el.cloneNode(true), was = into.getAttribute("style");
+        for (const n of [copy, ...copy.querySelectorAll("[name], [autofocus]")]) { n.removeAttribute("name"); n.removeAttribute("autofocus"); }
+        try {
+          copy.setAttribute("style", m.style || "");
+          for (const [p, v] of Object.entries(m.css || {})) if (v) copy.style.setProperty(p, v); else copy.style.removeProperty(p);
+          if (m.lift) into.style.setProperty("position", "relative");
+          into.append(copy);
+          const cs = getComputedStyle(copy), got = {};
+          for (const p of m.props) got[p] = cs.getPropertyValue(p);
+          values = got;
+        } finally {
+          copy.remove();
+          if (m.lift) { into.setAttribute("style", was ?? ""); if (was === null) into.removeAttribute("style"); }
+        }
+      }
+      send({ type: "landsize", seq: m.seq, values });
     } else if (m.type === "styles") {
       // The values the browser settled on for one element: what the panel shows where nothing is set inline.
       const el = find(m.id), cs = el && getComputedStyle(el), values = {};
@@ -1380,10 +1428,14 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
         const b = trial(prop, "auto"); return Math.abs(b.x - r.x) > 0.5 || Math.abs(b.y - r.y) > 0.5 || Math.abs(b.width - r.width) > 0.5 || Math.abs(b.height - r.height) > 0.5;
       };
       const anchor = (a, b) => { const A = moved(a), B = moved(b); return A && B ? "both" : B ? "end" : "start"; };
+      // Which sides of its margin are auto: the style in force gives the room they take in px, not the word (Design's Margin). Only read.
+      const typed = el.computedStyleMap?.(), marginAuto = ["top", "right", "bottom", "left"].filter((s) => String(typed?.get(`margin-${s}`) ?? "") === "auto");
       const sized = (w) => {
         const now = w ? r.width : r.height, prop = w ? "width" : "height", dim = (b) => (w ? b.width : b.height);
         const fit = dim(trial(prop, "fit-content")), auto = dim(trial(prop, "auto"));
         const near = (a, b) => Math.abs(a - b) < 0.5, main = flex && w === row;
+        // Set in px, it is Fixed, whatever its content would give (V3): a picture at its own proportions measures the same either way.
+        if (/^[\d.]+px$/.test(String(typed?.get(prop) ?? "")) && (abs || !main || !(parseFloat(cs.flexGrow) > 0))) return "fixed";
         if (abs) return near(now, fit) || near(now, dim(trial(prop, "max-content"))) ? "hug" : "fixed"; // max-content: what Absolute writes to keep a hug (Q1)
         if (main && parseFloat(cs.flexGrow) > 0) return "fill";
         if (!main && near(now, auto) && auto > fit + 0.5) return "fill";
@@ -1424,7 +1476,7 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
       const edge = (a, b) => (cs.boxSizing === "content-box" ? ["padding", "border"].reduce((n, k) => n + (parseFloat(cs.getPropertyValue(k === "border" ? `border-${a}-width` : `padding-${a}`)) || 0) + (parseFloat(cs.getPropertyValue(k === "border" ? `border-${b}-width` : `padding-${b}`)) || 0), 0) : 0);
       send({ type: "inspect", seq: m.seq, data: { x: o.x - pr.x - (par ? par.clientLeft : 0), y: o.y - pr.y - (par ? par.clientTop : 0), w: o.width, h: o.height, bx: edge("left", "right"), by: edge("top", "bottom"),
         pw: par ? par.clientWidth : 0, ph: par ? par.clientHeight : 0, parentPosition: pcs ? pcs.position : "static", cH: abs ? anchor("left", "right") : "start", cV: abs ? anchor("top", "bottom") : "start",
-        parent: pcs ? (flex ? (row ? "row" : "column") : grid ? "grid" : "block") : "none", position: cs.position, sizeW: sized(true), sizeH: sized(false), colors, classStroke } });
+        parent: pcs ? (flex ? (row ? "row" : "column") : grid ? "grid" : "block") : "none", position: cs.position, sizeW: sized(true), marginAuto, sizeH: sized(false), colors, classStroke } });
     } else if (m.type === "measure") {
       // What a design system's own render checks would measure ("what the eye can't"), driven by
       // the profile's settings in m.cfg, with the id of the element each measurement is about.
@@ -2160,6 +2212,7 @@ addEventListener("message", (e) => {
   if (m.type === "scrolled") { frame.onScrolled?.(); return; }
   if (m.type === "filedrag") { const d = dragOf(m, ["bk", "type", "phase", "x", "y"], frame.iframe); if (d) fileDrag?.(frame, d.phase, d.x, d.y); return; } // { bk, type, phase, x, y } and nothing else
   if (m.type === "key") { if (m.key === "Escape" && Object.keys(m).length === 3) frame.onEscape?.(); return; } // { bk, type, key } and nothing else
+  if (m.type === "copied") { if (Object.keys(m).length === 4 && frame.onText && m.n === frame.editN && (m.t === null || (typeof m.t === "string" && m.t.length <= 200000))) copiedHook?.(frame, m.t); return; } // { bk, type, n, t } and nothing else
   if (m.type === "text") { const t = frame.onText && m.n === frame.editN && cleanText(m); if (t) frame.onText(t); return; }
   // Keys that reached a frame with no text edited (see the probe's keep): the page places them (app.js, its hold).
   if (m.type === "keys") { const k = Object.keys(m).length === 3 && cleanKeys(m.keys); if (k) strayKeys?.(frame, k); return; }
@@ -2184,12 +2237,13 @@ addEventListener("message", (e) => {
   else if (m.type === "layout") w.resolve(cleanLayout(m.found));
   else if (m.type === "measure" && m.data && typeof m.data === "object") w.resolve(cleanMeasure(m.data));
   else if (m.type === "inspect" && m.data && typeof m.data === "object") w.resolve(cleanInspect(m.data));
-  else if (m.type === "styles" && m.values && typeof m.values === "object") w.resolve(Object.fromEntries((w.props || []).map((p) => [p, typeof m.values[p] === "string" ? m.values[p].slice(0, 200) : ""]))); // only what was asked for, as short strings
+  else if (/^(styles|landsize)$/.test(m.type) && m.values && typeof m.values === "object") w.resolve(Object.fromEntries((w.props || []).map((p) => [p, typeof m.values[p] === "string" ? m.values[p].slice(0, 200) : ""]))); // only what was asked for, as short strings
   else if (m.type === "fonts" && Array.isArray(m.faces)) w.resolve(m.faces.slice(0, 64).filter((f) => Array.isArray(f) && f.length === 3 && f.every((s) => typeof s === "string" && s.length <= 120))
     .map(([family, weight, style]) => [family.trim().replace(/^(["'])(.*)\1$/, "$2"), weight.trim().slice(0, 20), style.trim().slice(0, 20)])); // [family, weight, style], short strings
   else if (m.type === "tokens") w.resolve(cleanTokens(m, w.props || []));
   else if (m.type === "inherited") w.resolve(cleanInherited(m, w.props || []));
   else if (m.type === "absbox" && Object.keys(m).length === 4 && (m.box === null || (Array.isArray(m.box) && m.box.length === 6 && m.box.every(finite)))) w.resolve(m.box && { w: m.box[0], h: m.box[1], absW: m.box[2], absH: m.box[3], mcW: m.box[4], mcH: m.box[5] }); // { bk, type, seq, box }: send() adds bk
+  else if (m.type === "landroom" && Object.keys(m).length === 4 && Array.isArray(m.room) && m.room.length === 12 && m.room.every(finite)) w.resolve(Object.fromEntries(ROOM.map((k, i) => [k, m.room[i]]))); // { bk, type, seq, room }: send() adds bk
   else if (m.type === "shown" && Object.keys(m).length === 4 && (m.shown === true || m.shown === false || m.shown === null)) w.resolve(m.shown); // { bk, type, seq, shown }: send() adds bk
   else if (m.type === "room") w.resolve(cleanRoom(m));
   else w.resolve(null);
@@ -2219,7 +2273,8 @@ function cleanText(m) {
   const nodes = cleanNodes(m.nodes, 0, { n: 0, chars: 0 });
   const key = m.key && typeof m.key === "object" && TEXT_KEYS.includes(m.key.code) ? { code: m.key.code, shift: m.key.shift === true } : null;
   const late = Number.isInteger(m.late) && m.late >= 0 && m.late <= 2000 ? m.late : null; // how many keys handed by "late" it took
-  return { rect, nodes, done: ["esc", "key", "end"].includes(m.done) ? m.done : null, key, late };
+  const typed = Number.isInteger(m.typed) && m.typed >= 0 && m.typed <= 1e6 ? m.typed : null; // how many of the keys passed on (typeText) it has pressed
+  return { rect, nodes, done: ["esc", "key", "end"].includes(m.done) ? m.done : null, key, late, typed };
 }
 /** Edit a text on the frame's live document: el, the source element; keep, the elements inside it kept as they are; at, where
  *  the caret goes ({ x, y }, frame px) or null for all its words selected. onText hears what the frame says of it. typed: what
@@ -2232,6 +2287,7 @@ export function editText(frame, el, keep, at, onText, typed = () => []) {
   const ids = keep.map((k) => frame.screen.ids.get(k)).filter(Boolean);
   whenDrawn(frame, () => {
     if (frame.onText !== onText) return; // ended, or another text edited, meanwhile
+    frame.passedOn = 0;
     toFrame(frame, { bk: frame.token, type: "edit", n, id, keep: ids, at, typed: plainKeys(typed()) });
   });
   return true;
@@ -2257,7 +2313,7 @@ const cleanKeys = (keys) => {
   const out = Array.isArray(keys) ? keys.slice(0, 2000).map(one).filter(Boolean) : [];
   return out.length ? out : null;
 };
-let strayKeys = null, finishingHook = null;
+let strayKeys = null, finishingHook = null, copiedHook = null;
 /** Files dragged in over a frame (the probe's "filedrag"): the page raises its catcher over the frames (app.js). */
 let fileDrag = null;
 const DRAG_PHASES = ["over", "leave", "drop", "end", "move", "key", "began"]; // began: a drag the screen began itself (its probe saw a trusted dragstart)
@@ -2275,11 +2331,15 @@ export const onFileDrag = (fn) => { fileDrag = fn; };
 /** What the page kept for the text a frame is ending (keys typed before the press that reached the page after its "finish" was
  *  sent): fn(frame) → keys, as app.js holds them; asked by the frame's "finishing". */
 export const onFinishing = (fn) => { finishingHook = fn; };
+/** The words a held ⌘C or ⌘X took in the text being edited, when the frame couldn't put them on the clipboard itself: fn(frame, words).
+ *  "": words were copied there. Null: the keyboard left the frame. */
+export const onCopied = (fn) => { copiedHook = fn; };
 /** Who places keys that reached a frame with no text edited: fn(frame, keys), keys as app.js holds them. */
 export const onStrayKeys = (fn) => { strayKeys = fn; };
 /** Keys that reached the page, not the frame, while its text is edited (the keyboard was still on its way to the frame):
- *  pressed there, in order (as app.js holds them). Sent at once, so they stay in order with "flush" and "finish". */
-export const typeText = (frame, keys) => toFrame(frame, { bk: frame.token, type: "type", keys: plainKeys(keys) });
+ *  pressed there, in order (as app.js holds them). Sent at once, so they stay in order with "flush" and "finish". Returns how many were
+ *  passed on in this editing with them: its reports say how many are pressed (typed). */
+export const typeText = (frame, keys) => { toFrame(frame, { bk: frame.token, type: "type", keys: plainKeys(keys) }); return (frame.passedOn = (frame.passedOn || 0) + keys.length); };
 /** Where a press in the text being edited puts the caret: how "caret", "extend", "word" or "all"; x, y in frame px. */
 export const caretText = (frame, how, x, y) => toFrame(frame, { bk: frame.token, type: "caret", how, x, y });
 /** Ask the frame to end its editing once it has pressed every key it holds: it answers with its last word (done "end"). After
@@ -2360,6 +2420,26 @@ export async function hitTest(frame, x, y, said = false) { // said: null when th
 // Every screen can be measured; a profile only adds what its design system cares about (a text line, class names).
 export const measure = (frame) => ask(frame, { type: "measure", cfg: { ...(PROFILE.measure || {}), standIn: PROFILE.standIn } }, 5000); // it walks the whole screen
 
+/** hitTest for a layer being dragged (CF2): the elements under the point as if els, and all inside them, were not there; null when the
+ *  frame didn't answer. */
+export async function hitUnder(frame, x, y, els) {
+  if (frame.stuck) return null;
+  const chain = await ask(frame, { type: "hit", x, y, skip: els.map((el) => frame.screen.ids.get(el)).filter(Boolean) });
+  return chain && chain.map((id) => frame.screen.byId.get(id)).filter(Boolean);
+}
+/** What a layer placed absolutely in el is measured from (see the probe's "landroom"; move.js inRoom), or null. */
+const ROOM = ["x", "y", "w", "h", "left", "top", "pw", "ph", "sx", "sy", "ow", "oh"];
+export async function landRoomOf(frame, el) {
+  const id = frame.screen.ids.get(el);
+  return id ? ask(frame, { type: "landroom", id }) : null;
+}
+/** Computed values (props) of el as it would be placed absolutely in into with css written on it (see the probe's "landsize"), or null when the
+ *  frame didn't answer within 250 ms, as absBoxOf: the drop waits on it. lift: into is made position: relative too. */
+export async function landSizeOf(frame, el, into, css, lift, props) {
+  const id = frame.screen.ids.get(el), to = frame.screen.ids.get(into);
+  return id && to ? ask(frame, { type: "landsize", id, into: to, css, lift: !!lift, style: el.getAttribute("style") || "", props }, 250) : null;
+}
+
 /** Computed values of some CSS properties of a source element: { property: value }, or null if it isn't drawn. */
 export async function stylesOf(frame, el, props) {
   const id = frame.screen.ids.get(el);
@@ -2372,7 +2452,7 @@ function cleanInspect(d) {
   const num = (v) => (finite(v) ? v : 0), word = (v, list) => (list.includes(v) ? v : list.at(-1));
   const place = (v) => (/^(static|relative|absolute|fixed|sticky)$/.test(v) ? v : "static"), side = (v) => (["start", "end", "both"].includes(v) ? v : "start");
   return { x: num(d.x), y: num(d.y), w: num(d.w), h: num(d.h), bx: Math.max(0, num(d.bx)), by: Math.max(0, num(d.by)), pw: num(d.pw), ph: num(d.ph), parent: word(d.parent, PARENT), position: place(d.position), parentPosition: place(d.parentPosition), cH: side(d.cH), cV: side(d.cV),
-    sizeW: word(d.sizeW, SIZING), sizeH: word(d.sizeH, SIZING), classStroke: d.classStroke === true,
+    sizeW: word(d.sizeW, SIZING), sizeH: word(d.sizeH, SIZING), classStroke: d.classStroke === true, marginAuto: ["top", "right", "bottom", "left"].filter((s) => Array.isArray(d.marginAuto) && d.marginAuto.includes(s)),
     colors: (Array.isArray(d.colors) ? d.colors.slice(0, 400) : []).filter((c) => Array.isArray(c) && idOrAddress(c[0]) && COLOR_PROPS.includes(c[1]) && typeof c[2] === "string" && /^rgba?\([\d.,\s%/]+\)$|^color\([\w\s.%/-]+\)$|^#[0-9a-f]{3,8}$/i.test(c[2]) && c[2].length < 80) };
 }
 /** The font faces a frame's document has: [[family, weight, style], …] (weight "400" or a range "100 900"), at most 64;

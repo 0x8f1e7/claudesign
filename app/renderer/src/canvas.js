@@ -9,11 +9,12 @@
 //  5. What the pointer is over (hover) is drawn on the same overlay, and asked about at most once
 //     per animation frame, never while the view is being dragged.
 
-import { DEVICE } from "./frames.js";
+import { DEVICE, rectOf } from "./frames.js";
 import { iconPaths } from "./icons.js";
 import { HELD_SHORT } from "./save-gate.mjs"; // a held place's words (#39 §2)
 import { unchecked, damaged } from "./round-check.mjs";
 import { THRESHOLD } from "./move.js";
+import { boxRound, edgeLines } from "./getting-around.mjs"; // ⇧2 and the distances round the selected layer (B7)
 import { arrowRoute } from "./arrow-route.mjs"; // where an arrow between two frames runs
 const STUCK_SHORT = "Keeps leaving"; // a stuck place's, when its card doesn't fit (frame-block Addendum 1, A2)
 const UNCHECKED_SHORT = "Couldn’t be checked"; // the same, for one Baker couldn't read to the end, held or covered (ux, 2026-12-23)
@@ -58,8 +59,12 @@ export class Canvas {
   // the pointer and passes it on as world deltas, so a pan or a zoom during the drag keeps the layer under the pointer.
   // moving: what the page asks to be drawn meanwhile (a reorder's ghost, its parent and its insertion line), in frame px.
   #move = null;
+  #spaceSpent = false; // Space held since a layer's drag ended (CF2)
   moving = null;
   onMoveStart = null;
+  onMoveHold = null; // told a promise as a drag begins, resolved when what its release wrote is written, or it ended with nothing written
+  onMoveRelease = null; // told as a drag is let go where it can be written, before anything is asked
+  onMoveFail = null; // a drag's step threw: it was ended, and the page says so
   constructor({ stage, world, overlay, onPick, onView, onHover, onMarquee, onLabelAction, onMenu, onDouble, onTextPress }) {
     Object.assign(this, { stage, world, overlay, onPick, onView, onHover, onMarquee, onLabelAction, onMenu, onDouble, onTextPress });
     this.ctx = overlay.getContext("2d");
@@ -224,6 +229,29 @@ export class Canvas {
 
   focus(item) { this.fit({ x: item.x, y: item.y - LABEL_H, w: item.w, h: item.h + LABEL_H }); }
 
+  /** ⇧2 and “Zoom to selection” (property-canvas-ux-rulings.md B7, 2026-12-24): the selected layer fills 90 % of the free room, up to
+   *  400 %; several, the box round them all. A whole screen goes to 100 % at most, as focus() does, and so do several with one among
+   *  them. A layer just selected is measured first, and the view is left if it was moved or something else selected meanwhile (C6).
+   *  One with no box (not drawn, or no answer from its screen) is looked for in its screen: that is what is shown. */
+  async zoomToSelection() {
+    const sel = this.selection, all = this.also.length ? [...this.also] : sel ? [sel] : [], from = JSON.stringify(this.view);
+    if (!all.length) return;
+    let rects = all.map((a) => a.rect || null);
+    const missing = all.map((a, i) => !!a.el && !rects[i] && !a.item.frame.stuck);
+    if (missing.some(Boolean)) {
+      rects = await Promise.all(all.map((a, i) => (missing[i] ? rectOf(a.item.frame, a.el).catch(() => null) : rects[i])));
+      if (this.selection?.item !== sel?.item || this.selection?.el !== sel?.el || JSON.stringify(this.view) !== from) return;
+    }
+    const drawn = rects.map((r) => !!r && (r.width > 0 || r.height > 0));
+    this.fit(boxRound(all.map(({ item }, i) => (drawn[i] ? { x: item.x + rects[i].x, y: item.y + rects[i].y, w: Math.max(1, rects[i].width), h: Math.max(1, rects[i].height) } : { x: item.x, y: item.y - LABEL_H, w: item.w, h: item.h + LABEL_H }))), drawn.every(Boolean) ? 4 : 1);
+  }
+
+  /** Where a screen is on the stage, its name above it included, in the stage's pixels. */
+  placeOf(item) {
+    const { x, y, z } = this.view, l = x + item.x * z, t = y + item.y * z;
+    return { l, t: t - LABEL_H, r: l + item.w * z, b: t + item.h * z };
+  }
+
   /** Whether a held place's card (#39 §2) fits its box on screen with 8 px on every side: the page measures the card
    *  (item.cardSize, [w, h]) and places it; the overlay draws "Holds code" when it does not fit. One rule for both. */
   /** Whether Space is held for a pan: a card over the canvas lets such a press through to it (#39 §5). */
@@ -312,6 +340,23 @@ export class Canvas {
     ctx.fillStyle = "#ffffff"; ctx.textBaseline = "middle"; ctx.textAlign = "start";
     ctx.fillText(text, x + 4, y + th / 2 + 0.5);
     return { x, y, width: tw, height: th };
+  }
+
+  room = null; // { item, el, boxes }: the room of a padding, a margin or a gap of the selected layer, frame px, while its field is in use
+  /** It is hatched: filled at 10 %, 1 px lines at 45°, 4 px apart, at 40 %; on the screen's px, the same at every zoom (B4, 2026-12-24). */
+  #hatch(l, t, color) {
+    const { ctx } = this, { z } = this.view, { w: vw, h: vh } = this.size;
+    for (const b of this.room.boxes) {
+      const x0 = Math.max(0, l + b.x * z), y0 = Math.max(0, t + b.y * z), x1 = Math.min(vw, l + (b.x + b.width) * z), y1 = Math.min(vh, t + (b.y + b.height) * z);
+      if (x1 <= x0 || y1 <= y0) continue;
+      ctx.save();
+      ctx.beginPath(); ctx.rect(x0, y0, x1 - x0, y1 - y0); ctx.clip();
+      ctx.globalAlpha = 0.1; ctx.fillStyle = color; ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+      ctx.globalAlpha = 0.4; ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.beginPath();
+      const gap = 4 * Math.SQRT2; // 4 px between two lines, measured across them
+      for (let k = Math.floor((x0 + y0) / gap) * gap; k < x1 + y1; k += gap) { ctx.moveTo(k - y0, y0); ctx.lineTo(k - y1, y1); }
+      ctx.stroke(); ctx.restore();
+    }
   }
 
   draw() {
@@ -462,6 +507,7 @@ export class Canvas {
         ctx.strokeStyle = tone(it, null); ctx.lineWidth = sel.rect ? 1 : 2;
         ctx.strokeRect(l - 1, t - 1, w + 2, h + 2);
         if (!sel.rect) this.selectionBox = { x: l - 1, y: t - 1, width: w + 2, height: h + 2 };
+        if (sel.rect && this.room?.item === it && this.room.el === sel.el) this.#hatch(l, t, tone(it, sel.el));
         if (sel.rect) {
           const r = sel.rect, typing = this.editing?.item === it;
           // A text being edited is the box typed in, no longer one to move: 1 px, and no size (spec-text-edit.md §4).
@@ -521,7 +567,9 @@ export class Canvas {
       ctx.fillStyle = "#ffffff"; ctx.fillText(String(p.n), cx, cy + 0.5);
     }
     ctx.textAlign = "start";
+    this.distances = null; // for the checks, as hoverTag: the distances drawn, in the design's pixels
     if (this.measuring) this.#measure();
+    this.#aroundSelection();
   }
 
   // ── The arrows between frames (proto-spec.md step 3), drawn while the Prototype tab is open (showLinks, the page's). Each
@@ -799,21 +847,50 @@ export class Canvas {
   /** Where the pointer is in the world, from a point of the stage. */
   #world(cx, cy) { return [(cx - this.view.x) / this.view.z, (cy - this.view.y) / this.view.z]; }
   /** The drag as the page reads it: the pointer's travel in frame px since the press (dx, dy), where it is in the pressed
-   *  screen's frame (x, y), and whether ⇧ is held. */
+   *  screen's frame (x, y), whether ⇧ is held; and, for a drop in another parent (CF2), the screen under the pointer (null over the
+   *  empty canvas, a panel or a bar), the zoom, and whether ⌘, ⌃ and Space are held. */
   #moveAt(d) {
-    const [wx, wy] = this.#world(...d.at);
-    return { dx: wx - d.world[0], dy: wy - d.world[1], x: wx - d.item.x, y: wy - d.item.y, shift: d.shift };
+    const [wx, wy] = this.#world(...d.at), [cx, cy] = d.at;
+    const over = cx < 0 || cy < 0 || cx > this.size.w || cy > this.size.h || this.covered(cx, cy) ? null : this.itemAt(cx, cy);
+    return { dx: wx - d.world[0], dy: wy - d.world[1], x: wx - d.item.x, y: wy - d.item.y, shift: d.shift, over, z: this.view.z, meta: d.meta, ctrl: d.ctrl, space: d.space };
   }
+  /** A layer's drag is over a place that takes no drop: the not-allowed cursor, on and off as it goes (CF2). */
+  showNoDrop(on) { this.stage.classList.toggle("no-move", !!on && !!this.#move?.moved); }
   #moveTo() {
     const d = this.#move;
-    if (d?.session && !d.session.refused) d.session.to(this.#moveAt(d));
+    if (d?.session && !d.session.refused) this.#ask(d, () => d.session.to(this.#moveAt(d)));
+  }
+  /** A step of the page's drag. One that throws never leaves a press, ⌘Z or a save waiting: the drag ends there (#fail). → whether it ran. */
+  #ask(d, act) { try { act(); return true; } catch (e) { this.#fail(d, e); return false; } }
+  /** The drag stopped by a fault, which is reported: what the page drew is put back, what waits goes on, and the page says so. ended: its
+   *  own end() threw, which puts back by itself. */
+  #fail(d, e, ended = false) {
+    queueMicrotask(() => { throw e; });
+    if (this.#move === d) this.#endMove(d);
+    const s = d.session; d.session = { refused: true };
+    if (s && !s.refused && !ended) try { s.cancel(); } catch {}
+    d.settle?.(); this.onMoveFail?.(); this.draw();
+  }
+  /** A press on a screen that may become a layer's drag. */
+  #armMove(e, cx, cy) {
+    if (e.ctrlKey) return;
+    this.#cancelMove(); // one still held (a second pointer): put back first
+    this.#move = { item: this.itemAt(cx, cy), press: [cx, cy], at: [cx, cy], world: this.#world(cx, cy), moved: false, shift: false, meta: e.metaKey, ctrl: false, space: false, session: null, done: null, settle: null };
+    this.stage.setPointerCapture(e.pointerId);
+  }
+  /** Released where it can be written: the page writes it, once it knows what is at that point; what waits for the drag goes on then. */
+  #release(d) { new Promise((r) => r(d.session.end())).then(() => d.settle?.(), (e) => this.#fail(d, e, true)); }
+  /** The drag is over: Space held through its end does nothing until it is pressed again (its repeats would start a pan). */
+  #endMove(d) {
+    this.#move = null; cancelAnimationFrame(this.#edge); this.#edge = 0; this.stage.classList.remove("no-move");
+    this.#spaceSpent = d.space;
   }
   /** The drag ends with nothing written (Esc, a pointer taken away, the window left): the page puts everything back. */
   #cancelMove() {
     const d = this.#move;
     if (!d) return;
-    this.#move = null; cancelAnimationFrame(this.#edge); this.#edge = 0; this.stage.classList.remove("no-move");
-    if (d.session) { if (!d.session.refused) d.session.cancel(); }
+    this.#endMove(d);
+    if (d.session) { if (!d.session.refused) this.#ask(d, () => d.session.cancel()); d.settle?.(); }
     else d.done = "cancel";
     this.draw();
   }
@@ -857,12 +934,18 @@ export class Canvas {
       if (B.x >= A.x + A.w) lines.push([A.x + A.w, midY, B.x, midY]); else if (B.x + B.w <= A.x) lines.push([B.x + B.w, midY, A.x, midY]);
       if (B.y >= A.y + A.h) lines.push([midX, A.y + A.h, midX, B.y]); else if (B.y + B.h <= A.y) lines.push([midX, B.y + B.h, midX, A.y]);
     }
+    this.#redLines([A, B], lines);
+  }
+  /** The two boxes outlined and the lines between them, each with its length; one of 0 is left out. */
+  #redLines(boxes, lines) {
     const { ctx } = this, { x, y, z } = this.view, red = "#f24822";
+    this.distances = [];
     ctx.save(); ctx.strokeStyle = red; ctx.lineWidth = 1;
-    for (const r of [A, B]) ctx.strokeRect(x + r.x * z + 0.5, y + r.y * z + 0.5, r.w * z - 1, r.h * z - 1);
+    for (const r of boxes) ctx.strokeRect(x + r.x * z + 0.5, y + r.y * z + 0.5, r.w * z - 1, r.h * z - 1);
     for (const [x1, y1, x2, y2] of lines) {
       const d = Math.round(Math.abs(x2 - x1) + Math.abs(y2 - y1));
       if (!d) continue;
+      this.distances.push(d);
       const sx1 = x + x1 * z, sy1 = y + y1 * z, sx2 = x + x2 * z, sy2 = y + y2 * z;
       ctx.beginPath(); ctx.moveTo(sx1, sy1); ctx.lineTo(sx2, sy2); ctx.stroke();
       ctx.font = "600 10px Inter, -apple-system, system-ui, sans-serif";
@@ -870,6 +953,31 @@ export class Canvas {
       this.#tag(String(d), (sx1 + sx2) / 2 - tw / 2, (sy1 + sy2) / 2 - 8, red);
     }
     ctx.restore();
+  }
+
+  // ── The distances from the selected layer to what holds it (property-canvas-ux-rulings.md B7; owner, 2026-12-24): its parent, or
+  //    its screen for a top layer. Drawn with ⌥ held while the pointer is on that layer, and from an arrow pressed with ⌥ until ⌥ is let
+  //    go, wherever the pointer is; not while a layer pointed at has its own (#measure). The page reads the boxes (around). C8: only read.
+  around = null; // () => { item, el, box, holder } in frame px, or null: the page's (getting-around.mjs aroundLayer)
+  onSelf = null; // the selected layer, while the pointer is on it: a hover there outlines nothing, so hover alone can't say so
+  nudged = false; // an arrow was pressed with ⌥, which is still held
+  #other = false; // the layer pointed at is asked for again (pointAgain): its distances come back, not these meanwhile
+  pointAgain = () => {}; // set in #bind
+  /** What the pointer is on was just found out: the selected layer (el), or not (null). */
+  over(el) {
+    const same = this.onSelf === el && !this.#other;
+    this.onSelf = el; this.#other = false;
+    if (!same && (this.measuring || this.nudged)) this.draw();
+  }
+  /** An arrow pressed with ⌥. */
+  nudge() { if (!this.nudged) { this.nudged = true; this.draw(); } }
+  #aroundSelection() {
+    const sel = this.selection;
+    if (!sel?.el || this.editing || this.#other || (this.measuring && this.hover) || !(this.nudged || (this.measuring && this.onSelf === sel.el))) return;
+    const got = this.around?.();
+    if (!got) return;
+    const box = (r) => ({ x: sel.item.x + r.x, y: sel.item.y + r.y, w: r.width, h: r.height }), A = box(sel.rect || got.box), P = box(got.holder);
+    this.#redLines([A, P], edgeLines(A, P));
   }
 
   #bind() {
@@ -898,6 +1006,7 @@ export class Canvas {
       // rate tripled the zoom at a click. Each event is held to a step of about 12%, so a notch is a step and a pinch is as it was.
       if (e.ctrlKey || e.metaKey) this.zoomAt(cx, cy, this.view.z * Math.exp(-Math.max(-12, Math.min(12, e.deltaY)) * 0.01));
       else { this.view.x -= e.deltaX; this.view.y -= e.deltaY; this.apply(); }
+      if (this.#move?.moved) this.#moveTo(); // a layer being dragged: what is under the still pointer is another place now (CF2)
     }, { passive: false });
     // A right-click on a frame, or on its name, opens the frame's menu.
     // Over a frame (not its name), where in it, so the page can select what a press there would first (§8.2 of the create component spec).
@@ -953,8 +1062,9 @@ export class Canvas {
         if (near) return void this.onArrow?.(near.link, e.shiftKey);
         // A press on the empty canvas may become a drag over several screens: what it is is known when it ends.
         if (!this.itemAt(cx, cy) && !this.labelAt(cx, cy)) { this.#marq = { x0: cx, y0: cy, x1: cx, y1: cy, moved: false, add: e.shiftKey }; stage.setPointerCapture(e.pointerId); return; }
-        // A press on a screen may become a layer's drag (CF1): not with ⇧ (it adds or takes out, C2), and only once it has moved.
-        if (!e.shiftKey && this.onMoveStart && this.itemAt(cx, cy)) { this.#move = { item: this.itemAt(cx, cy), press: [cx, cy], at: [cx, cy], world: this.#world(cx, cy), moved: false, shift: false, session: null, done: null }; stage.setPointerCapture(e.pointerId); }
+        // A press on a screen may become a layer's drag (CF1): not with ⇧ (it adds or takes out, C2), not with ⌃ (it is the
+        // right-click, which opens the menu: ⌃ counts only once a drag has begun, CF2), and only once it has moved.
+        if (!e.shiftKey && this.onMoveStart && this.itemAt(cx, cy)) this.#armMove(e, cx, cy);
         pick(e, true); // a click takes a layer, by the level rule (⌘: the innermost); a screen is selected by its name (owner, 2026-12-02)
       }
     });
@@ -994,19 +1104,22 @@ export class Canvas {
         return;
       }
       if (this.#move) {
-        const d = this.#move; d.at = at(e); d.shift = e.shiftKey;
+        const d = this.#move; d.at = at(e); d.shift = e.shiftKey; d.meta = e.metaKey; d.ctrl = e.ctrlKey;
         if (!d.moved && Math.hypot(d.at[0] - d.press[0], d.at[1] - d.press[1]) >= THRESHOLD) {
           // Past the threshold: the hover and its tag go, and the page says what moves once the press's pick is done.
           d.moved = true; pointed = null; this.onHover?.(null); this.hover = null; this.draw();
-          Promise.resolve(this.onMoveStart(d.item)).catch(() => null).then((s) => {
+          if (this.#space) { this.#space = false; stage.classList.remove("pan"); d.space = true; } // pressed since the press: the drag's
+          const started = new Promise((r) => r(this.onMoveStart(d.item)));
+          this.onMoveHold?.(new Promise((r) => { d.settle = r; })); // until what the release writes is written: a press or ⌘Z after it waits (CF2)
+          started.then((s) => {
             if (!s) s = { refused: false, none: true, to() {}, end() {}, cancel() {} };
             d.session = s;
-            if (d.done) { if (!s.refused) { s.to(this.#moveAt(d)); d.done === "end" ? s.end() : s.cancel(); } return; }
+            if (d.done) { if (s.refused) return d.settle?.(); if (!this.#ask(d, () => s.to(this.#moveAt(d)))) return; if (d.done === "end") this.#release(d); else { this.#ask(d, () => s.cancel()); d.settle?.(); } return; }
             if (this.#move !== d) return;
             if (s.refused) { this.stage.classList.add("no-move"); return; }
             this.#moveTo();
-            if (!s.none) this.#edge ||= requestAnimationFrame(this.#edgePan);
-          });
+            if (!s.none && this.#move === d) this.#edge ||= requestAnimationFrame(this.#edgePan);
+          }).catch((e) => this.#fail(d, e));
         }
         if (d.moved) this.#moveTo();
         return;
@@ -1029,6 +1142,15 @@ export class Canvas {
     };
     addEventListener("keydown", meta); addEventListener("keyup", meta);
     addEventListener("blur", () => { if (pointed) pointed[4] = pointed[5] = false; if (this.measuring) { this.measuring = false; this.draw(); } });
+    // ⌥ let go: the distances go at once. It may be let go where no key is told (another window, a screen's frame, over a panel), so a
+    // key or a move without it says so too, and the window left (B7: never stuck on).
+    const altGone = () => { if (pointed) pointed[3] = false; if (!this.measuring && !this.nudged) return; this.measuring = this.nudged = false; this.draw(); };
+    addEventListener("keyup", (e) => { if (e.key === "Alt") altGone(); });
+    addEventListener("keydown", (e) => { if (!e.altKey && e.key !== "Alt") altGone(); }, true);
+    addEventListener("pointermove", (e) => { if (!e.altKey) altGone(); }, true);
+    addEventListener("blur", altGone);
+    // The selection changed or was drawn again while ⌥ is held: what is under the pointer is asked again, though it didn't move.
+    this.pointAgain = (other) => { if (!pointed) return; this.#other ||= other; asking ||= requestAnimationFrame(askHover); };
     stage.addEventListener("pointerleave", () => { pointed = null; asking ||= requestAnimationFrame(askHover); });
     stage.addEventListener("pointerup", (e) => {
       if (this.#textDrag) { this.#textDrag = null; return; }
@@ -1048,12 +1170,14 @@ export class Canvas {
       if (this.#move) {
         // A press under the threshold: nothing moved and nothing is written (C8). A drag: let go over a panel, off the canvas or
         // outside every screen, it is put back as Esc does (canvas-cf1-ux.md §1.4); elsewhere the page writes it.
-        const d = this.#move; this.#move = null; cancelAnimationFrame(this.#edge); this.#edge = 0; stage.classList.remove("no-move");
+        const d = this.#move; this.#endMove(d);
         if (d.moved) {
           d.at = at(e);
           const [cx, cy] = d.at, off = cx < 0 || cy < 0 || cx > this.size.w || cy > this.size.h || this.covered(cx, cy) || !this.itemAt(cx, cy);
-          if (d.session) { if (!d.session.refused) { d.session.to(this.#moveAt(d)); off ? d.session.cancel() : d.session.end(); } }
-          else d.done = off ? "cancel" : "end";
+          if (!off) this.onMoveRelease?.();
+          if (!d.session) d.done = off ? "cancel" : "end";
+          else if (d.session.refused) d.settle?.();
+          else if (this.#ask(d, () => d.session.to(this.#moveAt(d)))) { if (off) { this.#ask(d, () => d.session.cancel()); d.settle?.(); } else this.#release(d); }
           this.draw();
         }
       }
@@ -1076,15 +1200,17 @@ export class Canvas {
     addEventListener("keydown", (e) => { if (!this.#link) return; e.preventDefault(); e.stopImmediatePropagation(); if (e.key === "Escape") this.#cancelLink(); }, true);
     stage.addEventListener("pointercancel", () => this.#cancelLink());
     // A layer's drag takes the keyboard the same way once it has moved (canvas-cf1-ux.md §1.4): Esc puts it back with nothing
-    // written and the selection kept, and does not also step out of the selection (C4, C5); ⇧ keeps it to one axis while held.
+    // written and the selection kept, and does not also step out of the selection (C4, C5); ⇧ keeps it to one axis while held;
+    // Space keeps it in its parent, ⌘ takes the innermost layer, ⌃ places it absolutely (CF2), each at once, the pointer still.
+    const held = (e) => (e.code === "Space" ? "space" : { Shift: "shift", Meta: "meta", Control: "ctrl" }[e.key]);
     addEventListener("keydown", (e) => {
       const d = this.#move;
-      if (!d?.moved) return;
+      if (!d?.moved || e.isTrusted === false) return; // not a key the page makes again: that was pressed before this drag (app.js, afterDrop)
       e.preventDefault(); e.stopImmediatePropagation();
       if (e.key === "Escape") this.#cancelMove();
-      else if (e.key === "Shift" && !d.shift) { d.shift = true; this.#moveTo(); }
+      else if (held(e) && !d[held(e)]) { d[held(e)] = true; this.#moveTo(); }
     }, true);
-    addEventListener("keyup", (e) => { const d = this.#move; if (d?.moved && e.key === "Shift" && d.shift) { d.shift = false; this.#moveTo(); } }, true);
+    addEventListener("keyup", (e) => { const d = this.#move, k = held(e); if (d?.moved && k && d[k]) { d[k] = false; this.#moveTo(); } }, true);
     stage.addEventListener("pointercancel", () => this.#cancelMove());
     addEventListener("blur", () => this.#cancelMove());
     // The canvas's own keys (Space, ⇧1, ⇧2, ⌘0) are taken only where the editor's canvas would take them (C5; Shell's finding,
@@ -1094,12 +1220,13 @@ export class Canvas {
     // Letting go of Space (keyup) still ends a pan wherever the keyboard is.
     addEventListener("keydown", (e) => {
       if (!canvasKey(e) || (this.editing && e.code !== "Digit0")) return;
-      if (e.code === "Space" && !this.#space) { this.#space = true; stage.classList.add("pan"); e.preventDefault(); }
+      if (e.code === "Space" && this.#spaceSpent && e.repeat) e.preventDefault(); // still held from a layer's drag: nothing until it is pressed again
+      else if (e.code === "Space" && !this.#space) { this.#space = true; stage.classList.add("pan"); e.preventDefault(); }
       else if (e.shiftKey && e.code === "Digit1") this.fit();
-      else if (e.shiftKey && e.code === "Digit2" && this.selection) this.focus(this.selection.item);
+      else if (e.shiftKey && e.code === "Digit2" && this.selection) this.zoomToSelection();
       else if ((e.metaKey || e.ctrlKey) && e.code === "Digit0") { e.preventDefault(); { const v = this.visible(); this.zoomAt(v.cx, v.cy, 1); } }
     });
-    addEventListener("keyup", (e) => { if (e.code === "Space") { this.#space = false; stage.classList.remove("pan"); } });
+    addEventListener("keyup", (e) => { if (e.code === "Space") { this.#space = this.#spaceSpent = false; stage.classList.remove("pan"); } });
   }
 
   /** Scripted pan / zoom for app/measure.mjs. Resolves with rAF frame-time stats in ms. */

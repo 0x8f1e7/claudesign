@@ -49,6 +49,29 @@ function typedHex(text) {
 /** A number as typed, "87,5" or "87.5%" → 87.5, or null. */
 const typedNum = (text) => { const m = /^\s*(-?\d*(?:[.,]\d*)?)\s*(%|°)?\s*$/.exec(String(text)); return m && m[1] && m[1] !== "-" && m[1] !== "." ? Number(m[1].replace(",", ".")) : null; };
 
+// ── Placement (spec: Figma's place, left of the panel at the row's height; else under the row, else over it; always 8px inside the
+// window). In the window's pixels, written in the host's, which is not scaled. The Image card stands there too (image-card.js).
+/** st: { anchor(): the row, side(): the panel, host, card, scale: kept here once measured }. */
+export function placeCard(st) {
+  const { host, card } = st, anchor = st.anchor(), side = st.side();
+  if (!anchor) return;
+  card.style.maxHeight = "";
+  // Its size from layout, not from its rect: the opening animation scales it for a moment. The scale of the interface
+  // (zoom) is measured once, before that animation starts.
+  if (!st.scale) { card.style.animation = "none"; st.scale = viewRect(card).width / card.offsetWidth || 1; card.style.animation = ""; }
+  const a = viewRect(anchor), sr = side ? viewRect(side) : null, scale = st.scale, W = card.offsetWidth * scale, H = Math.min((card.offsetHeight + 1) * scale, innerHeight - 16); // its height may be a fraction more than offsetHeight says
+  card.style.maxHeight = `${(innerHeight - 16) / scale}px`;
+  let left, top, origin;
+  if (sr && sr.left - 8 - W >= 8) { left = sr.left - 8 - W; top = a.top; origin = "top right"; }
+  else {
+    left = a.right - W; origin = "top left";
+    top = a.bottom + 4 + H <= innerHeight - 8 ? a.bottom + 4 : a.top - 4 - H >= 8 ? a.top - 4 - H : a.bottom + 4;
+  }
+  left = clamp(left, 8, innerWidth - W - 8); top = clamp(top, 8, innerHeight - H - 8);
+  host.style.left = `${left}px`; host.style.top = `${top}px`;
+  card.style.transformOrigin = origin;
+}
+
 /** The picker. One is open at a time. `deps`: h, icon, store, notify. */
 export function colorPicker({ h, icon, store, notify }) {
   let now = null; // the open picker's state and parts
@@ -249,28 +272,8 @@ export function colorPicker({ h, icon, store, notify }) {
       }
     });
 
-    // ── Placement (spec: Figma's place, left of the panel at the row's height; else under the row, else over it; always
-    // 8px inside the window). In the window's pixels, written in the host's, which is not scaled.
-    function place() {
-      if (now !== st) return;
-      const anchor = st.anchor(), side = st.side();
-      if (!anchor) return;
-      card.style.maxHeight = "";
-      // Its size from layout, not from its rect: the opening animation scales it for a moment. The scale of the interface
-      // (zoom) is measured once, before that animation starts.
-      if (!st.scale) { card.style.animation = "none"; st.scale = viewRect(card).width / card.offsetWidth || 1; card.style.animation = ""; }
-      const a = viewRect(anchor), sr = side ? viewRect(side) : null, scale = st.scale, W = card.offsetWidth * scale, H = Math.min((card.offsetHeight + 1) * scale, innerHeight - 16); // its height may be a fraction more than offsetHeight says
-      card.style.maxHeight = `${(innerHeight - 16) / scale}px`;
-      let left, top, origin;
-      if (sr && sr.left - 8 - W >= 8) { left = sr.left - 8 - W; top = a.top; origin = "top right"; }
-      else {
-        left = a.right - W; origin = "top left";
-        top = a.bottom + 4 + H <= innerHeight - 8 ? a.bottom + 4 : a.top - 4 - H >= 8 ? a.top - 4 - H : a.bottom + 4;
-      }
-      left = clamp(left, 8, innerWidth - W - 8); top = clamp(top, 8, innerHeight - H - 8);
-      host.style.left = `${left}px`; host.style.top = `${top}px`;
-      card.style.transformOrigin = origin;
-    }
+    /** Where it stands: placeCard, above. */
+    function place() { if (now === st) placeCard(st); }
     st.place = place; st.drawTokens = drawTokens; st.showTab = showTab;
     showTab(st.tab);
     drawCustom();

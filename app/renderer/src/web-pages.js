@@ -304,7 +304,7 @@ function status() {
  *  (web-research.js host: begin, redraw, end, busy, canTake) }. */
 export function webPages(deps) {
   const { h } = deps;
-  const pages = []; // { address, host, state: "reading" | "read" | "failed", title, text, chars, cut, reason, ctrl, run, shownAt, timer, node, parts }
+  let pages = []; // the file in front’s (putAway): { address, host, state: "reading" | "read" | "failed", title, text, chars, cut, reason, ctrl, run, shownAt, timer, node, parts }
   const talk = new Map(); // a whole-file talk’s pages, by file, as app.js’s talkFiles: in this page’s memory only (§6)
   let menu = null, card = null, cardFor = null, menuWhys = null; // menuWhys: the open menu’s rows → their reasons now (menuRedraw)
   const fitter = chipFitter(); // every page chip’s meta form in a narrow chat (addendum 8)
@@ -323,8 +323,9 @@ export function webPages(deps) {
   const box = h("div", { class: "web-box" }, icon("link"), input, cancel);
   const hint = h("div", { class: "web-hint", id: hintId, "aria-live": "polite" });
   const block = h("div", { class: "web-field" }, box, hint);
-  let fieldOpen = false;
+  let fieldOpen = false, hinted = null; // hinted: the reason in the field’s line, or null
   function showHint(reason) {
+    hinted = reason || null;
     box.classList.toggle("invalid", !!reason);
     if (reason) { input.setAttribute("aria-invalid", "true"); hint.replaceChildren(icon("info", { size: 12 }), h("span", { class: "text" }, reason)); hint.title = reason; }
     else { input.removeAttribute("aria-invalid"); hint.replaceChildren(h("span", { class: "text" }, HINT)); hint.removeAttribute("title"); }
@@ -387,13 +388,14 @@ export function webPages(deps) {
     }
     clearTimeout(p.timer);
     for (let left; p.shownAt && (left = p.shownAt + SHOWN_AT_LEAST - performance.now()) > 0;) await new Promise((r) => setTimeout(r, left));
-    if (p.run !== run || !pages.includes(p)) return;
+    if (p.run !== run) return; // stopped, removed, sent or turned back into text: each ends its run
     p.ctrl = null;
-    if (out.reason) { Object.assign(p, { state: "failed", reason: out.reason }); say(`${p.host} could not be read: ${reasonWords(p.reason, p.host).short}`); }
+    const say_ = pages.includes(p) ? say : () => {}; // put away with its own file (putAway): it is read there, and nothing is said over another file
+    if (out.reason) { Object.assign(p, { state: "failed", reason: out.reason }); say_(`${p.host} could not be read: ${reasonWords(p.reason, p.host).short}`); }
     else {
       Object.assign(p, { state: "read", title: tidyTitle(out.title), text: out.text, chars: out.text.length, cut: out.cut });
       if (out.hidden) p.hidden = true; else delete p.hidden; // a Try again reads the page anew
-      say(p.hidden ? HIDDEN_WORDS.said.replace("{host}", () => p.host) : `${p.host} read`);
+      say_(p.hidden ? HIDDEN_WORDS.said.replace("{host}", () => p.host) : `${p.host} read`);
     }
     paint(p);
     deps.settled?.();
@@ -630,10 +632,10 @@ export function webPages(deps) {
   /** The pages of a request, taken out of the composer (§6): `send`, the read ones as /api/web/read answered them (what the
    *  server’s readPages takes); `shown`, every one for the chat (§8). flow: a whole-file talk, whose pages go with the request they
    *  were added to; goesOn: this message answers that request's question, and takes its pages again (else only what is in the composer). `back` is the composer’s
-   *  own pages, for restore(). */
-  function take(flow = null, goesOn = false) {
-    armed = null; note(null); // a send ends what a paste could undo, and the line’s word about it
-    const fresh = pages.splice(0);
+   *  own pages, for restore(). was: what an earlier take() gave, for a request that waited (app.js, sendTurn). */
+  function take(flow = null, goesOn = false, was = null) {
+    if (!was) { armed = null; note(null); } // a send ends what a paste could undo, and the line’s word about it
+    const fresh = was ? was.back : pages.splice(0);
     for (const p of fresh) { p.run++; clearTimeout(p.timer); p.ctrl?.abort(); }
     if (cardFor && fresh.includes(cardFor)) closeCard();
     let list = fresh;
@@ -642,7 +644,7 @@ export function webPages(deps) {
       list = fresh.length ? fresh : talk.get(flow) || [];
     }
     if (fresh.length) { changed(); deps.settled?.(); }
-    return { send: sendOf(list), shown: shownOf(list), back: fresh, research: research.take(flow, goesOn) };
+    return { send: sendOf(list), shown: shownOf(list), back: fresh, research: research.take(flow, goesOn, was?.research) };
   }
   /** A request that was not sent puts its pages back in the composer, as its files are (the design system’s chat): the read and
    *  failed ones, in their order, before any added since, up to the limit, and says how many had no room (F6); one already there again is not doubled. */
@@ -655,6 +657,20 @@ export function webPages(deps) {
     pages.unshift(...back.slice(0, room));
     changed(); deps.settled?.();
   }
+  /** Another file comes in front (app.js boxAway): what was added and not sent leaves with its own file, a page still being read too,
+   *  which is read on there. Returned as it stands, for takeOut; nothing is drawn (the chat draws its row once, after). */
+  function putAway() {
+    closeMenu(); closeCard(); armed = null; plain = false; said_ = null;
+    const away = { pages, field: fieldOpen ? { text: input.value, why: hinted } : null, research: research.putAway() };
+    pages = []; fieldOpen = false; input.value = ""; showHint(null);
+    return away;
+  }
+  function takeOut(away) {
+    pages = away.pages; fieldOpen = !!away.field; input.value = away.field?.text || ""; showHint(away.field?.why);
+    research.takeOut(away.research); research.paintCards();
+  }
+  /** Whether what was put away holds anything the designer added or typed. */
+  const holds = (away) => away.pages.length > 0 || !!away.field?.text.trim() || research.holds(away.research);
   /** A request body’s part: { pages } when any page was read, { research } when any answer was added, else nothing (a request with
    *  neither is byte for byte what it was). */
   const body = (t) => { research.sent(t?.research); return { ...(t?.send?.length ? { pages: t.send } : {}), ...(t?.research?.send.length ? { research: t.research.send } : {}) }; };
@@ -736,7 +752,7 @@ export function webPages(deps) {
   }
 
   return {
-    chips, bindButton, openMenu, closeMenu, menuRedraw, take, restore,
+    chips, bindButton, openMenu, closeMenu, menuRedraw, take, restore, putAway, takeOut, holds,
     /** A file has another address, or went to the Trash: its open question’s pages and answers go with it (as app.js’s ask.open). */
     moved: (from, to) => { if (talk.has(from)) { talk.set(to, talk.get(from)); talk.delete(from); } research.moved(from, to); },
     gone: (test) => { for (const ref of [...talk.keys()]) if (test(ref)) talk.delete(ref); research.gone(test); }, body, said, pills, button: BUTTON,

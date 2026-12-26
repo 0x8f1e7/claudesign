@@ -198,10 +198,14 @@ let unavailable = false;
  *  canTake() → why the composer can’t take a chip, or null } }. */
 export function webResearch(deps) {
   const { h } = deps, host = deps.host || {};
-  const items = []; // the answer chips: { m, question, answer, sources, node, parts }
+  let items = []; // the answer chips, the file in front’s (putAway): { m, question, answer, sources, node, parts }
   const talk = new Map(); // a whole-file talk’s answers, by file, as the pages’ talk (web-pages.js)
   const cards = new Map(); // m → its card, for this session’s answers: painted in place, so its buttons keep the keyboard across a redraw
   let fieldOpen = false, wait = null, runs = 0, idN = 0;
+  // The composer’s place now, one a file: a question that waits for the server ends in the place it was typed in, its field put away
+  // with that file (putAway) when another is in front.
+  let seat = {};
+  const waiting = () => wait?.seat === seat;
 
   // ── The question field (§2): phase 1’s block, kept while it is open ────────────────────────────────────────────────────
   const hintId = `${deps.id}-research-hint`;
@@ -213,9 +217,9 @@ export function webResearch(deps) {
   const hintText = h("span", { class: "text" }), count = h("span", { class: "web-qcount" });
   const hint = h("div", { class: "web-hint", id: hintId, "aria-live": "polite" });
   const block = h("div", { class: "web-field research" }, box, hint);
-  let invalid = false;
+  let invalid = false, hinted = null;
   function showHint(reason) {
-    invalid = !!reason;
+    invalid = !!reason; hinted = reason || null;
     box.classList.toggle("invalid", invalid);
     if (reason) { input.setAttribute("aria-invalid", "true"); hintText.textContent = reason; hint.title = reason; hint.replaceChildren(icon("info", { size: 12 }), hintText, count); }
     else { input.removeAttribute("aria-invalid"); hintText.textContent = FIELD_WORDS.hint; hint.title = FIELD_WORDS.hintTitle; hint.replaceChildren(hintText, count); }
@@ -230,7 +234,7 @@ export function webResearch(deps) {
     if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); enter(); }
     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeField(true); }
   });
-  const leave = () => setTimeout(() => { if (fieldOpen && !wait && !input.value.trim() && !block.contains(globalThis.document?.activeElement)) closeField(false); }, 0);
+  const leave = () => setTimeout(() => { if (fieldOpen && !waiting() && !input.value.trim() && !block.contains(globalThis.document?.activeElement)) closeField(false); }, 0);
   input.addEventListener("blur", leave);
   cancel.addEventListener("blur", leave);
 
@@ -242,34 +246,42 @@ export function webResearch(deps) {
   /** Esc, Cancel, or the field left empty: closed with nothing sent. While it waits for the server, the post is given up. */
   function closeField(back) {
     if (!fieldOpen) return;
-    if (wait) { wait.ctrl.abort(); endWait(); }
+    if (waiting()) { wait.ctrl.abort(); endWait(); }
     fieldOpen = false; input.value = ""; showHint(null);
     deps.changed();
     if (back) deps.button()?.focus();
   }
   function enter() {
-    if (wait) return; // waiting for the server: Enter again does nothing (F5)
+    if (waiting()) return; // waiting for the server: Enter again does nothing (F5)
     const got = checkQuestion(input.value);
     if (!got) return; // empty: nothing happens
     const off = got.refused ? null : searchOff({ unavailable });
-    const why = got.refused ? refusedWords(got.refused, got.count) : off && off.rank <= 4 ? off.why : host.busy?.() ? sayFor("busy-here") : null; // a reason that came on since the menu opened; a request running here, said before asking (F6), as the server’s 409 busy
+    const why = got.refused ? refusedWords(got.refused, got.count) : off && off.rank <= 4 ? off.why : wait || host.busy?.() ? sayFor("busy-here") : null; // wait: another file’s question waits for the server; a reason that came on since the menu opened; a request running here, said before asking (F6), as the server’s 409 busy
     if (why) { showHint(why); input.select(); return; } // the field keeps its text, selected, and the focus
     search(got.question, deps.about?.());
   }
   // ── Busy on the field (F5): nothing before 180 ms, then the spinner in the icon’s place for at least 300 ms ───────────────
   function startWait(ctrl) {
-    wait = { ctrl, shownAt: 0, timer: setTimeout(() => { if (wait?.ctrl === ctrl) { wait.shownAt = performance.now(); ico.replaceChildren(spinner()); } }, SHOW_AFTER) };
-    input.readOnly = true; block.setAttribute("aria-busy", "true");
+    wait = { ctrl, seat, shownAt: 0, timer: setTimeout(() => { if (wait?.ctrl === ctrl) { wait.shownAt = performance.now(); paintWait(); } }, SHOW_AFTER) };
+    paintWait();
+  }
+  /** The field as it stands: busy while the question waiting is the one in it. */
+  function paintWait() {
+    const on = waiting(), spin = on && !!wait.shownAt;
+    input.readOnly = on;
+    if (on) block.setAttribute("aria-busy", "true"); else block.removeAttribute("aria-busy");
+    if (spin !== (ico.dataset.is === "spin")) { ico.dataset.is = spin ? "spin" : "search"; ico.replaceChildren(spin ? spinner() : icon("search")); }
   }
   async function waitShown() { for (let left; wait?.shownAt && (left = wait.shownAt + SHOWN_AT_LEAST - performance.now()) > 0;) await new Promise((r) => setTimeout(r, left)); }
-  function endWait() { if (!wait) return; clearTimeout(wait.timer); wait = null; input.readOnly = false; block.removeAttribute("aria-busy"); ico.replaceChildren(icon("search")); }
+  function endWait() { if (!wait) return; clearTimeout(wait.timer); wait = null; paintWait(); }
 
   // ── The run (§2.2, §3): one progress block in the chat (F12, F15, F16) ───────────────────────────────────────────────────
   /** where: the chat the question was typed in (deps.about() at Enter): its block starts there, whichever file is open when
    *  the server accepts (§2.2). */
   async function search(question, where) {
-    const run = ++runs, ctrl = new AbortController();
+    const run = ++runs, ctrl = new AbortController(), mine = seat; // mine: the place it was typed in, whichever file is in front by then
     startWait(ctrl);
+    const refuse = (why) => { if (mine !== seat) return void (mine.why = why); showHint(why); input.focus(); input.select(); };
     let m = null, accepting = null;
     const draft = { role: "model", kind: "research", text: "", question, steps: [], pending: true, since: Date.now(), stop: () => ctrl.abort() };
     const cur = () => m || draft;
@@ -278,13 +290,14 @@ export function webResearch(deps) {
     const accept = () => accepting ||= (async () => {
       await waitShown();
       if (run !== runs || ctrl.signal.aborted) return;
-      if (host.busy?.()) { ctrl.abort(); endWait(); showHint(sayFor("busy-here")); input.select(); return; } // a request started meanwhile: one pending message a chat (F15)
+      if (host.busy?.()) { ctrl.abort(); endWait(); refuse(sayFor("busy-here")); return; } // a request started meanwhile: one pending message a chat (F15)
       endWait();
-      fieldOpen = false; input.value = ""; showHint(null);
+      const here = mine === seat;
+      if (here) { fieldOpen = false; input.value = ""; showHint(null); } else Object.assign(mine, { open: false, text: "", why: null });
       draft.since = Date.now();
       m = host.begin ? host.begin(draft, where) || draft : draft;
       deps.changed();
-      deps.focusText();
+      if (here) deps.focusText();
     })();
     const progress = (p) => {
       if (!p || typeof p !== "object") return;
@@ -317,7 +330,7 @@ export function webResearch(deps) {
       if (reason === "stopped") return endWait();
       await waitShown(); endWait();
       if (reason === "unavailable") unavailable = true;
-      if (fieldOpen) { showHint(refusedWords(reason, said?.count)); input.focus(); input.select(); }
+      if (mine !== seat || fieldOpen) refuse(refusedWords(reason, said?.count));
       return;
     }
     if (!m) { await accept(); if (!m) return; } // a 200 before any line: it was accepted
@@ -456,8 +469,8 @@ export function webResearch(deps) {
   // ── What the composer and the chats call ─────────────────────────────────────────────────────────────────────────────
   /** Take the answers out of the composer for a request (as web-pages.js take): `send` for the body, `shown` for the designer’s
    *  message, `back` for restore, `list` for sent(). Add is on again on each one’s card (§4.3). */
-  function take(flow = null, goesOn = false) {
-    const fresh = items.splice(0);
+  function take(flow = null, goesOn = false, was = null) { // was: as web-pages.js take
+    const fresh = was ? was.back : items.splice(0);
     if (deps.card?.owner() && fresh.includes(deps.card.owner())) deps.card.close();
     let list = fresh;
     if (flow != null) {
@@ -467,6 +480,16 @@ export function webResearch(deps) {
     if (fresh.length) deps.changed();
     return { send: sendOf(list), shown: shownOf(list), back: fresh, list };
   }
+  /** The composer’s answers and its field leave with their file (web-pages.js putAway), and come back with it. */
+  function putAway() {
+    const away = Object.assign(seat, { items, open: fieldOpen, text: input.value, why: hinted });
+    seat = {}; items = []; fieldOpen = false; input.value = ""; showHint(null); paintWait();
+    return away;
+  }
+  function takeOut(away) {
+    seat = away; items = away.items; fieldOpen = away.open; input.value = away.text; showHint(away.why); paintWait();
+  }
+  const holds = (away) => away.items.length > 0 || (away.open && !!away.text.trim());
   /** A file has another address, or went to the Trash: its open question’s answers go with it (as app.js’s ask.open). */
   function moved(from, to) { if (talk.has(from)) { talk.set(to, talk.get(from)); talk.delete(from); } }
   function gone(test) { for (const ref of [...talk.keys()]) if (test(ref)) talk.delete(ref); }
@@ -504,7 +527,7 @@ export function webResearch(deps) {
 
   return {
     openField, closeField, chips: () => items.map((it) => it.node), field: () => (fieldOpen ? block : null), fieldNodes: () => [block, ...items.map((it) => it.node)],
-    rowOff: () => searchOff({ unavailable, total: deps.total() }), count: () => items.length, waiting: () => !!wait,
+    rowOff: () => searchOff({ unavailable, total: deps.total() }), count: () => items.length, waiting, putAway, takeOut, holds,
     typed: () => fieldOpen && !!input.value.trim(), // a question typed and not yet searched
     take, moved, gone, sent, restore, pills, message, kept: keptOf, paintCards, cards: () => cards.size,
   };

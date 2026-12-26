@@ -180,7 +180,7 @@ export function skippedSaid(rows) {
 
 // ── Where the new layer goes (C4 §7.3) ─────────────────────────────────────────────────────────────────────────────────
 // Elements that hold no layers: what a designer reads as a picture, an icon, a field or a line.
-const HOLDS_NONE = /^(input|textarea|select|img|picture|video|audio|canvas|iframe|embed|object|svg|br|hr|wbr|meter|progress)$/i;
+export const HOLDS_NONE = /^(input|textarea|select|img|picture|video|audio|canvas|iframe|embed|object|svg|br|hr|wbr|meter|progress)$/i;
 /** sel: null, or { several, el (null for a whole screen), screenName }. k: what app.js knows of a layer: kind(el) (layerKind's
  *  words), name(el), instanceOf(el) (the instance it is or is in, or null), root() (the screen's one root, or null), body.
  *  Returns { mode: "into" | "after", el, title }, el the parent ("into") or the layer it follows ("after"); or { why }. */

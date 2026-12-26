@@ -13,6 +13,7 @@ import { HUGE } from "./icons-huge.js";
 const OWN_FIRST = new Set(["stop", "minus", "share"]);
 const solid = 'fill="currentColor" stroke="none"';
 const rects = (...list) => list.map(([x, y, w, h, r = 0.75]) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}"/>`).join("");
+const filled = (box) => rects(box).replace("/>", ' fill="currentColor"/>');
 const FOLDER = "M1.75 4.25a1 1 0 0 1 1-1h3.1l1.4 1.5h6a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z";
 
 export const ICONS = {
@@ -107,6 +108,15 @@ export const ICONS = {
   "pad-t": `<path d="M2.5 2.75h11"/>${rects([4.5, 5.5, 7, 7.5])}`,
   "pad-r": `<path d="M13.25 2.5v11"/>${rects([3, 4.5, 7.5, 7])}`,
   "pad-b": `<path d="M2.5 13.25h11"/>${rects([4.5, 3, 7, 7.5])}`,
+  // A margin is the padding's glyph turned out: the box filled, the space outside it dashed (2026-12-24).
+  "mar-h": `<path d="M2.75 2.5v11M13.25 2.5v11" stroke-dasharray="2 2"/>${filled([5.5, 4.5, 5, 7])}`,
+  "mar-v": `<path d="M2.5 2.75h11M2.5 13.25h11" stroke-dasharray="2 2"/>${filled([4.5, 5.5, 7, 5])}`,
+  "mar-l": `<path d="M2.75 2.5v11" stroke-dasharray="2 2"/>${filled([5.5, 4.5, 7.5, 7])}`,
+  "mar-t": `<path d="M2.5 2.75h11" stroke-dasharray="2 2"/>${filled([4.5, 5.5, 7, 7.5])}`,
+  "mar-r": `<path d="M13.25 2.5v11" stroke-dasharray="2 2"/>${filled([3, 4.5, 7.5, 7])}`,
+  "mar-b": `<path d="M2.5 13.25h11" stroke-dasharray="2 2"/>${filled([4.5, 3, 7, 7.5])}`,
+  // absolute's dashed square, its bottom side solid.
+  "stroke-sides": '<path d="M2.25 11V3.75a1.5 1.5 0 0 1 1.5-1.5h8.5a1.5 1.5 0 0 1 1.5 1.5V11" stroke-dasharray="2 2"/><path d="M2.25 13.75h11.5"/>',
   corners: '<path d="M2.75 6.25v-2.5a1 1 0 0 1 1-1h2.5M9.75 2.75h2.5a1 1 0 0 1 1 1v2.5M13.25 9.75v2.5a1 1 0 0 1-1 1h-2.5M6.25 13.25h-2.5a1 1 0 0 1-1-1v-2.5"/>',
   "r-tl": '<path d="M3.25 13V7.5a4.25 4.25 0 0 1 4.25-4.25H13"/>',
   "r-tr": '<path d="M12.75 13V7.5A4.25 4.25 0 0 0 8.5 3.25H3"/>',

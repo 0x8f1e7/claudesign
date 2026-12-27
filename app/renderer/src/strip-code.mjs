@@ -95,6 +95,12 @@ export function keptChanges(json) {
 /** Elements whose words are written as they stand (takesWords). */
 export const RAW_TEXT = new Set(["style", "script", "xmp", "noembed", "noframes", "noscript", "plaintext", "iframe"]);
 const MARKUP = /<[a-z/!?]/i;
+/** Whether every instance's own words in a screen are plain: no markup in them however they are read, and nothing that runs, so they are safe on
+ *  whichever layer they are for. For a save while a component can't be read, which would name that layer (dev-server.mjs heldAmong). */
+export const plainWords = (html) => !anyValue(html, RECORDS, (v) => {
+  let all; try { all = JSON.parse(attributeValue(v)); } catch { return false; } // no record: nothing of it is put on
+  return !!all && typeof all === "object" && Object.values(all).some((o) => o && typeof o === "object" && [o.text, ...(Array.isArray(o.lines) ? o.lines : [])].some((t) => t !== undefined && !takesWords("style", { text: t })));
+});
 /** Whether an instance's own words, { text } or { lines }, go on a layer of this local name. */
 export const takesWords = (tag, o) => !RAW_TEXT.has(tag.toLowerCase()) || (tag.toLowerCase() === "style" && typeof o?.text === "string" && !Array.isArray(o.lines)
   && !MARKUP.test(o.text) && !MARKUP.test(readRefs(o.text)) && !o.text.includes("\x1b") && !styleRuns(o.text));

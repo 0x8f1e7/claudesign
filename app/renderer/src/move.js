@@ -31,7 +31,6 @@ export const WORDS = {
   token: (axis, name) => `${axis} is the token ${name}. Detach it to move the layer.`,
   unit: (axis, value) => `${axis} was ${value}; it’s now in px.`,
   // A drop that can't be (CF2), said at release, never while passing over it.
-  elsewhere: (name) => `Layers move within their screen. Use Cut and Paste to put ${name} on another screen.`,
   body: (name) => `Drop ${name} inside a layer of this screen.`,
   nest: (name, target) => `${name} can’t go inside ${target}: a web page doesn’t allow it there.`,
   parents: "Select layers in one parent to drag them together.",
@@ -142,6 +141,15 @@ export function sameRun(run, press) {
   return !!run && run.key === press.key && run.el === press.el && press.t - run.t <= RUN_MS && press.t >= run.t && run.done === press.done;
 }
 
+/** How far a layer goes when it changes places with its neighbour in a column or a row: the two keep the room they had together, so it goes
+ *  to the neighbour's far edge (r and other: their boxes; start: towards the start as seen). Not sure: auto margins may share it out anew.
+ *  Null where it may land on another line (a wrap, a grid, words) or a box isn't known. */
+export function swapWay(layout, r, other, start) {
+  if (!r || !other || layout.line === "beside") return null;
+  const [a, size] = layout.axis === "y" ? ["y", "height"] : ["x", "width"];
+  return { x: 0, y: 0, [a]: start ? other[a] - r[a] : other[a] + other[size] - r[a] - r[size], sure: false };
+}
+
 const px = (n) => `${n}px`;
 const r2 = (n) => Math.round(n * 100) / 100;
 const centre = (n) => `calc(50% ${n < 0 ? "-" : "+"} ${Math.abs(n)}px)`;
@@ -230,6 +238,19 @@ export const holdsBox = ({ instance = false, sizeW, sizeH, w = 0, h = 0, bx = 0,
 
 /** The declarations a free move of (dx, dy) whole px writes, from a plan. */
 export const freeMove = (plan, dx, dy) => ({ ...shift(plan.h.base, dx, plan.h.how, H_SIDES), ...shift(plan.v.base, dy, plan.v.how, V_SIDES) });
+/** How far those declarations take the layer from where the plan found it: [x, y] in px. They are whole px, so a layer at a fraction of one
+ *  goes that much more or less, on an axis it isn't moved along too. */
+export const freeWay = (plan, dx, dy) => [[plan.h, dx], [plan.v, dy]].map(([{ how, base }, d]) => (how === "end" ? base.end - Math.round(base.end - d) : how === "center" ? Math.round(base.center + d) - base.center : Math.round(base.start + d) - base.start));
+/** Whether a layer is as wide that far along (way: px in from where the frame measured it, on x) as it was. One as wide as its content has only the
+ *  room between the side it is held by and its parent's far edge: with less, CSS makes it narrower and so taller. In doubt, no: within a px of
+ *  that edge (pw is whole px), squeezed already, or placed in another box than its parent. A height has no such rule.
+ *  look: the frame's inspect answer; how: freePlan's, on x; margins: [left, right] in px. */
+export function keepsWidth(look, how, margins, way) {
+  if (!way || how === "both" || look.sizeW !== "hug") return true;
+  if (look.position !== "absolute" || look.parentPosition === "static") return false;
+  const room = (d) => (how === "end" ? look.x + d - margins[0] : look.pw - look.x - d - look.w - margins[1]);
+  return Math.min(room(0), room(way)) >= 1;
+}
 
 /** Why the selection can't move, as the designer reads it; "" when it can; null when nothing is said (a drag on a whole screen,
  *  or nothing selected). o: { selected, several, layer, held, drawn, instance, root, key }. drawn: the system's script's words

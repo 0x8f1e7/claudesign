@@ -107,12 +107,25 @@ export function namesBy(was, twin) {
   return names;
 }
 
-const quoted = (names) => names.map((n) => `“${n}”`);
+const quoted = (names) => names.map((n) => (typeof n === "string" ? `“${n}”` : `“${n.state}” on ${n.of}`));
 const listed = (names) => (names.length < 2 ? names[0] || "" : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 /** The states, named: four or more as three and the rest's number (all: every one). */
 export const statesNamed = (states, all = false) => { const more = states.length - 3; return all || more < 1 ? listed(quoted(states)) : `${quoted(states.slice(0, 3)).join(", ")} and ${more} more ${more === 1 ? "state" : "states"}`; };
+/** The states of a change over two screens, each as it is said: its name, and which screen's it is where another one said has the same name
+ *  (Canvas's ruling, 2026-12-26). list: [{ screen, state }], as nameOf has them. statesNamed and unlikeSaid take both kinds. */
+export const statesCalled = (list) => list.map(({ screen, state }) => (list.filter((x) => x.state === state).length > 1 ? { state, of: screen } : state));
+/** The most characters the toast shows in two lines, with its Show button. From styles.css, #toast: 560px at the most, 14px of padding on each side,
+ *  10px to the button and 42 of it leave 480 for the words, which are 12px in the system's font: 5.45px a character, over such sentences (San
+ *  Francisco's own widths). That is 176 in two full lines, less what a line loses where it breaks. In a narrow window it is more lines. */
+export const TWO_LINES = 170;
+/** What is said over two screens when not all states have the same reason: a sentence for each reason, with its states, while two lines hold them;
+ *  else the one sentence for them all, and those in the tooltip. each, all: unlikeSaid's; first: what stands before them. */
+export function unlikeByReason(each, all, first = "") {
+  const text = each.map((s) => s.text).join(" "), whole = each.map((s) => s.title || s.text).join(" ");
+  return (first + text).length > TWO_LINES ? { text: all.text, title: whole } : { text, title: whole === text ? "" : whole };
+}
 /** The states a change didn't follow into, and why: { text, title: every state named, when text leaves some out }. states: their names as the
- *  designer reads them; whys: the reasons met (matchOf's); layers: how many of several selected layers missed one (0: one layer); whole: the screen
+ *  designer reads them (or statesCalled's); whys: the reasons met (matchOf's); layers: how many of several selected layers missed one (0: one layer); whole: the screen
  *  itself. how: "added" or "moved" by hand, or "set" to Absolute with the layer around it (§3a): it is that one that missed; layers: how many were
  *  put there, around: how many layers around them missed. In a request's answer,
  *  names: its layers', as the Layers panel has them, and more: how many beside them; of: the screen's. */

@@ -246,8 +246,9 @@ export function makeChatSaver(deps) {
       for (const b of left) { b.told = true; telling.delete(b.key); }
       return left.map((b) => ({ key: b.key, title: b.title, system: b.system, reason: b.lastReason || "" }));
     },
-    /** Whether the page's end can send all that waits (beforeunload asks only when it can't). */
-    fits: () => plan().whole,
+    /** Whether the page's end can send all that waits (beforeunload asks only when it can't). A chat whose last write failed can't
+     *  count on one more, sent as the page goes with no try after it: it was lost with no question (found fault, 2026-12-27). */
+    fits: () => plan().whole && ![...boxes.values()].some((b) => pending(b) && !b.dead && b.fails > 0),
     /** The page is going: what waits is sent with keepalive, within the chats' 56 KB for all of it in flight. */
     leave() {
       for (const { b, put, size } of plan().out) {

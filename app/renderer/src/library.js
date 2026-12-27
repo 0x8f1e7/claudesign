@@ -199,10 +199,10 @@ export function placeOf(sel, k) {
 }
 
 // ── The rows (C4 §7.2, ux §1) ───────────────────────────────────────────────────────────────────────────────────────────
-/** files: [{ name, frame }], the file's components; system: { name, components } as GET /api/system-components gives them, or
+/** files: [{ name, frame }], the file's components; system: { name, components, leftOut } as GET /api/system-components gives them, or
  *  null (no system, or not read yet); query: the search; into: the file of the screen it goes in; holds(name): whether the
  *  component named would hold the one it goes in (a cycle); gone: the file's system isn't in this Baker ({ name? }, the flow
- *  open's goneSystem), said under the file's own (part 2 §5.2). Returns { groups: [{ heading, rows }], current, empty, note }. */
+ *  open's goneSystem), said under the file's own (part 2 §5.2). Returns { groups: [{ heading, rows }], current, empty, note, leftOut }. */
 export function cardRows({ files = [], system = null, query = "", into = null, holds = () => false, gone = null } = {}) {
   const q = String(query || "").trim().toLowerCase(), hit = (name) => !q || name.toLowerCase().includes(q);
   const own = files.filter((f) => hit(f.name)).map((f) => {
@@ -219,7 +219,10 @@ export function cardRows({ files = [], system = null, query = "", into = null, h
   const groups = [own.length && { heading: INSERT_WORDS.inFile, rows: own }, theirs.length && { heading: sys, rows: theirs }].filter(Boolean);
   const note = gone && !system ? SYSTEM_MISSING.insert(gone.name || null) : system && !system.components?.length ? INSERT_WORDS.noComponents(sys) : "";
   const empty = groups.length ? "" : q ? INSERT_WORDS.none(String(query).trim()) : note ? "" : INSERT_WORDS.empty;
-  return { groups, current: groups[0]?.rows[0] || null, empty, note: q && !groups.length ? "" : note };
+  // leftOut: the server's own sentence for the components past the limit Baker reads (system.leftOut, from the answer's
+  // componentsLeftOutSaid), under the list whatever the search, since what is looked for may be among them; none at none (W3).
+  const leftOut = system && typeof system.leftOut === "string" ? system.leftOut.trim() : "";
+  return { groups, current: groups[0]?.rows[0] || null, empty, note: q && !groups.length ? "" : note, leftOut };
 }
 
 // ── The variant foot (ux §1): one row per enum or boolean property of the current row's component, preset to what its example
@@ -257,12 +260,15 @@ export function insertCard({ h, icon }) {
       h("button", { type: "button", class: "ico", "aria-label": "Close", title: "Close", onclick: () => close("button") }, icon("close", { size: 12 })));
     // The updates row (part 2 §3.3): first in the card and in the keyboard order, while anything is pending; its press is Review.
     const updates = h("button", { type: "button", class: "ins-updates", hidden: "", onclick: () => { const u = opts.updates?.(); close(); u?.review?.(); } });
-    const body = h("div", { class: "cp-body" }, updates, h("label", { class: "fld cp-search" }, h("span", { class: "lead" }, icon("search", { size: 12 })), search), list);
+    // The components the system has past those Baker reads (the server's sentence): under the list, outside its scroll, so it is
+    // seen at once and not after the last of 200 rows; hidden at none (W3).
+    const leftOutLine = h("p", { class: "cp-empty ins-note ins-left-out", hidden: "" });
+    const body = h("div", { class: "cp-body" }, updates, h("label", { class: "fld cp-search" }, h("span", { class: "lead" }, icon("search", { size: 12 })), search), list, leftOutLine);
     const foot = h("div", { class: "ins-foot", role: "group", "aria-label": "Properties", hidden: "",
       onpointerenter: () => { st.inFoot = true; clearTimeout(st.rest); }, onpointerleave: () => { st.inFoot = false; } }); // with the pointer in the foot, hover changes nothing (L1)
     const card = h("div", { class: "color-picker token-picker insert-card", role: "dialog", "aria-label": "Insert" }, head, body, foot);
     const host = h("div", { class: "pin-pop color-pop" }, card);
-    Object.assign(st, { host, card, search, list, foot, updates });
+    Object.assign(st, { host, card, search, list, foot, updates, leftOutLine });
     document.body.append(host);
 
     function draw() {
@@ -285,6 +291,7 @@ export function insertCard({ h, icon }) {
       }
       if (r.empty) out.push(h("p", { class: "cp-empty" }, r.empty));
       if (r.note) out.push(h("p", { class: "cp-empty ins-note" }, r.note));
+      leftOutLine.hidden = !r.leftOut; leftOutLine.replaceChildren(...(r.leftOut ? [r.leftOut] : [])); // set before the foot, which counts its height
       list.replaceChildren(...out);
       // The current row stays current while it is listed (the same component); else the first is.
       st.cur = (st.cur && st.rows.find((r) => r.kind === st.cur.kind && r.name === st.cur.name)) || st.rows[0] || null;
@@ -314,7 +321,8 @@ export function insertCard({ h, icon }) {
     function drawFoot() {
       const row = st.cur, f = row && !row.off && opts.foot ? opts.foot(row) : null, props = f?.props || [];
       st.footProps = props;
-      if (!props.length) { foot.hidden = true; foot.replaceChildren(); list.style.maxHeight = ""; return; }
+      const line = leftOutLine.hidden ? 0 : leftOutLine.offsetHeight; // the card keeps its 280 px with the line too; the list gives way (L1)
+      if (!props.length) { foot.hidden = true; foot.replaceChildren(); list.style.maxHeight = line ? `${Math.max(56, 280 - line)}px` : ""; return; }
       const key = `${row.kind}:${row.name}`;
       if (!st.values.has(key)) st.values.set(key, {});
       const chosen = st.values.get(key), val = (p) => (p.name in chosen ? chosen[p.name] : p.value);
@@ -331,7 +339,7 @@ export function insertCard({ h, icon }) {
         return h("div", { class: "ins-prop" }, h("span", { class: "ins-lab" }, p.name), h("label", { class: ["fld", "pick", p.off && "off"].filter(Boolean).join(" "), title: p.off || String(val(p) ?? "") || null }, select));
       }));
       foot.hidden = false;
-      list.style.maxHeight = `${Math.max(56, 280 - foot.offsetHeight)}px`; // the card keeps its 280 px; the list gives way (L1)
+      list.style.maxHeight = `${Math.max(56, 280 - foot.offsetHeight - line)}px`; // the card keeps its 280 px; the list gives way (L1)
     }
     async function choose(row, el) {
       if (now !== st || st.busy || !row || row.off) return; // off: inserts nothing, says nothing (its title said why)

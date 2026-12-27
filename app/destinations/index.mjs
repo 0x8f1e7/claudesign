@@ -10,6 +10,7 @@
 //   available(who, fresh)   { ok: true } or { ok: false, reason, message }: whether it can be used here, and why not
 //   gate(who)               optional: asked first when a sync starts, before anything is written (MS-3 §5): null to go on,
 //                           or { code, reason, message } to refuse with that status (the network, as the model state reads it)
+//   ready(flow)             optional: throws a refusal when what it keeps of the file can't be used (read, damaged); asked before the gate
 //   status(flow)            { synced: false } or { synced: true, url, syncedAt, label }: what it holds of the file
 //   sync(flow, run)         publishes the file as saved; resolves to { message } when done here, or { waiting: "terminal",
 //                           firstTime } when the person finishes it in a window of its own; throws a refusal (below)
@@ -32,6 +33,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import crypto from "node:crypto";
+import { readThere } from "../file-lists.mjs";
+import { unreadWhy, damagedWhy, keepDamagedCopy } from "../record-damage.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -113,6 +117,7 @@ function makeRegistry(list, ctx) {
     /** Start a sync; its result comes later, read from the job. */
     async start(id, flow, label, who, origin, replace) { // replace: the yes to the destination's own question (asks), passed on as it is
       const dest = get(id);
+      if (typeof dest.ready === "function") await dest.ready(flow); // what it keeps of the file, read first: one it can't read or that is damaged is refused before anything is asked or run
       const shut = typeof dest.gate === "function" ? await dest.gate(who) : null;
       if (shut) throw refusal(shut.reason, shut.message, shut.code);
       const can = await dest.available(who, true);
@@ -154,12 +159,28 @@ function makeRegistry(list, ctx) {
 
 /** The record Baker keeps of a file at a destination, beside the file's other records (it follows a rename or a move). */
 export const recordFile = (ctx, id, flow) => ctx.inFiles(flow, `published-${id}.json`);
-export async function readRecord(ctx, id, flow) {
-  try { const r = JSON.parse(await fs.readFile(recordFile(ctx, id, flow), "utf8")); return r && typeof r === "object" && r.destination === id ? r : null; } catch { return null; }
+// Only a record that isn't there is “never synced” (found fault, 2026-12-27): read as none, a sync made a second Site and wrote its record over the
+// first. One that is there and can't be read throws a refusal ("record-unreadable"); one that reads but isn't a record of this destination (not
+// JSON, not an object, another destination, or not what the destination itself asks of one) throws "record-damaged", once a copy of it is kept beside it (record-damage.mjs keepDamagedCopy, on a sync's read only). Either way
+// nothing is laid out, run or written, and the record stays as it is.
+// The destination gives its own words for the record (called) and its own rule for it (valid): this code names none. keepCopy: a sync's read; a view
+// (status) writes nothing (C8).
+export async function readRecord(ctx, id, flow, { keepCopy = false, called = "this file’s record of this sync", valid = null } = {}) {
+  const file = recordFile(ctx, id, flow);
+  const text = await readThere(file).catch((e) => { throw refusal("record-unreadable", unreadWhy(called, "nothing was synced", e)); });
+  if (text == null) return null;
+  let r = null;
+  try { r = JSON.parse(text); } catch {}
+  if (r && typeof r === "object" && !Array.isArray(r) && r.destination === id && (!valid || valid(r))) return r;
+  const kept = keepCopy && !!text.trim() && (await keepDamagedCopy(file, text).then(() => true, () => false)); // a copy is beside it now
+  throw refusal("record-damaged", damagedWhy(called, "nothing was synced", kept));
 }
+/** Written whole (a temporary file beside it, then a rename), so a read never finds it empty or half written. */
 export async function writeRecord(ctx, id, flow, record) {
   await fs.mkdir(ctx.inFiles(flow), { recursive: true });
-  await fs.writeFile(recordFile(ctx, id, flow), JSON.stringify({ destination: id, ...record }, null, 1) + "\n", "utf8");
+  const file = recordFile(ctx, id, flow), tmp = path.join(path.dirname(file), `.${path.basename(file)}.${crypto.randomBytes(6).toString("hex")}.tmp`);
+  try { await fs.writeFile(tmp, JSON.stringify({ destination: id, ...record }, null, 1) + "\n", "utf8"); await fs.rename(tmp, file); }
+  catch (e) { await fs.rm(tmp, { force: true }).catch(() => {}); throw e; }
 }
 export const forgetRecord = (ctx, id, flow) => fs.rm(recordFile(ctx, id, flow), { force: true });
 

@@ -56,7 +56,22 @@ export function initSystemEditor(deps) {
   // from: the "you" turn of the request the open question is about (the message itself, not an index), so an answer's
   // conversation stops before it: the answer's framing already carries that request and its questions (send once,
   // canvas-send-once-design.md §1.2; as app.js's ask.from). Kept only while the page lives; a chat read back finds it (chainStart).
-  let ask = { text: "", thread: [], busy: null, open: null, files: [], from: null }; // files: what goes with the next request (documents, pictures, code)
+  let ask = { text: "", thread: [], busy: null, open: null, files: [], from: null, unread: null }; // files: what goes with the next request (documents, pictures, code); unread: { why, kept, passing } while its conversation couldn't be read
+  // A conversation that is there and couldn't be read (shell-read-errors, 2026-12-27) is said in the chat's place, kept as it is
+  // on disk: nothing is sent or written to it, so an empty chat never goes over it. Read again at the next open.
+  // “just now” only for a cause that may pass (record-damage.mjs): nothing answered, or the server's x-baker-passing.
+  const UNREAD_TITLE = (u) => `Claudesign couldn’t read this conversation${u.passing ? " just now" : ""}.`, UNREAD_SEND = (u) => `Claudesign couldn’t read this conversation${u.passing ? " just now" : ""}, so nothing can be added to it.`;
+  const NO_ANSWER = "Claudesign isn’t answering. Wait a moment, then try again.";
+  /** Why the conversation's read failed: why, the server's reason, its answer's whole text; kept, the server said it read the file
+   *  and left it (its “unread”), so only then does the chat say it was kept (F6: only what Baker recorded); passing, a cause that may
+   *  pass. Nothing answered: Baker isn't answering, alone. null when it isn't a failed read (a system that can't be asked for it,
+   *  such as a read-only one, opens as it did). */
+  async function unreadWhy(e) {
+    const res = e?.res, kept = res?.headers.get("x-baker-reason") === "unread";
+    if (res && !kept && res.status < 500) return null;
+    const why = (res ? await refusal(res) : NO_ANSWER) || NO_ANSWER;
+    return { why, kept, passing: !res || res.headers.get("x-baker-passing") === "1" };
+  }
   // The second press of a double click (macOS's default interval; canvas-send-once-design.md): Stop, drawn in place of Send,
   // ignores a press in its first 500 ms, so a double click on Send never stops what it just sent (F5). It becomes busy.js's
   // SECOND_PRESS once that lands on this branch.
@@ -83,7 +98,7 @@ export function initSystemEditor(deps) {
   const web = deps.webPages ? deps.webPages({ h, post: deps.post, about: () => ({ system: s?.id }), button: () => side.querySelector("#sys-attach"), attach: () => side.querySelector("#sys-file")?.click(),
     changed: () => paintChat(), focusText: () => side.querySelector("#sys-prompt")?.focus(), settled: () => paintReady(), id: "sys", kit, notify,
     // A web search in this chat (spec-web-research.md §7): one pending message in its thread, holding the request (Send is its Stop).
-    research: { busy: () => !!ask.busy, canTake: () => (s && !editable() ? (s.data.why ? `This design system is read-only: ${s.data.why}.` : "This design system is read-only.") : null),
+    research: { busy: () => !!ask.busy, canTake: () => (s && ask.unread ? UNREAD_SEND(ask.unread) : s && !editable() ? (s.data.why ? `This design system is read-only: ${s.data.why}.` : "This design system is read-only.") : null),
       // In the chat it was typed in (where, at Enter): another design system opened while the field waited gets none of it; the
       // search holds this chat’s one request (Send is its Stop) and, when it ends, joins its own system’s kept chat (§2.2).
       begin: (m, where) => { const away = !!where?.system && where.system !== ask.of; if (away) ask.away = { id: where.system, m }; else ask.thread.push(m);
@@ -131,10 +146,11 @@ export function initSystemEditor(deps) {
     // no mark, so one back at its id can't be told the same, and its waiting messages were said when it stopped. Only at an
     // open, never at a re-read of the system on screen (kept): nothing disappears under the designer.
     const stopped = !kept && !!deps.chats?.stopped?.(`ds:${id}`);
-    if ((ask.of !== id || stopped) && !ask.busy && !deps.viewing) { // a view link has no chat
+    if ((ask.of !== id || stopped || (ask.unread && !kept)) && !ask.busy && !deps.viewing) { // a view link has no chat
       if (stopped) deps.chats.reopen(`ds:${id}`);
-      const was = await deps.getJson(`/api/system/chat?id=${encodeURIComponent(id)}`).catch(() => null);
-      ask.thread = was?.messages || []; ask.open = was?.open || null; ask.of = id; ask.from = null;
+      let unread = null;
+      const was = await deps.getJson(`/api/system/chat?id=${encodeURIComponent(id)}`).catch(async (e) => { unread = await unreadWhy(e); return null; });
+      ask.thread = was?.messages || []; ask.open = was?.open || null; ask.of = id; ask.from = null; ask.unread = unread;
       if (was && deps.chats) deps.chats.loaded(`ds:${id}`, ask.thread.map(itemOf), was.rev, { id, open: ask.open });
     }
     deps.state?.();
@@ -381,7 +397,7 @@ export function initSystemEditor(deps) {
   }
   async function send() {
     const typed = ask.text.trim();
-    if (!typed || ask.busy || !editable() || offWhy() || web?.reading()) return; // a reason holds: nothing is sent, nothing said; the line and Send's tooltip say why (C3 §1.3; a page reading, spec-add-a-page.md §6)
+    if (!typed || ask.busy || !editable() || offWhy() || web?.reading() || ask.unread) return; // a reason holds: nothing is sent, nothing said; the line and Send's tooltip say why (C3 §1.3; a page reading, spec-add-a-page.md §6)
     // An answer to the model's question goes back with the question, so it knows what is being answered.
     const prompt = ask.open ? capChain(ask.open.request, `\n\nYou asked: ${ask.open.questions.join(" ")}\n\nAnswer: ${typed}`) : typed.slice(0, PROMPT_CAP);
     const stopper = new AbortController(), id = s.id, d = s.draft;
@@ -484,7 +500,7 @@ export function initSystemEditor(deps) {
    *  only (the page going, the quit's flush). */
   function keepChat(go = true) {
     const id = ask.of || s?.id;
-    if (!id || !deps.chats) return;
+    if (!id || !deps.chats || ask.unread) return; // a conversation that couldn't be read is kept as it is on disk
     const key = `ds:${id}`, title = s?.id === id ? s.data.name : "";
     if (deps.chats.want(key, { url: "/api/system/chat", base: { id, open: ask.open }, title, system: true, reread: () => chatReread(id) }, ask.thread.filter((m) => !m.pending).map(itemOf)) && go) deps.chats.go(key);
   }
@@ -507,9 +523,10 @@ export function initSystemEditor(deps) {
     // The “+”'s words follow the model state (“a website” only when sites are on, spec-add-website.md §1), unless a reason holds it off.
     const plus = web && side.querySelector("#sys-attach"); if (plus && plus.getAttribute("aria-disabled") !== "true" && plus.title !== web.button.sysTitle) plus.title = web.button.sysTitle;
     if (!ask.busy) { // busy: Send is Stop, and the reason never replaces it
-      go.disabled = why || reading ? false : !ask.text.trim() || !editable(); // the reason wins over an empty text box
-      go.title = why ? sayFor(why.key, why) : reading ? reading.title : "Send (Enter)";
-      if (why || reading) { go.setAttribute("aria-disabled", "true"); go.setAttribute("aria-describedby", "sys-ready"); } else { go.removeAttribute("aria-disabled"); go.removeAttribute("aria-describedby"); }
+      const unread = !why && !reading && ask.unread ? UNREAD_SEND(ask.unread) : null; // off, with its reason, as for the others (F7)
+      go.disabled = why || reading || unread ? false : !ask.text.trim() || !editable(); // the reason wins over an empty text box
+      go.title = why ? sayFor(why.key, why) : reading ? reading.title : unread || "Send (Enter)";
+      if (unread) { go.setAttribute("aria-disabled", "true"); go.removeAttribute("aria-describedby"); } else if (why || reading) { go.setAttribute("aria-disabled", "true"); go.setAttribute("aria-describedby", "sys-ready"); } else { go.removeAttribute("aria-disabled"); go.removeAttribute("aria-describedby"); }
     }
     // pasted: why links of a paste went in as text (review-links-in-chat.md (c)). It wins over a standing reason while it lives, then
     // the reason's line comes back; Send's title keeps the reason (spec-add-website.md, addendum 6 (b)), as in the file's chat.
@@ -546,7 +563,8 @@ export function initSystemEditor(deps) {
         m.did.length > 0 && h("p", { class: "meta note" }, "In the draft: look through the tabs, then Save changes or Discard."),
         warning,
         h("div", { class: "foot" }, (m.meta || m.worked >= 1000) && kit.runNote(m.meta, { worked: m.worked })));
-    }) : [h("strong", { class: "sys-start" }, editable() ? "What should change in this design system?" : "Read-only"), h("p", { class: "empty" }, editable() ? "Say what to change in this design system: add a dark theme, make a Chip component, tighten the spacing scale. The model answers here." : `This design system is read-only: ${s.data.why}.`),
+    }) : ask.unread ? [h("strong", { class: "sys-start" }, UNREAD_TITLE(ask.unread)), h("p", { class: "empty" }, ask.unread.kept ? `It was kept as it is. ${ask.unread.why}` : ask.unread.why)]
+      : [h("strong", { class: "sys-start" }, editable() ? "What should change in this design system?" : "Read-only"), h("p", { class: "empty" }, editable() ? "Say what to change in this design system: add a dark theme, make a Chip component, tighten the spacing scale. The model answers here." : `This design system is read-only: ${s.data.why}.`),
           editable() && h("p", { class: "empty" }, "Its changes land in the draft. Nothing is written until you save.")]));
     const field = h("textarea", { id: "sys-prompt", rows: "2", maxlength: "2000", spellcheck: "false", disabled: !!ask.busy || !editable(), "aria-label": "Describe a change to this design system",
       title: "Enter sends, Shift+Enter starts a new line", placeholder: ask.open ? "Answer the question…" : "Describe a change…" });
@@ -700,7 +718,9 @@ export function initSystemEditor(deps) {
     if (!sourceNode?.isConnected) return;
     const a = document.activeElement, field = a?.localName === "input" || a?.localName === "textarea";
     const kept = a && a !== document.body && a.id && !a.disabled && sourceNode.contains(a) ? { id: a.id, value: field && a.value !== a.defaultValue ? a.value : null, from: field ? a.selectionStart : null, to: field ? a.selectionEnd : null, dir: field ? a.selectionDirection : null } : null;
-    sourceNode.replaceWith(sourceSection());
+    const was = sourceNode, next = sourceSection(); // sourceSection sets sourceNode to what it draws
+    if (!next) { was.remove(); sourceNode = null; return; } // no section to draw (a system part of Baker): none, as the first paint leaves none, never the word “null” (W3)
+    was.replaceWith(next);
     const el = kept && sourceNode.querySelector(`#${CSS.escape(kept.id)}`);
     if (!el || el.disabled) return;
     if (kept.value != null) el.value = kept.value;
@@ -858,10 +878,32 @@ export function initSystemEditor(deps) {
     for (const e of entries) if (e.isIntersecting) { seen.unobserve(e.target); toLoad.push(e.target); }
     if (toLoad.length && !loading) { loading = true; requestAnimationFrame(() => setTimeout(loadNext, 0)); }
   });
+  /** A card's thumb holds what its page draws (tellRoom), as a component's frame on the canvas does: its frame is as tall as the
+   *  page, never less than the card's own 264 px, and scaled into the card, top-aligned always (ux, 2026-12-27). One that fits is
+   *  at half size, from the left, as before; a taller one is smaller and centred across (C25, as Figma's assets grid), down to a
+   *  quarter, and a tenth below it still whole (to 0.25 / 1.1, ux, 2026-12-27: a list a few pixels past a quarter isn't cut for
+   *  them). Below that it is drawn at a quarter and cut at the card's foot: a fade at the foot says so (styles.css, .cut) and the
+   *  card's tooltip adds a line; a press opens it as before. Before, the frame was 264 px tall and a taller sample was cut there
+   *  with no sign. The height is held between the card's and 8000 px, in the page's pixels. */
+  const PART = "Shown in part. Open it to see all of it.";
+  function fitThumb(frame, told) {
+    const tall = Math.max(264, Math.min(8000, Math.ceil(told))), box = frame.parentElement, fits = (box?.clientHeight || 132) / tall;
+    const cut = fits < 0.25 / 1.1, s = cut ? 0.25 : Math.min(0.5, fits);
+    frame.style.height = `${tall * UI()}px`; // out of the page's zoom: the page's pixels times --ui, as styles.css's 264
+    frame.style.transform = `scale(${s})`;
+    frame.style.left = `${(1 - 2 * s) * 50}%`; // its laid-out width is twice the card's: centred once it is scaled below half
+    const card = box?.parentElement;
+    box?.classList.toggle("cut", cut);
+    if (card) cut ? card.setAttribute("title", PART) : card.removeAttribute("title");
+  }
   function compCard(c, go, entries = null) { // entries: its ⋯ menu's rows, the same on a right-click (F10)
     const frame = h("iframe", { class: "thumb", sandbox: "allow-scripts", tabindex: "-1", "aria-hidden": "true", referrerpolicy: "no-referrer", title: "" });
+    // Out of the page's zoom, scaled inside instead, as the large preview is: under a zoomed box WebKit laid the frame's page out
+    // on a viewport --ui times wider than it painted, so a full-width sample was cut at the right (Chrome drew it whole). Its height:
+    // styles.css; the zoom inside: previewDoc.
+    frame.style.zoom = String(1 / UI());
     previews.add(frame); frame.component = c.name;
-    frame.doc = () => { drawing(frame); return previewDoc(c.preview, false, frame.draw); }; // the load that comes next is Baker's
+    frame.doc = () => { drawing(frame); return previewDoc(c.preview, false, frame.draw, true); }; // its page tells its height (fitThumb) // the load that comes next is Baker's
     frame.addEventListener("load", () => { if (frame.hasAttribute("srcdoc")) frame.parentElement?.classList.add("ready"); });
     frame.addEventListener("load", () => loaded(frame, () => { frame.srcdoc = frame.doc(); }));
     seen.observe(frame);
@@ -1196,6 +1238,11 @@ export function initSystemEditor(deps) {
       if (from) blankOf(from, e.data.bkPreviewBlank);
       return;
     }
+    if (e.data && Number.isFinite(e.data.bkPreviewRoom) && Object.keys(e.data).length === 1) { // a card's thumb (TELL_ROOM): { bkPreviewRoom: its page's height }
+      const from = [...node.querySelectorAll("iframe.thumb")].find((f) => f.contentWindow === e.source);
+      if (from) fitThumb(from, e.data.bkPreviewRoom);
+      return;
+    }
     const frame = document.querySelector("#system iframe.comp-preview"), tall = e.data && e.data.bkPreviewHeight;
     if (frame && e.source === frame.contentWindow && Number.isFinite(tall)) frame.style.height = Math.ceil(Math.max(120, Math.min(8000, Math.ceil(tall))) * UI()) + "px"; // whole pixels, as before
     const turn = e.data && e.data.bkPreviewWheel;
@@ -1204,7 +1251,55 @@ export function initSystemEditor(deps) {
   // Inside the preview: a turn of the wheel goes to whatever under the pointer can still scroll that way; any other is
   // stopped there and handed to Baker's page, once.
   const HAND_ON_WHEEL = "addEventListener('wheel', (e) => { if (e.ctrlKey || e.metaKey || !e.deltaY) return; for (let el = e.target; el && el.nodeType === 1 && el !== document.documentElement && el !== document.body; el = el.parentElement) { if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY) && (e.deltaY < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1)) return; } e.preventDefault(); parent.postMessage({ bkPreviewWheel: e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY }, '*'); }, { passive: false });";
-  const TELL_HEIGHT = "(() => { const say = () => parent.postMessage({ bkPreviewHeight: Math.max(document.body.scrollHeight, document.body.offsetHeight) + (parseFloat(getComputedStyle(document.body).marginTop) || 0) + (parseFloat(getComputedStyle(document.body).marginBottom) || 0) }, '*'); addEventListener('load', say); new ResizeObserver(say).observe(document.body); say(); })();";
+  // How much room a preview's page needs, told by the page itself, in its own pixels: the foot of everything it draws, what is
+  // pinned against the window or the page included, and not only its flow. The canvas has the same rule for a component's frame
+  // (frames.js, the probe's "room", 970cc54d); that one lives inside the canvas's probe, so a preview tells its own, with the same
+  // reading: an overflow clips only what it holds, a transform or a filter holds what is fixed, words kept for a screen reader and
+  // what is closed out of sight count for nothing. A part laid out against the window keeps the window it was given, which grows
+  // only while growing brings more of it inside (so 100vh and a padding, or a part as tall as the window and more, stops at once).
+  // Told again when the window, the body, a font or a picture changes. Read only (C8), and no name of a system's (D1).
+  function tellRoom(key) {
+    const SKIPPED = /^(script|style|link|meta|template|noscript)$/, DRAWS = /^(img|svg|video|canvas|iframe|object|embed)$/;
+    const holds = (cs) => [cs.transform, cs.translate, cs.rotate, cs.scale, cs.perspective, cs.filter, cs.backdropFilter, cs.webkitBackdropFilter].some((v) => v && v !== "none")
+      || /paint|layout|strict|content/.test(cs.contain || "") || (cs.containerType && cs.containerType !== "normal") || /transform|perspective|filter|translate|rotate|scale/.test(cs.willChange || "");
+    let was = null, vain = null;
+    const say = () => {
+      const body = document.body, bs = getComputedStyle(body), zoom = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+      // Boxes are read in the window's units; the body's own size gives their ratio to the page's pixels, in either engine.
+      const k = body.offsetHeight > 0 ? body.getBoundingClientRect().height / body.offsetHeight : zoom, W = innerWidth * k / zoom, H = innerHeight * k / zoom;
+      let low = (Math.max(body.scrollHeight, body.offsetHeight) + (parseFloat(bs.marginTop) || 0) + (parseFloat(bs.marginBottom) || 0)) * k;
+      const visit = (el, at) => {
+        if (SKIPPED.test(el.localName)) return;
+        const cs = getComputedStyle(el), place = cs.position;
+        if (cs.display === "none" || cs.opacity === "0" || (cs.clip && cs.clip !== "auto" && /absolute|fixed/.test(place)) || /^inset\((50|100)%/.test(cs.clipPath || "")) return;
+        const clip = place === "fixed" ? at.fixedClip : place === "absolute" ? at.absClip : at.clip, pinned = place === "fixed" && !at.held;
+        const b = el.getBoundingClientRect(), box = { l: Math.max(b.left, clip.l), t: Math.max(b.top, clip.t), r: Math.min(b.right, clip.r), b: Math.min(b.bottom, clip.b) };
+        const away = box.b <= 0 || box.r <= 0 || box.l >= W || (pinned && box.t >= H - 0.5); // above or beside the window, or a closed drawer under it (H is a ratio away from the boxes' own numbers: within half a pixel)
+        if (cs.visibility === "visible" && box.r > box.l && box.b > box.t && !away && (cs.display !== "inline" || DRAWS.test(el.localName))) low = Math.max(low, box.b);
+        if (el instanceof SVGElement) return; // an icon's own drawing
+        const held = holds(cs), own = { ...clip };
+        if (cs.overflowX !== "visible") { own.l = Math.max(own.l, b.left); own.r = Math.min(own.r, b.right); }
+        if (cs.overflowY !== "visible") { own.t = Math.max(own.t, b.top); own.b = Math.min(own.b, b.bottom); }
+        const next = { clip: own, absClip: held || place !== "static" ? own : at.absClip, fixedClip: held ? own : at.fixedClip, held: at.held || held };
+        for (const c of el.children) visit(c, next);
+      };
+      const open = { l: -Infinity, t: -Infinity, r: Infinity, b: Infinity };
+      for (const c of body.children) visit(c, { clip: open, absClip: open, fixedClip: open, held: holds(bs) });
+      // Below the window by as much after it grew as before: what is there follows the window, and growing brings nothing in.
+      const over = Math.max(0, low - H);
+      if (vain && Math.abs(over - vain.over) > 0.5) vain = null;
+      if (!vain && was && H > was.H + 0.5 && over > 0.5 && over >= was.over - 0.5) vain = { over }; // 100vh and a padding grew without end before
+      was = { H, over };
+      // To a hundredth: the ratio leaves 240.00000000000003 where 240 is meant, and the page rounds up, so a window that stopped
+      // grew a pixel at each answer (the canvas met the same, 061854b6).
+      parent.postMessage({ [key]: Math.round(((vain ? H : low) / k) * 100) / 100 }, "*");
+    };
+    addEventListener("load", say); addEventListener("resize", say); new ResizeObserver(say).observe(document.body);
+    if (document.fonts) document.fonts.ready.then(say);
+    say();
+  }
+  const TELL_HEIGHT = `(${tellRoom})("bkPreviewHeight");`; // the large preview: as tall as that
+  const TELL_ROOM = `(${tellRoom})("bkPreviewRoom");`; // a card's thumb: its frame as tall as that, and the whole scaled into the card
   // A ⌫ nothing in the preview took never leaves it (WebKit's Back), as Baker's own page stops it (app.js; Shell's audit,
   // 2026-12-13): bubbling, after the component's own handlers; text editing, ⌘⌫ and ⌥⌫ left alone.
   const STOP_BACK = "addEventListener('keydown', (e) => { const t = e.target, text = !!(t && t.closest && t.closest('textarea, [contenteditable]:not([contenteditable=\"false\"])')) || (t && t.localName === 'input' && !t.readOnly && !/^(button|checkbox|radio|range|color|file|submit|reset|image|hidden)$/.test(t.type)); if (e.key === 'Backspace' && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.altKey && !text) e.preventDefault(); });";
@@ -1243,7 +1338,8 @@ export function initSystemEditor(deps) {
   }
   const PREVIEW_READY = (draw) => `parent.postMessage({ bkPreviewReady: ${Number.isInteger(draw) ? draw : 0} }, "*");`;
   const BLANK_FRAMES = (draw) => ` { const up = parent; (${blankFrames})(() => up.postMessage({ bkPreviewBlank: ${Number.isInteger(draw) ? draw : 0} }, "*")); }`;
-  function previewDoc(markup, tall = false, draw = 0) {
+  /** zoomed: the frame is out of the page's zoom (a card's thumb, the large preview), so its page is scaled here as the page is. */
+  function previewDoc(markup, tall = false, draw = 0, zoomed = tall) {
     const here = location.origin, parsed = new DOMParser().parseFromString(markup, "text/html");
     const doc = document.implementation.createHTMLDocument("");
     const policy = doc.createElement("meta");
@@ -1267,7 +1363,9 @@ export function initSystemEditor(deps) {
     if (s.data.previewNotes && !s.showNotes) doc.head.append(Object.assign(doc.createElement("style"), { textContent: s.data.previewNotes + " { display: none !important; }" }));
     doc.head.append(Object.assign(doc.createElement("style"), { textContent: NO_SCROLLBARS })); // last in the head, after the system's and the page's own styles: no scroll bar takes room, as on the canvas (frames.js)
     // The live preview is scaled here, as the page around it is (its frame is out of that zoom: see where it is made).
-    if (tall) { doc.documentElement.style.height = "auto"; doc.documentElement.style.zoom = String(UI()); doc.body.append(Object.assign(doc.createElement("script"), { textContent: TELL_HEIGHT + "\n" + HAND_ON_WHEEL })); }
+    if (zoomed) doc.documentElement.style.zoom = String(UI());
+    if (tall) { doc.documentElement.style.height = "auto"; doc.body.append(Object.assign(doc.createElement("script"), { textContent: TELL_HEIGHT + "\n" + HAND_ON_WHEEL })); }
+    else if (zoomed) doc.body.append(Object.assign(doc.createElement("script"), { textContent: TELL_ROOM }));
     doc.body.append(Object.assign(doc.createElement("script"), { textContent: STOP_BACK })); // every preview, the gallery's and a shared system's too
     return locked("<!doctype html>\n" + doc.documentElement.outerHTML);
   }
@@ -1297,28 +1395,56 @@ export function initSystemEditor(deps) {
 
   // ── Painting
   let bar = null, body = null;
+  const leftOutSaid = () => (typeof s.data?.componentsLeftOutSaid === "string" ? s.data.componentsLeftOutSaid.trim() : "");
+  // How much of the bar scrolls away before it sticks (styles.css .sys-bar's top): #system's top padding, then the bar down to
+  // its parts' row. Read again when the name's row or the notes change height (a note wrapping), so the parts never move under
+  // the pointer and nothing of the rows above them shows when stuck (L1). Layout lengths (offsetTop), so a zoom doesn't count.
+  const headSeen = typeof ResizeObserver === "function" ? new ResizeObserver(() => setHead()) : null;
+  function setHead() {
+    const row = bar?.querySelector(":scope > .sys-row"), scroller = bar?.closest("#system") || node.parentElement;
+    if (!row || !bar.isConnected || !row.offsetParent) return; // not laid out yet: the 86 px default stands until it is
+    const y = (el) => { let t = 0; for (let n = el; n; n = n.offsetParent) t += n.offsetTop; return t; };
+    const pad = scroller ? parseFloat(getComputedStyle(scroller).paddingTop) || 0 : 0;
+    bar.style.setProperty("--sys-head", `${Math.round(pad + y(row) - y(bar))}px`);
+  }
+  function watchHead() {
+    setHead();
+    if (!headSeen) return;
+    headSeen.disconnect();
+    for (const el of bar.querySelectorAll(":scope > .sys-top, :scope > .sys-notes")) headSeen.observe(el);
+  }
   function paintBar() {
-    // Two rows: what this is and what can be done with it; then its parts. The first row scrolls away, the parts stay.
+    // Three rows: what this is and what can be done with it; its notes, when it has any; then its parts. The first two scroll
+    // away, the parts stay (--sys-head, below). The notes (ux, 2026-12-26) are a row of their own under the name, each said whole
+    // and wrapping, never cut, so a narrow window squeezes neither them nor the name; with none, there is no row (W3).
+    const notes = [
+      // Files from the internet (a web font's @import, a remote url(…)) are left out of every screen (C3 §4.1): said once, here,
+      // on every tab and in a view link, from the server's yes/no alone; its notes name files and CSS, which are not for the
+      // designer (W1). No action: a system's fonts are its owners' (D5).
+      s.data.remote === true && h("span", { class: "sys-state note", id: "sys-remote", role: "note", title: REMOTE_NOTE },
+        icon("info", { size: 14 }), h("span", { class: "note-words" }, "Some files aren’t loaded"), h("span", { class: "sr" }, REMOTE_NOTE)),
+      // The components past the limit Baker reads (F6): said once, here, in the server's own sentence (componentsLeftOutSaid),
+      // never built on the page; none at none (W3).
+      leftOutSaid() && h("span", { class: "sys-state note", id: "sys-left-out", role: "note", title: leftOutSaid() },
+        icon("info", { size: 14 }), h("span", { class: "note-words" }, leftOutSaid())),
+    ].filter(Boolean);
     bar.replaceChildren(
       h("div", { class: "sys-top" },
-        h("div", { class: "sys-name" }, h("span", { class: "mark", "aria-hidden": "true" }, icon("component", { size: 16 })), h("h1", {}, s.data.name), s.data.release && h("span", { class: "rel" }, `Release ${s.data.release}`)),
-        // Files from the internet (a web font's @import, a remote url(…)) are left out of every screen (C3 §4.1): said once, here,
-        // on every tab and in a view link, from the server's yes/no alone; its notes name files and CSS, which are not for the
-        // designer (W1). No action: a system's fonts are its owners' (D5).
-        s.data.remote === true && h("span", { class: "sys-state note", id: "sys-remote", role: "note", title: REMOTE_NOTE },
-          icon("info", { size: 14 }), h("span", { class: "note-words" }, "Some files aren’t loaded"), h("span", { class: "sr" }, REMOTE_NOTE)),
+        h("div", { class: "sys-name" }, h("span", { class: "mark", "aria-hidden": "true" }, icon("component", { size: 16 })), h("h1", { title: s.data.name }, s.data.name), s.data.release && h("span", { class: "rel" }, `Release ${s.data.release}`)),
         h("span", { class: "spacer" }),
         s.data.viewing ? null // a view link: the top bar says so
         : !editable() ? h("span", { class: "sys-actions" }, h("span", { class: "sys-state locked", id: "sys-state", title: s.data.why }, `Read-only: ${s.data.why}`), s.data.canCopy && deps.admin?.() !== false && h("button", { type: "button", id: "sys-copy", title: "A copy of this design system that can be changed in Claudesign", onclick: (e) => whileBusy(e.currentTarget, copy, "Copying…") }, icon("copy", { size: 14 }), "Make an editable copy"))
           : s.dirty ? h("span", { class: "sys-actions" }, h("button", { type: "button", id: "sys-discard", onclick: () => reopen(s.id, "discard") }, "Discard"), h("button", { type: "button", id: "sys-save", class: "primary", onclick: () => askSave() }, "Save changes"))
             : h("span", { class: "sys-state saved", id: "sys-state" }, icon("check", { size: 12 }), "Saved"),
         s.data.canDelete && h("button", { type: "button", class: "sys-delete", id: "sys-delete", title: s.data.usedBy ? `Delete this design system from Claudesign: ${s.data.usedBy} ${s.data.usedBy === 1 ? "file uses" : "files use"} it, and Claudesign asks first` : "Delete this design system from Claudesign", onclick: remove }, icon("trash", { size: 14 }), "Delete")),
+      ...(notes.length ? [h("div", { class: "sys-notes", role: "group", "aria-label": "Notes" }, ...notes)] : []),
       h("div", { class: "sys-row" },
         h("div", { class: "segmented", role: "tablist", "aria-label": "Parts of the design system" }, ...TABS.map(([id, label]) => h("button", { type: "button", role: "tab", "aria-selected": String(s.tab === id), "aria-checked": String(s.tab === id), "data-tab": id, onclick: () => { s.tab = id; paint(); } }, label))),
         // The theme the system is shown in. It changes what is looked at, never the design system.
         themes().length > 1 && h("div", { class: "segmented icons", id: "sys-theme", role: "radiogroup", "aria-label": "Theme shown" }, ...themes().map((id) => { const name = (s.draft.tokens.color.themes.find((t) => t.id === id) || {}).name || id, known = id === "light" || id === "dark";
           return h("button", { type: "button", role: "radio", "aria-checked": String(shown() === id), "data-theme-id": id, title: `Show in ${name}`, "aria-label": name, onclick: () => { s.theme = id; paint(); deps.shownChanged?.(); } }, known ? icon(id, { size: 14 }) : name); }))));
-    placeBar();
+    // The head is read again once placeBar has moved what it moves (headSeen).
+    watchHead(); placeBar();
   }
   // While one of this system's components is on the canvas, its save state and theme are shown in the canvas's top bar (app.js's
   // #edits; canvas-ds-edit-spec.md §3.1): the same elements, ids and words, moved there on each paint, and back when it leaves.

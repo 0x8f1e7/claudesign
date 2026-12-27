@@ -99,16 +99,28 @@ export const NUMBER_SAYS = {
   units: (typed) => `“${typed}” mixes two units; nothing was changed.`,
   below: (field) => `${field} can’t go below 0; nothing was changed.`,
   token: left(["uses a token here", "use a token here"]),
+  may: left(["may use a token here", "may use a token here"]), // the frame can’t tell which (panel-tokens-rest-ux.md §7)
   // One layer, n of the field's sides or corners with a token; the way out in the words of the row's own button (“Padding: each side”, “Independent corners”), when they aren’t open already.
-  among: (n, of, what, open) => `${n === 1 ? `One of these ${what}s uses a token` : `${n < of ? "Some of these" : "These"} ${what}s use tokens`}, so nothing was changed. ${open ? "Change" : `Open ${what === "side" ? "each side" : "independent corners"} to change`} them one by one.`,
+  // may: of one of them the frame can’t tell.
+  among: (n, of, what, open, may = false) => `${n === 1 ? `One of these ${what}s ${may ? "may use" : "uses"} a token` : `${n < of ? "Some of these" : "These"} ${what}s ${may ? "may use" : "use"} tokens`}, so nothing was changed. ${open ? "Change" : `Open ${what === "side" ? "each side" : "independent corners"} to change`} them one by one.`,
   // One layer whose field shows no chip: a gap on Auto over a token, and Inspect's.
   typed: (field, token) => `${field} is the token ${token}. Detach it to type a value.`,
-  gone: (field, token) => `${field} isn’t on the token ${token} any more, so nothing was changed.`, // the toast’s Detach, pressed after another change
+  gone: (field) => `${field} has changed since then, so nothing was detached.`, // the toast’s Detach, pressed after another change
   tokens: "Each of these layers uses a token here. Detach it on each layer to type a value.",
+  mayType: (field) => `${field} may come from a token. Detach it to type a value.`,
+  mays: "Each of these layers may use a token here. Detach it on each layer to type a value.",
+  mayMove: (axis) => `${axis} may come from a token. Detach it to move the layer.`, // on the canvas, and by the align buttons
   auto: left(["is on Auto here", "are on Auto here"]),
   none: left(["has no max here", "have no max here"]),
   frame: (side, typed) => `${side} takes a whole number from 40 to 4000; “${typed}” was not used.`, // a drawn frame's own, as the server takes it
 };
+/** What is said when some of several layers were left as they are: whys, the reason of each one left; of, how many layers there are. */
+export function leftSays(whys, of) {
+  if (of > 1 && whys.length === of && /^(token|may)$/.test(whys[0]) && new Set(whys).size === 1) return NUMBER_SAYS[`${whys[0]}s`];
+  return ["token", "may", "auto", "none"].map((why) => [why, whys.filter((w) => w === why).length]).filter(([, n]) => n).map(([why, n]) => NUMBER_SAYS[why](n, of)).join(" ");
+}
+/** Whether a token may be behind a value the frame can’t tell the source of: its answer names none and has no text. named: its answer (tokensOf). */
+export const mayCome = (named, prop) => { const r = named?.values?.[prop]; return !!r && !r.names.length && !r.text; };
 /** A layer that keeps the token of its size where it is placed freely (made Absolute, dropped in a free parent) takes the token's size: what is
  *  said when that isn't the size it was drawn at, by more than half a px ("" when none is). layers: for each, its sizes on a token,
  *  [{ field: "Width" or "Height", token, was, now }] in px; one that wasn't measured (was or now not a number) is not said. */
@@ -131,6 +143,12 @@ export const goneSizeWords = (tokens) => {
   return names.length > 2 ? `${names.length} tokens that weren’t in use are gone.` : names.length === 2 ? `The tokens ${names[0]} and ${names[1]}, which weren’t in use, are gone.` : `The token ${names[0]}, which wasn’t in use, is gone.`;
 };
 export const unusedSizeWords = unused("size", "keep their size"), unusedPlaceWords = unused("position", "stay in place");
+/** A layer made Absolute whose X or Y may have come from a token the frame can't name: its number is written. layers: [{ field, now }] each. */
+export function mayPlacedWords(layers) {
+  const placed = layers.filter((sides) => sides.length), [one, two_] = placed[0] || [], stays = (s) => `${s.field} stays ${two(s.now)}`;
+  if (placed.length > 1) return `${placed.length} layers may have had a token for their position. They stay in place, by numbers now.`;
+  return !one ? "" : two_ ? `${stays(one)} and ${stays(two_)}, now as numbers. They may have come from tokens.` : `${stays(one)}, now as a number. It may have come from a token.`;
+}
 /** A layer made Absolute whose X or Y was on a token that would draw it elsewhere, or on a right or bottom one: its number is written instead.
  *  layers: [{ field, token, now }] each. */
 export function placedWords(layers) {

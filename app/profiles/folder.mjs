@@ -21,6 +21,7 @@ import { quietReference } from "../strip-code.mjs"; // what a model reads of the
 import path from "node:path";
 import { readTokens, tokenNames } from "./tokens.mjs";
 import { svgHolds } from "../svg-read.mjs";
+import { readThere, listThere } from "../file-lists.mjs"; // only ENOENT is none: a file or a folder that is there and can't be read throws
 
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const RESERVED = new Set(["plain"]); // the built-in profile's id
@@ -54,6 +55,8 @@ const exampleOf = (html, rootClass, limit = 900) => {
   return cut.slice(0, cut.lastIndexOf(">") + 1) + " …";
 };
 const LIMITS = { json: 2 * 1024 * 1024, css: 2 * 1024 * 1024, js: 6 * 1024 * 1024, text: 64 * 1024, preview: 256 * 1024, components: 200, devices: 8, refs: 6, buildRefs: 12, card: 12000, buildCard: 4000, readme: 24000, markup: 8000, docs: 24, doc: 200 * 1024, docRef: 24000 };
+/** What is said when a system has more components than Baker reads (F6, W4): one sentence, wherever it is said. */
+export const componentsLeftOutSaid = (n) => `${n} ${n === 1 ? "component wasn’t" : "components weren’t"} read: Claudesign reads up to ${LIMITS.components}.`;
 const DOC = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}\.md$/;
 const HISTORY_DOC = /changelog|history|release|version/i; // what changed and when: for people, never for a model building a screen
 const BUILDING_DOC = /layout|content|writing|voice/i; // what a screen built from nothing has to follow
@@ -186,7 +189,9 @@ export async function readSystem(dir, id, { types, under }) {
   if (await file("components/bundle.js", LIMITS.js)) scripts.push("components/bundle.js");
 
   // ── What only Baker needs.
-  const bakerRaw = await fs.readFile(path.join(dir, "baker.json"), "utf8").catch(() => null);
+  // Its settings, components and property schemas: one that is there and can't be read throws, so the system is never read
+  // without them, nor given the model its README in place of its rules (canvas-read-errors.md B8; M6). Missing is none, as before.
+  const bakerRaw = await readThere(path.join(dir, "baker.json"));
   const baker = bakerRaw != null ? bakerOf(bakerRaw) : {};
   const devices = baker.devices === undefined ? DEVICES : baker.devices.map((d) => ({ id: d.id, name: d.name.trim(), width: d.width, height: d.height, rootStyle: {} }));
   // What a screen's frame sets for the system's own variables: a frame is a picture of a device, with no real status bar
@@ -203,8 +208,13 @@ export async function readSystem(dir, id, { types, under }) {
 
   // ── Components: a folder each, with guidelines and a live preview. The Cover is the system's own front page, not a component.
   const components = [];
-  for (const d of (await fs.readdir(path.join(project, "components"), { withFileTypes: true }).catch(() => [])).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!d.isDirectory() || !COMPONENT.test(d.name) || d.name === "Cover" || components.length >= LIMITS.components) continue;
+  // Past the limit a component is not read, but counted, so what was left out is said (F6, W3): the same test as a read
+  // one (a README.md with words, or a preview.html), by size alone, so nothing more is read.
+  let componentsLeftOut = 0;
+  const sizeOf = async (rel, max) => { const abs = await file(rel, max); return abs ? (await fs.stat(abs)).size : null; };
+  for (const d of ((await listThere(path.join(project, "components"), { withFileTypes: true })) || []).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!d.isDirectory() || !COMPONENT.test(d.name) || d.name === "Cover") continue;
+    if (components.length >= LIMITS.components) { if ((await sizeOf(`components/${d.name}/README.md`, LIMITS.text)) || (await sizeOf(`components/${d.name}/preview.html`, LIMITS.preview)) != null) componentsLeftOut++; continue; }
     const doc = (await text(`components/${d.name}/README.md`, LIMITS.text)) || "";
     const preview = await text(`components/${d.name}/preview.html`, LIMITS.preview);
     if (!doc && preview == null) continue;
@@ -216,6 +226,7 @@ export async function readSystem(dir, id, { types, under }) {
     // doc, summary, example and markup are only ever read by a model: each as quietReference gives it (owner, 2026-12-17).
     components.push({ name: d.name, rootClass, blurb: summaryOf(doc), doc: quietReference(doc), preview: preview != null ? `${base}components/${d.name}/preview.html` : null, summary: quietReference(summaryOf(doc)), example: quietReference(exampleOf(preview, rootClass)), markup: quietReference(exampleOf(preview, rootClass, LIMITS.markup)) });
   }
+  if (componentsLeftOut) notes.push(componentsLeftOutSaid(componentsLeftOut)); // the log, the import's answer and the system's row
 
   // ── What a model is told: the system's name and components, Baker's rules for screens if given, else the start of the brand book.
   const readme = ((await text("README.md", 200 * 1024)) || "").trim();
@@ -264,7 +275,7 @@ ${scripts.map((f) => `<script src="${base}${f}"></script>`).join("\n")}
   // states and texts are, as the system's own authors wrote them down. Baker derives none; a system without them
   // gets the generic properties only. A schema is data: read as JSON, served as JSON, never run.
   const schemaNames = [];
-  for (const e of (await fs.readdir(path.join(dir, PROPS.folder), { withFileTypes: true }).catch(() => [])).sort((x, y) => (x.name < y.name ? -1 : 1))) {
+  for (const e of ((await listThere(path.join(dir, PROPS.folder), { withFileTypes: true })) || []).sort((x, y) => (x.name < y.name ? -1 : 1))) {
     if (!e.isFile() || !PROPS.name.test(e.name) || schemaNames.length >= PROPS.max) continue;
     const raw = await fs.readFile(path.join(dir, PROPS.folder, e.name), "utf8").catch(() => null);
     if (PROPS.ok(raw)) schemaNames.push(e.name); else notes.push(`props/${e.name} is not a property schema; left out`);
@@ -289,6 +300,7 @@ ${scripts.map((f) => `<script src="${base}${f}"></script>`).join("\n")}
         previewNotes,
         standIn: baker.standIn || null,
         shell, rootSelector: null, dropLinks: [], fontCss: null, measure: null, schemas: schemaNames.map((n) => schemaBase + n), critics: [], brief: false,
+        ...(componentsLeftOut ? { componentsLeftOut, componentsLeftOutSaid: componentsLeftOutSaid(componentsLeftOut) } : {}), // for the page only: what a model is told is unchanged (M6)
       },
       /** What the server sends at an address: resolve(), but a font only at its keyed address, never at its plain one, and the
        *  system's stylesheets with their fonts at the keyed address. resolve() stays as the files are (a sync takes a stylesheet
@@ -411,10 +423,11 @@ export function asIcon(svg, name) {
   return /^<svg\b[^>]*\sdata-icon=/.test(out) ? out : out.replace(/^<svg\b/, `<svg data-icon="${name.replace(/[^A-Za-z0-9_.-]/g, "-")}"`);
 }
 
-/** Every design system under `root`, as { id: profile }. A folder that is wrong is skipped and reported; it never stops the server. */
+/** Every design system under `root`, as { id: profile }. A folder that is wrong is skipped and reported; it never stops the server.
+ *  A `root` that is there and can't be listed throws (never “no systems”, canvas-read-errors.md B7); a missing one has none. */
 export async function loadFolderProfiles(root, deps, report = () => {}) {
   const out = {};
-  for (const d of (await fs.readdir(root, { withFileTypes: true }).catch(() => [])).sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const d of ((await listThere(root, { withFileTypes: true })) || []).sort((a, b) => a.name.localeCompare(b.name))) {
     if (!d.isDirectory() || d.name.startsWith(".")) continue;
     if (!ID.test(d.name) || RESERVED.has(d.name)) { report(`design system folder "${d.name}" skipped: the name must be lowercase letters, digits and hyphens, and not "plain"`); continue; }
     try {

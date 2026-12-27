@@ -136,7 +136,7 @@ export const PICTURE_DISABLED = Object.freeze(["apps", "plugins", "remote_plugin
  *  name in `--disable` is an error in 0.179.0 (“Unknown feature flag”), and so is an unknown `-c` field, so neither fails open. */
 export const PICTURE_FEATURES_OFF = Object.freeze([...PICTURE_DISABLED, "shell_tool"]);
 /** The self-test's `codex features list`, under the same switches and settings as a run, with no model. */
-export const featuresArgs = (codexHome, programFolder = null) => ["features", ...PICTURE_FEATURES_OFF.flatMap((f) => ["--disable", f]), "-c", 'web_search="disabled"', "-c", 'history.persistence="none"', ...profileArgs(codexHome, programFolder), "list"];
+export const featuresArgs = (codexHome, programFolder = null, realHome = null) => ["features", ...PICTURE_FEATURES_OFF.flatMap((f) => ["--disable", f]), "-c", 'web_search="disabled"', "-c", 'history.persistence="none"', ...profileArgs(codexHome, programFolder, realHome), "list"];
 /** `codex features list`'s answer: name → true/false (its last column), for each line it reads. */
 export function featureStates(text) {
   const out = {};
@@ -149,12 +149,16 @@ const tomlString = (s) => JSON.stringify(String(s)); // a JSON string is a TOML 
  *  only its generated_images is readable (as proven; Baker itself takes the picture from there); no network for commands. When Codex's program lives
  *  inside its own folder (the standalone install), that program's release folder is readable too (programFolder), so Codex can
  *  start itself under the profile; its sign-in, config and sessions beside it stay refused. Never `--sandbox` (a profile can't
- *  be combined with it), never network_access. */
-export function profileArgs(codexHome, programFolder = null) {
-  const home = String(codexHome).replace(/\/+$/, "");
+ *  be combined with it), never network_access. `realHome`: Codex's folder by its real path (picture-run.mjs folderFor); when it
+ *  differs from the folder as given (reached through a link), it is named beside it, refused the same way, with its own
+ *  generated_images readable. Not measured with the real Codex; the list is the same as before when both are one. */
+export function profileArgs(codexHome, programFolder = null, realHome = null) {
+  const home = String(codexHome).replace(/\/+$/, ""), real = realHome ? String(realHome).replace(/\/+$/, "") : null;
   const own = programFolder ? `, ${tomlString(String(programFolder).replace(/\/+$/, ""))}="read"` : "";
+  const folder = (h) => `${tomlString(h)}="deny", ${tomlString(`${h}/generated_images`)}="read"`;
+  const homes = real && real !== home ? `${folder(home)}, ${folder(real)}` : folder(home);
   return ["-c", 'default_permissions="baker_picture"',
-    "-c", `permissions.baker_picture.filesystem={":minimal"="read", ":workspace_roots"="write", ${tomlString(home)}="deny", ${tomlString(`${home}/generated_images`)}="read"${own}, "/private/tmp"="deny"}`,
+    "-c", `permissions.baker_picture.filesystem={":minimal"="read", ":workspace_roots"="write", ${homes}${own}, "/private/tmp"="deny"}`,
     "-c", "permissions.baker_picture.network.enabled=false"];
 }
 /** The one folder of Codex's own that a run may read: the release folder of the program Baker starts, resolved from its real path
@@ -172,14 +176,14 @@ export function programFolder(realProgram, realHome) {
 /** The whole argument list of a picture's run: the instruction goes in on stdin ("-"); the reference, when there is one, is a
  *  file in the run's own folder. */
 /** The shell is always off (the owner, 2026-12-23, option 1): no argument turns it on. */
-export function pictureArgs({ job, codexHome, referenceFile = null, programFolder = null }) {
+export function pictureArgs({ job, codexHome, referenceFile = null, programFolder = null, realHome = null }) {
   return ["exec", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--json", "--color", "never", "--cd", job,
     "--no-subagents", ...PICTURE_DISABLED.flatMap((f) => ["--disable", f]), "--disable", "shell_tool",
-    "-c", 'web_search="disabled"', "-c", 'history.persistence="none"', ...profileArgs(codexHome, programFolder),
+    "-c", 'web_search="disabled"', "-c", 'history.persistence="none"', ...profileArgs(codexHome, programFolder, realHome),
     ...(referenceFile ? ["-i", `${job}/${referenceFile}`] : []), "-"];
 }
 /** One command of the self-test, under the same profile and the same switches as a run, with no model: `codex sandbox`. */
-export const sandboxTestArgs = (codexHome, command, programFolder = null) => ["sandbox", ...PICTURE_DISABLED.flatMap((f) => ["--disable", f]), "-c", 'web_search="disabled"', "-c", 'history.persistence="none"', ...profileArgs(codexHome, programFolder), ...command];
+export const sandboxTestArgs = (codexHome, command, programFolder = null, realHome = null) => ["sandbox", ...PICTURE_DISABLED.flatMap((f) => ["--disable", f]), "-c", 'web_search="disabled"', "-c", 'history.persistence="none"', ...profileArgs(codexHome, programFolder, realHome), ...command];
 /** `codex --version`'s answer as a version, or null. */
 export const codexVersion = (text) => (String(text || "").match(/\bcodex(?:-cli)?\s+v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/) || [])[1] || null;
 

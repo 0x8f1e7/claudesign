@@ -14,10 +14,13 @@ const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 /** The list. One is open at a time. `deps`: h, icon. */
 export function tokenPicker({ h, icon }) {
   let now = null;
+  let shut = null; // the key of the list the last press closed: an opener that is drawn on the canvas doesn't open it again with it
 
   /** opts: { key, what: the property in words ("corner radius"), tokens: [[name, shown, title]], current: "--x" or null,
    *  anchor(): the field, found again after each redraw; side(): the panel; opener(): what opened it;
-   *  onChoose(name); onClose(focusBack) } */
+   *  spot(): in place of the field and the panel, a point of the window it opens at (a handle on the canvas): { x (its middle), top, bottom,
+   *  over (above it first) }, or null once it has none; keeps(e): a press outside that
+   *  leaves it open, as it is; onChoose(name); onClose(focusBack) } */
   function open(opts) {
     close();
     const st = (now = { ...opts, query: "" });
@@ -81,14 +84,17 @@ export function tokenPicker({ h, icon }) {
     // it; always 8px inside the window. In the window's pixels, written in the host's, which is not scaled.
     function place() {
       if (now !== st) return;
-      const anchor = st.anchor(), side = st.side();
-      if (!anchor) return close();
+      const anchor = st.spot ? null : st.anchor(), side = st.spot ? null : st.side(), spot = st.spot?.();
+      if (!anchor && !spot) return close();
       card.style.maxHeight = "";
       if (!st.scale) { card.style.animation = "none"; st.scale = viewRect(card).width / card.offsetWidth || 1; card.style.animation = ""; }
-      const a = viewRect(anchor), sr = side ? viewRect(side) : null, scale = st.scale, W = card.offsetWidth * scale, H = Math.min((card.offsetHeight + 1) * scale, innerHeight - 16);
+      const a = spot || viewRect(anchor), sr = side ? viewRect(side) : null, scale = st.scale, W = card.offsetWidth * scale, H = Math.min((card.offsetHeight + 1) * scale, innerHeight - 16);
       card.style.maxHeight = `${(innerHeight - 16) / scale}px`;
       let left, top, origin;
-      if (sr && sr.left - 8 - W >= 8) { left = sr.left - 8 - W; top = a.top; origin = "top right"; }
+      if (spot) { // centred on it, 4px from it: under it, or over it where that is asked first, the other way where there is no room
+        const under = a.bottom + 4, above = a.top - 4 - Math.min(card.offsetHeight * scale, H), fits = { under: under + H <= innerHeight - 8, above: above >= 8 }, up = a.over ? fits.above || !fits.under : !fits.under && fits.above;
+        left = a.x - W / 2; top = up ? above : under; origin = up ? "bottom center" : "top center";
+      } else if (sr && sr.left - 8 - W >= 8) { left = sr.left - 8 - W; top = a.top; origin = "top right"; }
       else {
         left = a.right - W; origin = "top left";
         top = a.bottom + 4 + H <= innerHeight - 8 ? a.bottom + 4 : a.top - 4 - H >= 8 ? a.top - 4 - H : a.bottom + 4;
@@ -115,13 +121,15 @@ export function tokenPicker({ h, icon }) {
     st.onClose(how === "escape" || how === "button"); // a press outside: the keyboard goes where the press went
   }
   /** The page drew the panel again: the field is still there, or the list goes. */
-  function follow() { if (now && !now.anchor()) close(); else now?.place?.(); }
-  const api = { open, close, follow, isOpen: () => !!now, key: () => now?.key };
+  function follow() { if (now && !(now.spot || now.anchor)()) close(); else now?.place?.(); }
+  const api = { open, close, follow, isOpen: () => !!now, key: () => now?.key, shut: () => shut };
   addEventListener("resize", () => now?.place?.());
   // A press outside closes it, and still does what it does. Not a press on what opened it, which toggles it.
   addEventListener("pointerdown", (e) => {
     const t = e.target;
-    if (!now || now.host.contains(t) || now.opener?.()?.contains(t)) return;
+    shut = null;
+    if (!now || now.host.contains(t) || now.opener?.()?.contains(t) || now.keeps?.(e)) return;
+    shut = now.key;
     close();
   }, true);
   return api;

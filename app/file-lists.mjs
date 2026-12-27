@@ -20,12 +20,21 @@ export const projectId = (v) => (typeof v === "string" && /^[a-z0-9][a-z0-9-]{0,
 
 const PASSING = new Set(["EAGAIN", "EBUSY", "ETIMEDOUT", "EINTR"]);
 const passingRead = (e) => PASSING.has(e?.code) || (process.platform === "darwin" && e?.errno === -11); // EDEADLK: Node names it “Unknown system error -11”
-async function readSettled(file) {
+async function settled(read) {
   for (let i = 0; ; i++) {
-    try { return await fs.readFile(file, "utf8"); }
+    try { return await read(); }
     catch (e) { if (i >= 2 || !passingRead(e)) throw e; await new Promise((r) => setTimeout(r, 300 * (i + 1))); }
   }
 }
+const readSettled = (file, encoding = "utf8") => settled(() => fs.readFile(file, encoding));
+const orNone = (e) => { if (e?.code === "ENOENT") return null; throw e; };
+/** A file's text (its bytes with `encoding` null), or null when there is none (ENOENT). One that is there and can't be read (no permission, an
+ *  error of the disk's, a synced file still arriving) throws its error, after a passing one is tried twice more: never “not there”, so the
+ *  caller refuses, with diskWhy's words where it has none of its own, and writes nothing over it. */
+export const readThere = (file, encoding = "utf8") => readSettled(file, encoding).catch(orNone);
+/** What a folder holds (fs.readdir, with its options), or null when there is no folder; by readThere's rule: one that is there and can't be
+ *  listed throws, and is never taken for an empty one. */
+export const listThere = (dir, options) => settled(() => fs.readdir(dir, options)).catch(orNone);
 /** One list: { value } (null when missing) or { bad: "damaged" | "unreadable" }. */
 async function listState(file, right) {
   let raw;

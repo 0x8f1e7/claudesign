@@ -1,10 +1,11 @@
 // New project and new flow.
 //
-// A folder is a place for files; a file carries its own design system. A new file starts one of two ways: from a request (request → brief → the designer approves → Baker builds each planned
-// state), or as one empty screen to be designed by prompt and by hand. From a request, nothing
-// is written before approval, and every built screen passes the same gate as a prompt edit.
+// A folder is a place for files; a file carries its own design system. A new file starts as one empty file, designed by prompt and
+// by hand; a plan its planner offers waits in the request's block (plan-block.js), and its screens are built here (build). Every
+// built screen passes the same gate as a prompt edit. The brief dialog that a request on the home screen once opened is gone
+// (spec-plan-in-block.md, 2026-12-26: nothing called it any more).
 
-import { whileBusy, realPress } from "./busy.js";
+import { whileBusy } from "./busy.js";
 
 /** The screen file: the profile's file shell around the built root element. */
 function screenFile(profile, root, title) {
@@ -22,18 +23,8 @@ const folderOf = (v) => slug(v).slice(0, 60);
 /** deps: { h, post, refusal, vet, starterOf, failedWhy(e, fallback), withReason(lead, why), loadProfile(id), profiles(), projects(), current(), refresh(), onCreated(ref), keepBuilt(ref, row, root, mates), onDisk(ref), onBuilt(ref, files), log(kind, message), away(ref) } */
 export function initNewFlow(dialog, deps) {
   const { h, post, refusal, vet, starterOf, failedWhy = () => "", withReason } = deps;
-  const money = (n) => `$${(n || 0).toFixed(2)}`;
-  let run = null; // { request, project, profile, plan, spent, stop }
-
-  // The second press of a double click (macOS's default interval; Canvas's send-once rule, canvas-send-once-design.md): a
-  // button that a redraw may have put under the pointer ignores a double click's second press (a click count of 2 or more) in
-  // its first 500 ms. A single press (count 1) and a key (Enter or Space: count 0) always act, however soon (F7; as Canvas's
-  // Stop guard). It becomes busy.js's SECOND_PRESS once that lands. Esc is not a press, so it cancels at once.
-  const SECOND_PRESS = 500;
-  let drawnAt = 0;
-  const show = (...kids) => { drawnAt = performance.now(); dialog.replaceChildren(h("form", { method: "dialog", onsubmit: (e) => e.preventDefault() }, ...kids)); };
-  const settled = (fn) => (e) => ((e?.detail ?? 0) >= 2 && performance.now() - drawnAt < SECOND_PRESS ? undefined : fn(e));
-  const close = () => { if (run) run.stop = true; dialog.close(); };
+  const show = (...kids) => dialog.replaceChildren(h("form", { method: "dialog", onsubmit: (e) => e.preventDefault() }, ...kids));
+  const close = () => dialog.close();
   const buttons = (...kids) => h("div", { class: "buttons" }, ...kids);
 
   /** Create a project. Resolves with { id, profile }, or null and shows why not. */
@@ -46,7 +37,6 @@ export function initNewFlow(dialog, deps) {
   }
 
   function askProject(error = "") {
-    run = null;
     const name = h("input", { type: "text", maxlength: "80", "aria-label": "Folder name", placeholder: "Folder name" });
     show(h("h2", {}, "New folder"), h("p", { class: "hint" }, "A folder is a place for files. Each file carries its own design system, chosen when the file is made, so files can move between folders."),
       name, error && h("p", { class: "error" }, error),
@@ -55,82 +45,6 @@ export function initNewFlow(dialog, deps) {
     name.focus();
   }
 
-  // A request's gate (4b.1 §8): gate() gives Model's reason when the chosen model is off, else "". Each request asks it just
-  // before it posts: with the model off nothing is sent and nothing waits on a timeout. The brief goes back to the new-file
-  // page with the request still typed, its files and the reason said; a state's build says it on its row.
-  // `prev`: Revise with answers, { run, typed }: the brief it revises and the answers typed in it, by position. A revision that
-  // can't be written draws that brief again, with them and the reason, as a refused Approve does: nothing typed is lost, and
-  // the brief already paid for is not asked for again (Shell, 2026-12-23).
-  async function writeBrief(request, answers, spent, project, profile, device, files = [], gate = null, prev = null) {
-    const back = (message) => {
-      if (prev) { run = prev.run; return showBriefError(prev.run, message, prev.typed); }
-      run = null; dialog.close(); deps.backToNew(request, message, files);
-    };
-    const off = gate?.();
-    if (off) return back(off);
-    // Filled, then opened: the focus goes to the status line (from code only, no ring: F2, L3), never to the dialog itself and never
-    // to Cancel, so Enter does not throw away a paid run (ux, 2026-12-16; F13's intent). Tab reaches Cancel; Esc cancels (F3).
-    const status = h("p", { class: "hint", tabindex: "-1" }, "The model is writing the brief. This takes a minute or two…");
-    // Its Cancel is where Revise with answers (or the new-file page's start) was pressed: the double click's second press landed
-    // on it and cancelled a paid run (case G, Chromium, aaf3504).
-    show(h("h2", {}, "New flow"), status, buttons(h("button", { type: "button", onclick: settled(close) }, "Cancel")));
-    const mine = (run = { request, spent, project, profile, device, files, gate, stop: false }); // files: what was attached to the request, sent with the plan and with every state built from it
-    if (!dialog.open) dialog.showModal();
-    status.focus();
-    let res;
-    try { res = await post("/api/brief", { request, answers, project, profile, device, ...(files.length ? { attachments: files } : {}) }); } catch (e) { return run === mine && !mine.stop && back(failedWhy(e, "Something went wrong in Claudesign, so the brief wasn’t written.") || `The model could not be asked: ${e.message}`); }
-    if (run !== mine || mine.stop) return;
-    if (!res.ok) return back(`The model could not be asked: ${await refusal(res)}`);
-    const plan = await res.json();
-    mine.spent += plan.costUsd || 0;
-    mine.plan = plan;
-    showBrief(mine, answers);
-  }
-
-  /** `again`: drawn over a press (Approve refused): its buttons follow the second-press rule, as the button under the pointer is
-   *  a new one. A brief that arrives from the model is not drawn over a press. */
-  function showBrief(r, answers, again = false) {
-    const plan = r.plan, inputs = [], press = again ? settled : (fn) => fn;
-    r.answers = answers; // the earlier rounds' answers, for a redraw after a refused Approve
-    // Enter in an answer runs Revise with answers, through its own button, so its guards hold as for a press. Approve is a plain button: the form's implicit submit never reaches it; it runs from a press, or Enter on itself.
-    let revise = null;
-    const questions = plan.openQuestions.map((q) => {
-      const input = h("input", { type: "text", "aria-label": q, placeholder: "Your answer", onkeydown: (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); if (realPress(e)) revise?.click(); } } });
-      inputs.push([q, input]);
-      return h("label", { class: "question" }, h("span", {}, q), input);
-    });
-    const collect = () => [answers, ...inputs.filter(([, i]) => i.value.trim()).map(([q, i]) => `Q: ${q}\nA: ${i.value.trim()}`)].filter(Boolean).join("\n\n").slice(0, 4000);
-    show(h("h2", {}, plan.name || plan.slug),
-      h("p", { class: "hint" }, `${r.project}/${plan.slug} · ${plan.screens.length} states on ${new Set(plan.screens.map((s) => s.screen)).size} screens · brief cost ${money(r.spent)}`),
-      h("pre", { class: "summary" }, plan.summary),
-      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Screen"), h("th", {}, "State"), h("th", {}, "Starts from"))),
-        h("tbody", {}, ...plan.screens.map((s) => h("tr", {}, h("td", {}, s.screen), h("td", {}, s.state), h("td", {}, s.template))))),
-      questions.length ? h("h3", {}, "Open questions") : null, ...questions,
-      questions.length ? h("p", { class: "hint" }, "Questions you leave open stay open: the model will not make up their answers, so those parts may come back as placeholders.") : null,
-      h("details", {}, h("summary", {}, "Full brief"), h("pre", {}, plan.brief)),
-      buttons(h("button", { type: "button", onclick: press(close) }, "Cancel"),
-        h("button", { type: "button", onclick: press(() => { run = null; dialog.close(); deps.backToNew(r.request, "", r.files); }) }, "Change request"), // its files go back with it
-        // Busy from the press (F5), so the second press of a double click does nothing: Approve made the file twice and said
-        // “already a file” over the build it had started (Canvas's send-once read, 2026-12-17). Revise also keeps a mark while it
-        // runs: its redraw detaches the button at once, and Enter in an answer clicks it where the page's press guard can't see.
-        questions.length ? (revise = h("button", { type: "button", onclick: press((e) => { if (r.asking) return; r.asking = true; const typed = inputs.map(([, i]) => i.value); whileBusy(e.currentTarget, () => writeBrief(r.request, collect(), r.spent, r.project, r.profile, r.device, r.files, r.gate, { run: r, typed })).finally(() => { r.asking = false; }); }) }, "Revise with answers")) : null,
-        h("button", { type: "button", class: "primary", onclick: press((e) => realPress(e) && whileBusy(e.currentTarget, () => approve(r))) }, `Approve and build ${plan.screens.length} ${plan.screens.length === 1 ? "state" : "states"}`)));
-    // The keyboard on the first answer once the brief is in, the ring as the browser decides (F2).
-    // The view stays at the brief's top unless the first question is below the fold; then it scrolls only far enough to show it (ux). With no question, the focus is left as it was.
-    const first = inputs[0]?.[1];
-    if (first) { first.focus({ preventScroll: true }); first.closest(".question").scrollIntoView({ block: "nearest" }); }
-  }
-
-  async function approve(r) {
-    const { plan } = r, ref = `${r.project}/${plan.slug}`;
-    const profile = await deps.loadProfile(r.profile);
-    const res = await post("/api/flow/create", { flow: ref, device: r.device, profile: r.profile, brief: plan.brief, screens: plan.screens });
-    if (!res.ok) return showBriefError(r, res.status === 409 ? `There is already a file named ${plan.slug} here. Change the request, or ask for a different name.` : await refusal(res));
-    await deps.onCreated(ref);
-    if (run === r) run = null; // the dialog is done with it: closing or reopening the dialog does not stop the build
-    dialog.close();
-    await buildSafe(ref, r, profile, plan.name || plan.slug, plan.screens);
-  }
   // Said to the designer, not in CSS (W1; names spec §4): the system by its name.
   const notAScreen = (profile) => `What came back is not a screen of ${profile.name || "the design system"}, so it was not kept.`;
   // What the server took out of a state's markup (#39; spec-code-taken-out.md §4.5, Canvas's review of 2026-12-15). Each row keeps
@@ -277,38 +191,6 @@ export function initNewFlow(dialog, deps) {
     return rows;
   }
 
-  /** typed: the answers by position (Revise's, taken at its press); by default those in the dialog now. */
-  function showBriefError(r, message, typed = [...dialog.querySelectorAll(".question input")].map((i) => i.value)) {
-    // The answers typed so far are kept, by position (two questions may have the same words): the brief is drawn again over
-    // them (Shell, 2026-12-23), with the earlier rounds' answers.
-    showBrief(r, r.answers || "", true); // drawn over Approve's press: a double click's second press lands on the new Approve (a second create)
-    dialog.querySelectorAll(".question input").forEach((i, n) => { if (typed[n]) i.value = typed[n]; });
-    dialog.querySelector(".buttons").before(h("p", { class: "error" }, message));
-  }
-
-  // A press on the backdrop is sent as a close request (cancel) by both engines (the server-stopped dialog's finding, 7c56f70).
-  // The writing view is shorter than the brief, so the dialog re-centres and a double click's second press on Revise with answers
-  // lands on the backdrop, which cancelled the run it had just started (case G, Chromium, 6df6af9). A backdrop press that is a
-  // double click's second (a click count of 2 or more) in the first SECOND_PRESS ms of a view: its cancel is refused. A single
-  // backdrop press cancels at once, however soon (F7). The count is read from mousedown: a pointerdown's detail is 0 in both
-  // engines (the Pointer Events spec), a mousedown's is the click count in Chrome and WebKit (UI Events). Esc is not a press
-  // and cancels at once.
-  let backdropAt = -Infinity;
-  dialog.addEventListener("mousedown", (e) => { backdropAt = e.target === dialog && e.detail >= 2 ? performance.now() : -Infinity; }, true);
-  dialog.addEventListener("keydown", () => { backdropAt = -Infinity; }, true);
-  dialog.addEventListener("cancel", (e) => {
-    const second = backdropAt >= drawnAt && backdropAt - drawnAt < SECOND_PRESS && performance.now() - backdropAt < 1000;
-    backdropAt = -Infinity;
-    if (second) return e.preventDefault();
-    if (run) run.stop = true;
-  });
-  /** From the home screen's prompt: straight to the plan, in the folder named (or the first that takes files). */
-  async function start({ request, project, profile, device, files = [], gate = null }) {
-    const off = gate?.();
-    if (off) return deps.backToNew(request, off, files); // its files come back with it
-    const system = await deps.loadProfile(profile); // the dialog opens in writeBrief, once it holds the brief's first view
-    writeBrief(request, "", 0, project, profile, system.devices.some((d) => d.id === device) ? device : system.devices[0].id, files, gate);
-  }
   /** An empty file, straight from the home box: one empty screen, named by what was typed. */
   /** unique: a name already taken gets a number after it instead of a refusal (a quick start should not stop on a name). Resolves true when the file was made and opened.
    *  The number is the lowest free one, "Untitled 2", "Untitled 3", … with no upper bound (4b.1 §5): picked from the folder's
@@ -346,9 +228,5 @@ export function initNewFlow(dialog, deps) {
     const rows = await buildSafe(ref, r, profile, entries.length === 1 ? label || entries[0].file.replace(/\.html$/, "") : `${entries.length} new screens`, entries);
     return { rows, spent: r.spent };
   }
-  // The brief is held only in this dialog until it is approved, with any answers typed: what a reload would lose (Shell,
-  // 2026-12-23). A folder's name is not counted.
-  // While the model writes it (the first plan, or a revision), the run holds the request and its files: counted too.
-  const typed = () => dialog.open && (!!run || [...dialog.querySelectorAll(".question input")].some((i) => i.value.trim()));
-  return { start, startEmpty, build, typed, openProject() { askProject(); dialog.showModal(); } };
+  return { startEmpty, build, openProject() { askProject(); dialog.showModal(); } };
 }

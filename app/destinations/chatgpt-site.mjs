@@ -20,6 +20,10 @@ import { sayFor } from "../renderer/src/model-words.mjs";
 import { siteLine } from "../renderer/src/missing-words.mjs";
 
 const ID = "chatgpt-site";
+// This file's record as index.mjs readRecord reads it: its name in the words the designer reads (record-damage.mjs), and what a record of a Site holds: no
+// Site yet, or a Site's id. Anything else is a damaged record.
+const SITE_ID = /^[A-Za-z0-9_-]{1,100}$/;
+const RECORD = { called: "this file’s record of its ChatGPT Site", valid: (r) => r.site == null || SITE_ID.test(r.site) };
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WATCH = 10 * 60 * 1000;
 // A Site's address is the one the plugin's own tools returned, as Codex passes it on. No list of hosts: a Site's address
@@ -167,7 +171,7 @@ async function keep(flow, job, answer) {
     throw no(USAGE_LIMIT.test(why) ? "usage-limit" : SIGNED_OUT.test(why) ? "signed-out" : "failed");
   }
   const id = typeof answer.project_id === "string" ? answer.project_id.trim() : "";
-  if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw no("no-answer");
+  if (!SITE_ID.test(id)) throw no("no-answer");
   if (job.siteId && id !== job.siteId) throw no("other-site");
   let url;
   try { url = new URL(String(answer.url)); } catch { throw no("off-host"); }
@@ -267,14 +271,15 @@ export default {
     if (process.platform !== "darwin") return { ok: false, reason: "not-mac", message: SAY["not-mac"] };
     return check(fresh);
   },
+  ready: (flow) => readRecord(ctx, ID, flow, { keepCopy: true, ...RECORD }).then(() => {}), // a record that can't be read or is damaged: refused before Codex is asked (start)
   async status(flow) {
-    const r = await readRecord(ctx, ID, flow);
+    const r = await readRecord(ctx, ID, flow, RECORD);
     return r && typeof r.url === "string" ? { synced: true, url: r.url, syncedAt: r.syncedAt || null, label: typeof r.label === "string" ? r.label : "" } : { synced: false };
   },
   async sync(flow, { label, who, origin, job }) {
-    const rec = await readRecord(ctx, ID, flow);
+    const rec = await readRecord(ctx, ID, flow, { keepCopy: true, ...RECORD });
     let out;
-    try { out = await ctx.exportFlow(flow); } catch (e) { throw e?.held ? no("held", e.message) : no("no-screens"); } // a held screen (D11): its own reason, never "no screens"
+    try { out = await ctx.exportFlow(flow, "nothing was synced"); } catch (e) { throw e?.held ? no(e.held.reason || "held", e.message) : no("no-screens"); } // a held screen (D11), or one that can't be read: its own reason, never "no screens"
     if (!out.states) throw no("no-screens");
     // The folder Codex publishes: exactly the hosting manifest and the export, nothing else of the file.
     const dir = folderOf(ctx, ID, flow), site = path.join(dir, "site"), page = Buffer.from(out.html, "utf8");

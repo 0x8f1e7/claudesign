@@ -257,6 +257,14 @@ function sourcesOf({ file, frames, htmlOf, copies }) {
   const masterBody = (master) => (!master ? null : master.copy != null ? copyBody(master.copy) : master.file !== file ? bodyFor(master.file) : null);
   return { sourceOf, masterBody };
 }
+/** The frames a screen is drawn from: each instance's own (its variant's, else its component's main), and those of the instances inside
+ *  them, by file name. A variant no instance shows is not among them. */
+export function framesShownIn(html, { file, frames = [], htmlOf, copies = {} }) {
+  const { sourceOf } = sourcesOf({ file, frames, htmlOf, copies }), out = new Set();
+  const look = (body) => { for (const wrap of body?.querySelectorAll(`[${INSTANCE}]`) || []) { const from = sourceOf(wrap)?.file; if (!from || out.has(from)) continue; out.add(from); const t = htmlOf(from); if (t != null) look(bodyOf(t)); } };
+  look(bodyOf(html) || bodyFromMarkup(html));
+  return out;
+}
 /** A component as an instance of it shows it: an instance inside it that is empty in its file (as a model writes one, and as a pull brings one
  *  back) is filled from its own component. Nothing is written. */
 function shownFrom({ sourceOf, masterBody }) {

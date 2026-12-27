@@ -106,6 +106,21 @@ function fits(el) {
 }
 /** Cut `el` to `path` now and again whenever its width changes (the sidebar, the dialog). */
 const cutPaths = new ResizeObserver((entries) => { for (const e of entries) if (!e.target.isConnected) cutPaths.unobserve(e.target); else if (e.target.dataset.path) fitPath(e.target, e.target.dataset.path); });
+/** #manage is drawn again for each dialog, and Chrome can deliver a dialog's close 11 to 700 ms late (Settings' own `closed`
+ *  below has the same rule, as Share's atClose in app.js). Called once a build is drawn in the dialog, `end` runs at the close of
+ *  that build only: a close that comes while it is still drawn and open is an earlier dialog's, and changes nothing. `end(gone)`:
+ *  gone is true when another dialog has been drawn in its place, so only the build's own listeners are let go, and nothing is said
+ *  or focused for it (found fault, 2026-12-24, ported from shell-pull-race eda772d2). */
+export function ownClose(dialog, end) {
+  const root = dialog.firstElementChild;
+  const closed = () => {
+    const gone = !root || !dialog.contains(root);
+    if (!gone && dialog.open) return;
+    dialog.removeEventListener("close", closed);
+    end(gone);
+  };
+  dialog.addEventListener("close", closed);
+}
 export function keepCut(el, path) { el.dataset.path = path; fitPath(el, path); cutPaths.observe(el); return el; }
 
 /** What an account row says now, from the state: { key, word, reason, ready, offline }. The order (§2.2): no state yet or
@@ -358,7 +373,7 @@ export function initSettings(deps) {
         reopenSaid = "";
         // Settings closes; once it has gone (its close event; it has no leave motion), the dashboard shows and the panel
         // rises, or opens from its row where the view folds it (§5; ux §6, 2). Said where the designer is looking too (F6).
-        dialog.addEventListener("close", async () => { reopenSaid = await list.reopen({ byKey, home: deps.home }); if (reopenSaid) deps.notify(reopenSaid); }, { once: true });
+        ownClose(dialog, async (gone) => { if (gone) return; reopenSaid = await list.reopen({ byKey, home: deps.home }); if (reopenSaid) deps.notify(reopenSaid); });
         dialog.close();
       } }, "Show again")]);
   }
@@ -742,8 +757,8 @@ export function initSettings(deps) {
     }));
   }
   /** Before the Mac app quits, closes its window or reloads:
-   *  the field being typed in is committed as a press elsewhere would commit it, only in the Design panel, the pages list and
-   *  the canvas's name field (never on hide: the Mac app's page is hidden whenever its window is behind, and a blur then would
+   *  the field being typed in is committed as a press elsewhere would commit it, only in the Design panel, the pages list, and
+   *  the canvas's name field and the number field on a handle (never on hide: the Mac app's page is hidden whenever its window is behind, and a blur then would
    *  leave the keys on the canvas, where ⌫ deletes a layer). One yield lets that field's own writes go out; then every open
    *  file is saved (saveOpenFiles, which finishes the text being edited first), then each design system with unsaved edits is
    *  asked through its own Save dialog, Don’t Save included ("Yes, both picks"). Resolves true (all saved, or Quit anyway), false
@@ -782,7 +797,8 @@ export function initSettings(deps) {
   }
   async function quitAsk(reload, asked) {
     const f = document.activeElement;
-    if (f?.matches?.("input, textarea") && (f.closest("#right, #edit-pane") || f.matches(".rename-field"))) f.blur();
+    if (f?.matches?.("input, textarea") && (f.closest("#right, #edit-pane") || f.matches(".rename-field, .room-field"))) f.blur();
+    if (f?.matches?.(".room-field") && f.isConnected) f.dispatchEvent(new Event("blur")); // a page that isn't in front (a quit from the Dock) may tell it nothing, and it stays open over another window (room-field.js)
     await new Promise((r) => setTimeout(r, 0));
     const verb = reload ? "reload" : "quit", box = quitBox();
     // With a picture being made too, the one question names it (ux §12.1).

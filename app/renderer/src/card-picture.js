@@ -18,11 +18,14 @@ import { PICTURE_W, PICTURE_H, fitIn } from "./folder-card.js";
 export { fitIn }; // one fit, for the drawing and the sheets
 
 /** The writes after which a file's card may show something else: a screen saved or built, a frame or page that can move or
- *  change page 1's first frame, the file's size, a put-back, the system parts a save takes (instances as now). Not the
- *  dashboard's moves, renames, deletes or imports, and nothing that only reads. */
+ *  change page 1's first frame, the file's size, a put-back, the system parts a save takes (instances as now), a Claude canvas
+ *  pull's ticked screens written (Apply), and a picture put back in assets/ (Undo of Remove, or the same picture added again)
+ *  where a screen may already name it, since the copy carries each picture as data. Not the dashboard's moves, renames,
+ *  deletes or imports, and nothing that only reads. */
 export const CARD_WRITES = new Set(["/api/save", "/api/build", "/api/build/flow", "/api/flow/extend", "/api/frame/create", "/api/frame/update",
   "/api/frame/delete", "/api/frame/restore", "/api/page/update", "/api/page/restore", "/api/page/delete", "/api/section/create",
-  "/api/section/delete", "/api/flow/device", "/api/screen/put-back", "/api/system-components/take"]);
+  "/api/section/delete", "/api/flow/device", "/api/screen/put-back", "/api/system-components/take", "/api/artifact/apply",
+  "/api/picture/restore", "/api/file/asset"]);
 /** The kept picture's limit at the server (setCardPicture: 64 KB): a larger one isn't sent. */
 export const PICTURE_MAX = 64 * 1024;
 /** How long after the last write a file waits before its picture is asked for (the plan: about 1.5 s, at idle). */

@@ -22,6 +22,8 @@ import { constants as fsConstants, existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { hostOff, modelFetch, modelsOffError, trustThisMac } from "./models.mjs";
+import { readThere } from "./file-lists.mjs";
+import { unreadWhy } from "./record-damage.mjs";
 
 /** Every call that leaves this computer trusts this Mac's certificates as well as Node's (models.mjs trustThisMac, MS-3 M-c).
  *  It is the guarded fetch (MS-7): while models are off, none of the six calls (sign-in, refresh, discovery, keys, sign-out,
@@ -131,8 +133,12 @@ async function readTokens(modelsFile) {
   if (held && held.for === modelsFile) return held.tokens;
   const file = tokenFile(modelsFile);
   let text = null;
-  if (file) text = await fs.readFile(file, "utf8").catch(() => null);
-  else { const out = await keychain("read").catch(() => null); text = out ? Buffer.from(out.trim(), "base64").toString("utf8") : null; }
+  // A store file that is there and can't be read is never “signed out” (found fault, 2026-12-27): nothing is kept of the read, and the caller
+  // says why; a sign-out then removes nothing. Only a missing file is no sign-in.
+  if (file) text = await readThere(file).catch((e) => { throw Object.assign(new Error("store unreadable"), { storeUnread: e }); });
+  // A keychain read that failed (locked, refused, a helper that didn't answer) is the same (B14): never kept as “signed out”, so the next read asks
+  // again. No helper at all (needsApp) is no sign-in here, as before.
+  else { const out = await keychain("read").catch((e) => { if (e?.needsApp) return null; throw Object.assign(new Error("store unreadable"), { storeUnread: e }); }); text = out ? Buffer.from(out.trim(), "base64").toString("utf8") : null; }
   let tokens = null;
   try { const v = JSON.parse(text); if (v && typeof v.refresh_token === "string" && typeof v.access_token === "string") tokens = v; } catch {}
   held = { for: modelsFile, tokens };
@@ -249,9 +255,13 @@ export async function finishSignIn(query) {
   lastOutcome = { ok: true, at: Date.now() };
   return lastOutcome;
 }
-/** Whether an account is signed in, and whose. */
+const SIGN_IN = "your ChatGPT sign-in"; // the store, as the designer reads it (record-damage.mjs words)
+/** Whether an account is signed in, and whose. A store this Mac can't read now: not signed in here, and why (unread). */
 export async function account(modelsFile) {
-  const state = await readState(modelsFile), tokens = counted(await readTokens(modelsFile), state), app = await needsApp(modelsFile);
+  let read;
+  try { read = await readTokens(modelsFile); }
+  catch (e) { if (!e.storeUnread) throw e; return { signedIn: false, email: "", why: unreadWhy(SIGN_IN, "ChatGPT can’t be used now", e.storeUnread), needsApp: await needsApp(modelsFile), unread: true }; }
+  const state = await readState(modelsFile), tokens = counted(read, state), app = await needsApp(modelsFile);
   const recent = !tokens && lastOutcome && !lastOutcome.ok && Date.now() - lastOutcome.at < 10 * 60 * 1000 ? lastOutcome.why : "";
   // needsApp: Sign in can't work here (no helper, and no Swift asked for with the developer tools); why then says so, at rest.
   return { signedIn: !!tokens, email: tokens ? state.account?.email || "" : "", why: recent || (!tokens && app ? NEEDS_APP : ""), needsApp: app };
@@ -277,7 +287,10 @@ const NOT_REMOVED = {
 /** Sign out: ask OpenAI to revoke the sign-in, then forget it here. Says whether the revocation was confirmed. When it can't
  *  be forgotten here, it is still signed in: { revoked, signedIn: true, why }, the tokens kept as they are (F6). */
 export async function signOut(modelsFile) {
-  const tokens = await readTokens(modelsFile), state = await readState(modelsFile);
+  let tokens;
+  try { tokens = await readTokens(modelsFile); }
+  catch (e) { if (!e.storeUnread) throw e; return { revoked: false, signedIn: true, why: unreadWhy(SIGN_IN, "it wasn’t signed out", e.storeUnread) }; } // nothing revoked or removed
+  const state = await readState(modelsFile);
   let revoked = false;
   if (tokens && state.clientId) {
     try {
@@ -301,7 +314,7 @@ export async function signOut(modelsFile) {
 const SIGN_IN_AGAIN = new Set(["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"]);
 let refreshing = null; // one refresh at a time: the refresh token is replaced by each use
 async function accessToken(modelsFile, force = false) {
-  const tokens = counted(await readTokens(modelsFile), await readState(modelsFile));
+  const tokens = counted(await readTokens(modelsFile).catch((e) => { if (e.storeUnread) return null; throw e; }), await readState(modelsFile)); // a model call writes nothing: unread, it is refused as signed out, as before
   if (!tokens) throw new Error("signed out");
   if (!force && tokens.expires_at - Date.now() > 60000) return tokens.access_token;
   refreshing ||= (async () => {

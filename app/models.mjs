@@ -71,15 +71,23 @@ const PROGRAM_DIRS = () => [...String(process.env.PATH || "").split(":").filter(
  *  gets through: deliberate (every stand-in is a script), not an accident. */
 export function realProgram(bin, name) {
   if (typeof bin !== "string" || !path.isAbsolute(bin)) return true; // the plain name is always the real one
+  // Codex's own folders and the program are compared by their real paths, taken before anything is opened: a folder reached
+  // through a link (a linked home, /var → /private/var, another spelling of a name) is still Codex's.
+  const inside = insideOf(codexHomes(), { unknown: name === "codex" }); // a Codex folder that can't be known refuses only Codex
+  const own = ownPlace(bin);
+  if (own === null || inside(path.resolve(bin)) || inside(own)) return true; // its own place is in Codex's folder (or can't be known)
   let real;
-  try { real = fsSync.realpathSync(bin); } catch { return false; }
-  if (insideOf(codexHomes())(real)) return true; // in Codex's own folder: never opened here, and judged real (never started while models are off)
+  try { real = realPath(bin); } catch {
+    try { fsSync.lstatSync(bin); } catch (e) { if (e?.code === "ENOENT") return false; } // nothing there: nothing would run ("not installed")
+    return true; // there, but where it leads can't be known (a link to nowhere, a loop): counted as inside, never opened
+  }
+  if (inside(real)) return true; // in Codex's own folder: never opened here, and judged real (never started while models are off)
   try {
     const fd = fsSync.openSync(real, "r"), head = Buffer.alloc(2);
     try { fsSync.readSync(fd, head, 0, 2, 0); } finally { fsSync.closeSync(fd); }
     if (head.toString("latin1") !== "#!") return true; // a program (the real ones are Mach-O), or a copy of one
   } catch { return true; } // unreadable: judged real
-  for (const dir of PROGRAM_DIRS()) { try { if (fsSync.realpathSync(path.join(dir, name)) === real) return true; } catch {} }
+  for (const dir of PROGRAM_DIRS()) { try { if (realPath(path.join(dir, name)) === real) return true; } catch {} }
   return false;
 }
 /** Whether `url` is on this computer: its hostname is localhost, 127.x.x.x or [::1], nothing else (not *.localhost, which a
@@ -397,28 +405,81 @@ async function hasSitesPlugin() {
 const CONNECT_CLAUDE_MS = 6000, CONNECT_CODEX_MS = 3000, CONNECT_JOIN_MS = 8000;
 export const PROGRAM_IDS = ["claude-code", "codex"];
 const CODEX_APPS = () => ["/Applications/Codex.app", path.join(os.homedir(), "Applications", "Codex.app")];
-/** Codex's own folders: never read, listed or run from on the connect route. */
-const codexHomes = () => [...new Set([process.env.CODEX_HOME, path.join(os.homedir(), ".codex")].filter((d) => typeof d === "string" && path.isAbsolute(d)).map((d) => path.resolve(d)))];
-const insideOf = (homes) => (p) => homes.some((h) => p === h || p.startsWith(h + path.sep));
+/** A real path, as the system gives it (links followed, each name as spelled on disk). Throws when it can't be resolved. */
+const realPath = (p) => (fsSync.realpathSync.native || fsSync.realpathSync)(p);
+/** A folder's real path, also when it isn't there yet: its nearest folder that is there, resolved, and the rest as written.
+ *  null when it can't be resolved for another reason (no access, a loop): such a folder holds everything (insideOf). */
+function realFolder(d) {
+  let cur = path.resolve(d);
+  const rest = [];
+  for (;;) {
+    try { return path.join(realPath(cur), ...rest); } catch (e) { if (e?.code !== "ENOENT") return null; }
+    const up = path.dirname(cur);
+    if (up === cur) return null;
+    rest.unshift(path.basename(cur)); cur = up;
+  }
+}
+/** Where an entry itself is, its folder resolved and its own name kept (a final link not followed); null when unknown. */
+const ownPlace = (p) => { const r = realFolder(path.dirname(path.resolve(p))); return r === null ? null : path.join(r, path.basename(p)); };
+/** A folder's identity (device and inode), however it is spelled; null when it isn't a folder that is there. */
+const folderId = (p) => { try { const st = fsSync.statSync(p); return st.isDirectory() ? `${st.dev}:${st.ino}` : null; } catch { return null; } };
+/** Folders as written and by real path, the identity of each that is there, and `unknown` when one can't be known (not an
+ *  absolute path, or not resolvable). */
+function homesOf(dirs) {
+  const paths = new Set(), ids = new Set();
+  let unknown = false;
+  for (const d of dirs) {
+    if (typeof d !== "string" || !path.isAbsolute(d)) { unknown = true; continue; }
+    paths.add(path.resolve(d));
+    const real = realFolder(d);
+    if (real === null) { unknown = true; continue; }
+    paths.add(real);
+    const id = folderId(real);
+    if (id) ids.add(id);
+  }
+  return { paths: [...paths], ids, unknown };
+}
+/** Codex's own folders: never read, listed or run from on the connect route. A CODEX_HOME that isn't an absolute path (relative,
+ *  or a literal “~”) depends on where Codex is started: it can't be known. */
+const codexHomes = () => homesOf([process.env.CODEX_HOME, path.join(os.homedir(), ".codex")].filter((d) => typeof d === "string" && d !== ""));
+/** Whether a place is in one of `homes`: by path (as written or real), or by identity, the place or a folder above it being one
+ *  of them however it is spelled (a firmlink such as /System/Volumes/Data… keeps its spelling in a real path). `unknown`: whether
+ *  a folder that can't be known counts as holding everything (for Codex's own program only). */
+const insideOf = (homes, { unknown = true } = {}) => (p) => {
+  if (unknown && homes.unknown) return true;
+  if (homes.paths.some((h) => p === h || p.startsWith(h + path.sep))) return true;
+  if (!homes.ids.size) return false;
+  for (let cur = path.resolve(p); ; cur = path.dirname(cur)) {
+    const id = folderId(cur);
+    if (id && homes.ids.has(id)) return true;
+    if (path.dirname(cur) === cur) return false;
+  }
+};
 /** Where `bin` is, by metadata only and never inside Codex's own folders (`homes`): { where, real } for a program (`real`: the
  *  file its links end at, null when they lead into those folders, so it is not run), { app } for an app bundle, or null. An
  *  absolute `bin` is the only place looked at; a plain name is looked for in `dirs` (PATH), then in `apps`. */
 export function locateCodex({ bin, dirs, apps, homes }) {
-  const inside = insideOf(homes);
+  const inside = insideOf(Array.isArray(homes) ? homesOf(homes) : homes);
+  // A place by its real path, taken before it is run: { where, real }, or real null when it leads into Codex's folders or where
+  // it leads can't be known (found, never run); null when nothing is there.
   const resolve = (p) => {
-    let cur = path.resolve(p);
-    for (let i = 0; i < 20; i++) {
-      if (inside(cur)) return cur === path.resolve(p) ? null : { where: path.resolve(p), real: null }; // a place in Codex's folder never counts; a link into it is found, not run
-      let st; try { st = fsSync.lstatSync(cur); } catch { return null; }
-      if (!st.isSymbolicLink()) return st.isFile() ? { where: path.resolve(p), real: cur } : null;
-      cur = path.resolve(path.dirname(cur), fsSync.readlinkSync(cur));
+    const where = path.resolve(p);
+    const own = ownPlace(where);
+    if (own === null || inside(where) || inside(own)) return null; // a place in Codex's folder never counts
+    let real;
+    try { real = realPath(where); } catch (e) {
+      try { fsSync.lstatSync(where); } catch { return null; } // nothing there
+      return e?.code === "ENOENT" ? null : { where, real: null }; // a link to nowhere runs nothing; a loop or no access counts as inside
     }
-    return null;
+    if (inside(real)) return { where, real: null }; // a link into it is found, not run
+    let st; try { st = fsSync.statSync(real); } catch { return null; }
+    return st.isFile() ? { where, real } : null;
   };
+  const outside = (d) => { const r = path.resolve(d); if (inside(r)) return null; let real; try { real = realPath(r); } catch { return null; } return inside(real) ? null : real; };
   if (path.isAbsolute(bin)) return resolve(bin);
   if (!/^[A-Za-z0-9._-]+$/.test(bin)) return null;
-  for (const dir of dirs) { if (!path.isAbsolute(dir) || inside(path.resolve(dir))) continue; const spot = resolve(path.join(dir, bin)); if (spot) return spot; }
-  const app = apps.find((a) => { const r = path.resolve(a); if (inside(r)) return false; try { return fsSync.statSync(r).isDirectory(); } catch { return false; } });
+  for (const dir of dirs) { if (!path.isAbsolute(dir) || !outside(dir)) continue; const spot = resolve(path.join(dir, bin)); if (spot) return spot; }
+  const app = apps.find((a) => { const r = outside(a); if (!r) return false; try { return fsSync.statSync(r).isDirectory(); } catch { return false; } });
   return app ? { app } : null;
 }
 /** Codex for the connect route: { at, bin, found, ran, failed, usedBefore } | { at, bin, off } (MS-7). An app bundle is not

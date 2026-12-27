@@ -7,9 +7,12 @@
 // clipboard type of Baker's own: WebKit writes no custom type to the system's clipboard as such, and an attribute lives through its
 // cleaning of HTML. HTML with no such id is somebody else's and gives its words only.
 
+import { tiesOk, dressOk, FILE_WORDS } from "./clip-files.js";
+export * from "./clip-files.js"; // a paste into another file: what stays linked, and its words
+
 export const CLIP = "data-baker-clip";
 export const WORDS = {
-  file: "Layers can only be pasted in the file they were copied from.",
+  folder: FILE_WORDS.folder,
   menu: "Press ⌘V to paste what was copied in another window.",
   copyScreen: "Select a layer in the screen to copy it.",
   cutScreen: "Select a layer in the screen to cut it.",
@@ -54,18 +57,18 @@ export function clipId(html) {
 /** A kept copy read back from the browser's storage, as plain data, or null when it isn't one, whole: all a paste reads of it is checked
  *  here, so none of it can fail once something is written. */
 export function cleanClip(c) {
-  if (!c || typeof c !== "object" || !ID.test(c.id) || !Number.isFinite(c.at) || typeof c.file !== "string" || typeof c.words !== "string" || !Array.isArray(c.layers) || !c.layers.length) return null;
+  if (!c || typeof c !== "object" || !ID.test(c.id) || !Number.isFinite(c.at) || typeof c.file !== "string" || typeof c.words !== "string" || [c.system, c.systemName].some((v) => v !== undefined && typeof v !== "string") || !Array.isArray(c.layers) || !c.layers.length) return null;
   const box = (b, keys) => b === null || (!!b && typeof b === "object" && keys.every((k) => Number.isFinite(b[k]))), texts = ["html", "name", "file", "screen", "layer", "position"];
   return c.layers.every((l) => l && typeof l === "object" && texts.every((k) => typeof l[k] === "string") && Array.isArray(l.styles) && l.styles.every((x) => typeof x === "string") && Array.isArray(l.made)
-    && l.made.every((m) => m === null || (!!m && typeof m === "object" && typeof m.of === "string" && !!m.own && typeof m.own === "object")) && box(l.look, ["x", "y", "w", "h"]) && box(l.trial, []) && box(l.rect, ["x", "y", "width", "height"])) ? c : null;
+    && l.made.every((m) => m === null || (!!m && typeof m === "object" && typeof m.of === "string" && !!m.own && typeof m.own === "object")) && tiesOk(l.ties) && dressOk(l.dress) && (l.drawn === undefined || Number.isInteger(l.drawn)) && (l.hid === undefined || typeof l.hid === "boolean") && box(l.look, ["x", "y", "w", "h"]) && box(l.trial, []) && box(l.rect, ["x", "y", "width", "height"])) ? c : null;
 }
-/** What a paste is of, from what the clipboard holds: "layers" (clip), "file" (a copy of another file), "gone" (one this Baker doesn't
- *  keep: it may well be this file's), "pictures", "svg", "text", or "none". Never the words of a copy of layers when the layers can't be pasted.
+/** What a paste is of, from what the clipboard holds: "layers" (clip, of this file or another), "folder" (a copy of another files folder),
+ *  "gone" (one this Baker doesn't keep, or of another file and kept by an older one, which didn't keep what that takes), "pictures", "svg", "text", or "none". Never the words of a copy of layers when the layers can't be pasted.
  *  read: { html, text, files }; kept(id): the copy of that id, or null; last: the latest copy; after: pasted with ⇧, which in Chrome
  *  gives the words only, so words that are the latest copy's are that copy; own: this window's copy that never reached the clipboard;
  *  place: the files folder open here, as the server marks it (one way): a file at the same address in another folder is another file. */
 export function pasteOf({ html = "", text = "", files = [] }, { file, place = "", kept, last = null, after = false, own = null }) {
-  const here = (c) => (c.file === file && (!c.place || !place || c.place === place) ? { kind: "layers", clip: c } : { kind: "file" });
+  const here = (c) => (c.place && place && c.place !== place ? { kind: "folder" } : c.file === file || c.layers.every((l) => l.ties) ? { kind: "layers", clip: c } : { kind: "gone" });
   if (own) return here(own);
   const id = clipId(html), clip = id ? kept(id) : after && !html && !files.length && last && lines(text) === lines(last.words) ? last : null;
   if (id || clip) return clip ? here(clip) : { kind: "gone" };

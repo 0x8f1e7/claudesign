@@ -17,7 +17,7 @@ import { openChipMenu, chip } from "./chip-menu.js";
 import { modelChip } from "./model-menu.js";
 import { start as startModelState, checkNow, readNow, modelState, onModelState, chosen, OFF } from "./model-state.js";
 import { ACTION_TARGET, wordsFor, sayFor } from "./model-words.mjs";
-import { initSettings, keepCut, homePath } from "./settings.js";
+import { initSettings, keepCut, homePath, ownClose } from "./settings.js";
 import { initFirstRun } from "./first-run.js";
 import { chatgptSite } from "./settings-models.js";
 import { cut28, nameList, pictureShown, pictureEntry } from "./missing-words.mjs";
@@ -42,7 +42,10 @@ function ago(iso) {
 /** A refused picture's reason, as one and as several (ux §0). */
 /** A card's picture fitted whole in its box (C25): one scale for both axes, never above 100%, centred; never cut or stretched. */
 const fitIn = (bw, bh, w, h) => { const s = Math.min(bw / w, bh / h, 1); return { s, x: (bw - w * s) / 2, y: (bh - h * s) / 2 }; };
-const placeIn = (box, t) => { const f = fitIn(box.clientWidth, box.clientHeight, t.width, t.height); Object.assign(t.iframe.style, { left: `${f.x}px`, top: `${f.y}px`, transform: `scale(${f.s})` }); };
+// The frame is out of the dashboard's zoom (z), as a design system's previews are: under a zoomed box WebKit laid a frame's page
+// out on a viewport z times wider than it painted, so a screen was cut at its right and bottom. So its place and scale, worked out
+// in the box's own pixels, are made up by z, and the screen inside lays out at its own width in both engines.
+const placeIn = (box, t) => { const f = fitIn(box.clientWidth, box.clientHeight, t.width, t.height), z = zoomOf(box) || 1; Object.assign(t.iframe.style, { zoom: String(1 / z), left: `${f.x * z}px`, top: `${f.y * z}px`, transform: `scale(${f.s * z})` }); };
 const PICTURE_WHY = {
   code: ["it has code in it", "they have code in them"],
   size: ["it is larger than 10 MB", "they are larger than 10 MB"],
@@ -126,7 +129,11 @@ function cantOpenSaid(state, name) {
 }
 // ── end of the card's words ──
 
-/** deps: { h, projects(), recents(), thumbnail(ref) → { iframe, width, height, dispose } | null, open(ref), newFile(projectId), newFolder(),
+/** The title Files, Recents and search show while the files folder's list couldn't be read (shell-read-errors, 2026-12-27), “just
+ *  now” only for a cause that may pass (record-damage.mjs); the server's reason is its line. */
+const FILES_UNREAD = (passing) => `Claudesign couldn’t read your files folder${passing ? " just now" : ""}.`;
+
+/** deps: { h, projects(), recents(), filesUnread() → { why, missing } while the files folder's list couldn't be read, else null, thumbnail(ref) → { iframe, width, height, dispose } | null, open(ref), newFile(projectId), newFolder(),
  *    dialog, post, getJson, refusal, notify, refresh(), busy(test) → true if a file it matches has unsaved edits or a model request
  *    at work (and says so), busyWhy(test) → "unsaved", "request" or null (app.js's busyOf: which, so a row or a dialog says it),
  *    moved(from, to), gone(test), drafts() and saveFiles() (app.js's systemDrafts and saveOpenFiles: Settings saves first, 3.4),
@@ -151,9 +158,10 @@ export function initDashboard(root, deps) {
   const drawn = new Map(); // a box → the thumbnail drawn in it ({ iframe, width, height, dispose }, with .want and, while swapped, .old)
   const pics = new WeakMap(); // a box → what its picture shows: the file, when it was edited, its design system and release
   const asked = new WeakMap(); // a box → the picture being fetched for it
-  const near = new IntersectionObserver((entries) => {
-    for (const e of entries) if (e.isIntersecting) { near.unobserve(e.target); picture(e.target); }
-  }, { rootMargin: "200px" });
+  // Rooted at the main shown, as the folder sheets' (nearIn): with the window as root, .dash-main's clip cut off the 200 px margin,
+  // so a thumbnail started only once its card was on screen. Made again when a view opened anew brings a new main.
+  let near = null;
+  const nearSeen = (entries, seen) => { for (const e of entries) if (e.isIntersecting) { seen.unobserve(e.target); picture(e.target); } };
   function picture(box) {
     const want = pics.get(box);
     if (asked.get(box) === want) return;
@@ -288,12 +296,18 @@ export function initDashboard(root, deps) {
     return { card: deps.projects().find((p) => p.id === id)?.cards.find((x) => x.name === name) || null };
   }
   const NOT_ANSWERED = "Claudesign did not answer. Check that it is still running.", goneSaid = (title) => `“${title}” can’t be opened: it was moved or deleted.`;
+  /** The server's sentences for a system that couldn't be read (missingSystem.unread, an import's system.unread): whole sentences, as
+   *  sent; anything else is left out (W3). */
+  const unreadSaid = (list) => (Array.isArray(list) ? list.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()) : []);
   function fileCard(f) {
     // Behind its design system: the file was last saved with an older release than the system is at now.
     // An imported file whose design system this Baker does not have (Shell S1): "Needs <System>" in place of the system's
     // name, read from the file, until that system is added or another is chosen. It shows meanwhile with its folder's system,
     // so "behind" (measured against that one) is not said.
-    const needs = f.missingSystem?.name ? h("span", { class: "needs", title: `It uses ${[f.missingSystem.name, f.missingSystem.release].filter(Boolean).join(" ")}, which this Claudesign does not have. Add it from Design systems, and the file shows with it.` }, `Needs ${f.missingSystem.name}`) : null;
+    // While a system can't be read, the file's system isn't known yet, not missing (shell-read-errors, 2026-12-27; F6): the server's
+    // sentences in the same place, the first shown and all of them in the tooltip (V2).
+    const unread = unreadSaid(f.missingSystem?.unread);
+    const needs = unread.length ? h("span", { class: "needs", title: unread.join(" ") }, unread[0]) : f.missingSystem?.name ? h("span", { class: "needs", title: `It uses ${[f.missingSystem.name, f.missingSystem.release].filter(Boolean).join(" ")}, which this Claudesign does not have. Add it from Design systems, and the file shows with it.` }, `Needs ${f.missingSystem.name}`) : null;
     const now = deps.systemRelease?.(f.profile || f.project.profile) || "" /* the file's own design system, not its folder's */, behind = !needs && f.savedWith && now && f.savedWith !== now ? `saved with ${f.savedWith}, system is ${now}` : "";
     // A file whose list of pages or screens can't be used: “Can’t be opened” in place of “Edited …”, the reason in its tooltip (V2).
     const why = f.state ? cantOpenSaid(f.state, f.title || f.name) : "", cant = why ? h("span", { class: "cant-open", title: why }, CANT_OPEN) : null;
@@ -471,7 +485,7 @@ export function initDashboard(root, deps) {
     dialog.dataset.ring = byPointer ? "off" : "key";
     const keyed = () => { dialog.dataset.ring = "key"; }, pressed = () => { dialog.dataset.ring = "off"; };
     dialog.addEventListener("keydown", keyed); dialog.addEventListener("pointerdown", pressed);
-    dialog.addEventListener("close", () => { dialog.removeEventListener("keydown", keyed); dialog.removeEventListener("pointerdown", pressed); delete dialog.dataset.ring; giveBack(); }, { once: true });
+    ownClose(dialog, (gone) => { dialog.removeEventListener("keydown", keyed); dialog.removeEventListener("pointerdown", pressed); if (gone) return; delete dialog.dataset.ring; giveBack(); });
     dialog.showModal();
   }
 
@@ -1406,7 +1420,10 @@ export function initDashboard(root, deps) {
     const added = async (data) => {
       dialog.close();
       await deps.systemsChanged(); await loadSystems();
-      const left = leftOutOf(data.leftOut), notes = data.notes?.length ? count(data.notes.length, "note") + ": " + data.notes[0] : "";
+      // The toast names one note: the server's sentence for the components it didn't read when there is one (F6), so other notes
+      // never hide it; else the first, as before. It is among the notes already, so it isn't counted twice.
+      const lo = typeof data.componentsLeftOutSaid === "string" ? data.componentsLeftOutSaid.trim() : "", list = Array.isArray(data.notes) ? data.notes : [];
+      const all = lo && !list.includes(lo) ? [lo, ...list] : list, left = leftOutOf(data.leftOut), notes = all.length ? count(all.length, "note") + ": " + (lo || all[0]) : "";
       const held = typeof data.held?.said === "string" ? data.held.said.trim() : ""; // other HTML that holds code: kept, not shown, said once here
       if (!left && !held) notify(`“${data.name}” was added. ${notes || "New files can use it now."}`); // nothing left out: as before (W3)
       else {
@@ -1610,14 +1627,16 @@ export function initDashboard(root, deps) {
     dialog.dataset.ring = byPointer ? "off" : "key";
     const keyed = () => { dialog.dataset.ring = "key"; }, pressed = () => { dialog.dataset.ring = "off"; };
     dialog.addEventListener("keydown", keyed); dialog.addEventListener("pointerdown", pressed);
-    dialog.addEventListener("close", () => {
+    ownClose(dialog, (gone) => {
       closed = true; stopState();
-      dialog.removeEventListener("keydown", keyed); dialog.removeEventListener("pointerdown", pressed); delete dialog.dataset.ring;
+      dialog.removeEventListener("keydown", keyed); dialog.removeEventListener("pointerdown", pressed);
+      if (gone) return;
+      delete dialog.dataset.ring;
       dialog.removeAttribute("aria-labelledby");
       if (!waiting) return;
       notify(`“${waiting.name}” is added when Claude Code finishes in Terminal.`); // Q1: it stays, as a card that fills in
       loadSystems();
-    }, { once: true });
+    });
     dialog.showModal();
     name.focus();
   }
@@ -1687,6 +1706,10 @@ export function initDashboard(root, deps) {
     if (!made?.created) return;
     await deps.refresh();
     const sys = made.system || {}, needs = sys.needs || {};
+    // Its system can't be told while one of this Baker's can't be read: the server's sentences, and no “does not have” or choice of
+    // another system, which would say what isn't known (F6).
+    const unread = sys.state === "missing" ? unreadSaid(sys.unread) : [];
+    if (unread.length) return opened(made, unread);
     const n2 = `${quoted(made.name)} uses ${[needs.name, needs.release].filter(Boolean).join(" ")}, which this Claudesign does not have. Add it from Design systems, and the file shows with it.`;
     if (sys.state === "missing" && needs.name) {
       // This Baker's systems, as the new-file page lists them; "no design system" is left out ("Leave it for now" stands for it).
@@ -1760,13 +1783,15 @@ export function initDashboard(root, deps) {
     dialog.addEventListener("keydown", keyed); dialog.addEventListener("pointerdown", pressed);
     const cancel = (e) => { if (open.getAttribute("aria-busy") === "true") e.preventDefault(); }; // not while the choice is being kept
     dialog.addEventListener("cancel", cancel);
-    dialog.addEventListener("close", () => {
-      dialog.removeEventListener("cancel", cancel); dialog.removeEventListener("keydown", keyed); dialog.removeEventListener("pointerdown", pressed); dialog.removeAttribute("aria-labelledby"); delete dialog.dataset.ring;
+    ownClose(dialog, (gone) => {
+      dialog.removeEventListener("cancel", cancel); dialog.removeEventListener("keydown", keyed); dialog.removeEventListener("pointerdown", pressed);
+      if (gone) return;
+      dialog.removeAttribute("aria-labelledby"); delete dialog.dataset.ring;
       if (done) return;
       const text = [n2, ...leftOutSaid(made.leftOut)].join(" "), full = [n2, ...leftOutSaid(made.leftOut, false)].join(" ");
       notify(text, null, null, full !== text ? full : ""); // left for now, in the list and not opened
       root.querySelector("#import-file")?.focus();
-    }, { once: true });
+    });
     dialog.showModal();
     dialog.querySelector('input[name="import-system"]:checked')?.focus();
   }
@@ -2059,7 +2084,7 @@ export function initDashboard(root, deps) {
     // made, a file come in) no longer closes a menu just opened. Its card made anew, changed (refill), gone or moved: it closes.
     const held = menu && menuFor?.isConnected ? { card: menuFor, at: viewRect(menuFor) } : null;
     if (!held) closeMenu();
-    near.disconnect(); // asked again below, for every box shown that still needs its picture
+    near?.disconnect(); // asked again below, for every box shown that still needs its picture
     const entering = view.query !== drawnQuery; // cards that come because the search changed do not rise (H1)
     // The place that holds the files kept at the root (Files) is not shown as a folder: its files and its folders are listed
     // at the root, and one of its folders opens under "Files" alone. (Decided 2026-12-02: one way of keeping files; a new
@@ -2113,6 +2138,14 @@ export function initDashboard(root, deps) {
       empty = { tile: "file", title: "No files yet", line: "Make one from a request, or start with an empty screen.", act: "file" };
     }
 
+    // The files folder's list couldn't be read: Files, Recents and search say why, as Trash and Design systems do when theirs
+    // can't be (F6), never “No files yet”. A folder that is missing says that sentence alone. Nothing to make here: no button.
+    const unread = deps.filesUnread?.();
+    if (unread && (q || (!view.systems && !view.trash && (view.recents || !folder)))) {
+      items = [];
+      empty = unread.missing ? { tile: "folder", title: unread.why, wrap: true } : { tile: "folder", title: FILES_UNREAD(unread.passing), line: unread.why, wrap: true };
+    }
+
     // What this view is, for the first-run checklist's form (shell-checklist-overlap-ruling.md §2): empty where the empty block
     // shows (never the new-file page), loading while Trash or Design systems wait for their list (not a resting empty view,
     // ux §6, 4), and one key per view, so the form changes on a view change only (L1).
@@ -2162,12 +2195,12 @@ export function initDashboard(root, deps) {
     const emptyBlock = (e) => {
       const title = e.title && (Array.isArray(e.title)
         ? h("p", { class: "title", title: e.title.join("") }, e.title[0], h("span", { class: "name" }, e.title[1]), e.title[2])
-        : h("p", { class: "title" }, e.title));
+        : h("p", { class: e.wrap ? "title wrap" : "title" }, e.title)); // wrap: a sentence as the title, on two lines rather than cut
       // Its room (.dash-empty-room) gives way to the first-run checklist while it is open: the block is centred left of the panel
       // (shell-first-run-spec.md §6, the ruling of 2026-12-19).
       return h("div", { class: "dash-empty-room" }, h("div", { class: "dash-empty" },
         e.tile && h("span", { class: "tile", "aria-hidden": "true" }, icon(e.tile)),
-        title, h("p", { class: "line" }, e.line),
+        title, e.line && h("p", { class: "line" }, e.line),
         e.act === "file" ? newFileButton("empty-new-file") : e.act === "system" ? newSystemButton("empty-add-system") : null));
     };
     const nav = (label, glyph, on, go) => h("button", { class: "nav", "aria-current": on ? "page" : "false", onclick: go }, icon(glyph), label);
@@ -2217,8 +2250,9 @@ export function initDashboard(root, deps) {
     if (menu && held) { const now = held.card.isConnected && root.querySelector(".dash-main")?.contains(held.card) ? viewRect(held.card) : null; if (!now || Math.abs(now.top - held.at.top) > 0.5 || Math.abs(now.left - held.at.left) > 0.5) closeMenu(); }
     layGhosts();
     for (const box of [...drawn.keys()]) if (!box.isConnected) unpicture(box); // a card no longer shown: its thumbnail goes
-    for (const box of root.querySelectorAll(".dash-main .file-card .thumb:not(.none)")) if (drawn.get(box)?.want !== pics.get(box) && asked.get(box) !== pics.get(box)) near.observe(box);
     const shownMain = root.querySelector(":scope > .dash-main");
+    if (shownMain) near = nearIn(shownMain, near, (o) => new IntersectionObserver(nearSeen, o));
+    for (const box of shownMain ? shownMain.querySelectorAll(".file-card .thumb:not(.none)") : []) if (drawn.get(box)?.want !== pics.get(box) && asked.get(box) !== pics.get(box)) near.observe(box);
     if (shownMain) sheetNear = nearIn(shownMain, sheetNear, (o) => new IntersectionObserver(sheetSeen, o));
     for (const img of shownMain ? shownMain.querySelectorAll(".folder-art img[data-src]:not([src])") : []) sheetNear.observe(img); // a folder's sheets, near the view
   }
@@ -2395,6 +2429,7 @@ export function initDashboard(root, deps) {
     if (view.systems) { view.systemList = null; loadSystems(); } else clearTimeout(waitTimer);
     view.query = "";
     if (view.trash) { view.trashed = null; loadTrash(); }
+    if (deps.filesUnread?.() && !view.systems && !view.trash) deps.refresh().catch(() => {}); // Files or Recents pressed again reads the list again; it draws what it finds
     if (back && kept?.key === placeKey()) backTo = { ...kept, ref: back.ref };
     render();
   }

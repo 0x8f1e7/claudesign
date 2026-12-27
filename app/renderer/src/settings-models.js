@@ -16,6 +16,7 @@ import { whileBusy } from "./busy.js";
 import { onModelState, checkNow, readNow, follow, OFF, NOT_SET_UP, modelState } from "./model-state.js";
 import { wordsFor, sayFor } from "./model-words.mjs";
 import { viewRect, zoomOf } from "./view-rect.js";
+import { modelShown } from "./chat-kit.js"; // a model's name as the chats say it: one map, never a second
 
 // ── Words. Model's (model-review-s3-strings.md, 2026-12-08; spec §6), else Shell's own, else today's (the dashboard's
 // Models page and model dialog, as they were). Where a todo or a line exists in model-words.mjs it is read from there.
@@ -80,7 +81,8 @@ export function initModels(kit) {
   const find = (id) => (list || []).find((m) => m.id === id);
   const reasonOf = (m) => (m.status === "ready" ? "ready" : m.reason || "checking");
   const opts = (m) => ({ name: m.name, where: "settings" });
-  const shownName = (m) => (m.model === "default" ? "The account’s own choice" : m.model); // today's words
+  // A model's name as a designer reads it (W1): “Sonnet”, “Opus 5.5”, as the chats say it; any other id as it was typed.
+  const shownName = (m) => (m.model === "default" ? "The account’s own choice" : typeof m.model === "string" ? modelShown(m.model) : m.model);
   const stateWord = (m) => (m.status === "ready" ? "Ready" : wordsFor(reasonOf(m), opts(m)).state || wordsFor("checking").state);
   const changeWhy = () => (options?.locked ? SAY.fixed : !deps.me().admin ? SAY.notAdmin : null);
 

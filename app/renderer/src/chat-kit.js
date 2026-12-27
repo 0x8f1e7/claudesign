@@ -4,8 +4,17 @@
 // The page passes its own h(); nothing here knows which chat it is in.
 
 import { icon } from "./icons.js";
+import { PLAN_SAID } from "./new-file-words.mjs"; // a waiting plan's header (headOf)
 
 /** "12s", "1m 05s", "1h 02m": a length of time, as the progress block says it (canvas-progress-block-ux.md §2.6). */
+/** A model's name in an answer's note, one form wherever it shows: Claude Code's
+ *  short names and the Anthropic API's ids as the model picker writes them (“Sonnet”, “Opus 5.5”); any other name as it came. */
+const MODEL_NAMES = { sonnet: "Sonnet", opus: "Opus", haiku: "Haiku", fable: "Fable" };
+export const modelShown = (p) => {
+  const x = String(p).match(/^(?:claude-)?(sonnet|opus|haiku|fable)(?:-(\d+)-(\d+)(?:-\d{8})?)?$/i);
+  return x ? `${MODEL_NAMES[x[1].toLowerCase()]}${x[2] ? ` ${x[2]}.${x[3]}` : ""}` : p;
+};
+
 export const duration = (ms) => { const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s` : `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, "0")}m`; };
 /** How long a request has been running. */
 export const elapsed = (since) => duration(Date.now() - since);
@@ -84,7 +93,7 @@ export function rowsOf(m) {
   if (free.length) rows.push({ kind: "read", label: free.length === 1 ? ONE_PART[free[0]] || `Read ${free[0]}` : `Read ${free.length} parts of the design system`, status: m.pending && !steps.some((s) => s.status === "active") ? "active" : "done", read: readLine(free) });
   steps.forEach((s, i) => {
     const parts = partsOf(reads.filter((r) => inStep(r) && r.during.includes(i)), readmes);
-    rows.push({ kind: STEP_KINDS.includes(s.kind) ? s.kind : kindOfLabel(s.label), label: s.label, status: s.status, ...(s.reason && { reason: s.reason }), ...(parts.length && { read: readLine(parts) }) });
+    rows.push({ kind: STEP_KINDS.includes(s.kind) ? s.kind : kindOfLabel(s.label), label: s.label, status: s.status, ...(s.reason && { reason: s.reason }), ...(parts.length && { read: readLine(parts) }), ...(typeof s.tip === "string" && s.tip && { tip: s.tip }) }); // tip: a row whose whole sentence is longer than its label (a new file's size step, V2)
   });
   return rows;
 }
@@ -118,6 +127,10 @@ export function headOf(m, rows = rowsOf(m), shown = (v) => v) {
   if (n && steps.every((s) => s.kind === "search")) { const did = searchesWord(done); return { words: stopped ? `Stopped · ${did}` : failed ? `Couldn’t finish · ${did}` : did, open: stopped || failed, kinds: ["search"] }; }
   // A picture’s block says how it ended, not its steps (ux gap note B3): folded when made, open on a stop or a failure (F16).
   if (n && steps.every((s) => s.kind === "picture")) return { words: stopped ? "Stopped" : failed ? "Couldn’t make the picture" : "Made a picture", open: stopped || failed, kinds: ["picture"] };
+  // A plan waiting in its block (spec-plan-in-block.md §1): not everything is done, so its rows stay open (F16), and it says it waits;
+  // a plan whose Approve was refused says it wasn't used. Built from it, the block reads as any build's.
+  if (m?.plan?.status === "waiting") return { words: PLAN_SAID.waiting(n), open: true, kinds: [...new Set(rows.map((r) => r.kind))].slice(0, 3) };
+  if (m?.plan?.status === "refused") return { words: PLAN_SAID.notUsed, open: true, kinds: [...new Set(rows.map((r) => r.kind))].slice(0, 3) };
   const count = `${done} of ${n} ${n === 1 ? "step" : "steps"} done`;
   const words = !n ? rows[0]?.label || "" : stopped ? `Stopped · ${count}` : asked ? `${about ? `Asked about ${shown(about)} first` : "Asked first"} · ${count}` : failed ? `Couldn’t finish · ${count}` : done === n ? `${n} ${n === 1 ? "step" : "steps"}` : count;
   return { words, open: stopped || asked || failed || done < n, kinds: [...new Set(rows.map((r) => r.kind))].slice(0, 3) };
@@ -133,7 +146,7 @@ export function keptSearches(m) {
 }
 
 const PLACEHOLDER = /^(Thinking|Working)…$/;
-const ING = { Add: "Adding", Ask: "Asking", Build: "Building", Change: "Changing", Copy: "Copying", Fix: "Fixing", Link: "Linking", Measure: "Measuring", Search: "Searching" };
+const ING = { Add: "Adding", Ask: "Asking", Build: "Building", Change: "Changing", Copy: "Copying", Fix: "Fixing", Link: "Linking", Measure: "Measuring", Search: "Searching", Write: "Writing", Revise: "Revising" }; // Write, Revise: a plan's steps (new-file-words.mjs PLAN_SAID), “Writing a plan for you to approve”, “Revising the plan”
 /** A running request's header words (§2.2), from one source in this order: Stop pressed ("Stopping"), the steps at work ("Changing
  *  Login", "Asking Design review", a group "Changing 3 screens"), a read before any plan (readingWords), the API's phase, the run's
  *  own line (the last paragraph of its text, "Fixing 3 things on 2 screens"), else "Thinking". For the one live region (announce),
@@ -228,7 +241,7 @@ export function chatKit(h, shown = (v) => v) {
         const d = t.parentElement, to = !d.open; d.classList.toggle("opening", to); d.classList.remove("closing"); if (key === "head") { f.head = to; waiting.delete(m); } else f.rows[key] = to; };
       const state = { done: " (done)", active: " (in progress)", failed: " (not done)", waiting: live ? " (waiting)" : " (not done)" };
       const line = (r, more) => [icon(KIND_ICON[r.kind] || "edit", { size: 14 }),
-        h("span", { class: "label", title: shown(r.label) }, shown(r.label)), h("span", { class: "sr" }, state[r.status] || ""),
+        h("span", { class: "label", title: shown(r.tip || r.label) }, shown(r.label)), h("span", { class: "sr" }, state[r.status] || ""),
         h("span", { class: "mark", "aria-hidden": "true" }, r.status === "done" ? icon("check", { size: 12 }) : r.status === "failed" ? icon("close", { size: 12 }) : null),
         more ? icon("chevron-right", { size: 12 }) : h("span", { class: "slot", "aria-hidden": "true" })];
       const row = (r, i) => {
@@ -286,7 +299,7 @@ export function chatKit(h, shown = (v) => v) {
      *  With the request's own time (worked), it comes first, "Worked for 1m 33s", and the model's own time goes into the card as
      *  "Model time"; an answer with steps leaves its "Done:", "Stopped" and "asks" words to the block's header (§2.2, §2.6). */
     runNote(meta, { worked, steps = false } = {}) {
-      const parts = meta ? String(meta).split(" · ") : [], short = [], rows = [];
+      const parts = meta ? String(meta).split(" · ").map(modelShown) : [], short = [], rows = [];
       const took = Number.isFinite(worked) && worked >= 1000 ? `Worked for ${duration(worked)}` : ""; // only when time was spent, 1 s or more (team ruling, 2026-12-16; §2.5)
       const k = (v) => h("strong", {}, v);
       for (const p of parts) {
@@ -305,7 +318,7 @@ export function chatKit(h, shown = (v) => v) {
       }
       if (took) short.unshift(took);
       if (!rows.length || (!short.length && rows.every(([label]) => !label))) { // nothing to fold away (a hint, a price)
-        const plain = took || steps ? [took, ...parts.filter((p) => !(steps && /^(Stopped|Done: |asks )/.test(p)))].filter(Boolean).join(" · ") : meta;
+        const plain = [took, ...parts.filter((p) => !(steps && /^(Stopped|Done: |asks )/.test(p)))].filter(Boolean).join(" · ");
         return plain ? h("p", { class: "meta" }, plain) : null;
       }
       const card = h("div", { class: "note-card", role: "tooltip" }, ...rows.map(([label, body]) => (label ? h("div", { class: "nrow" }, h("span", { class: "nlabel" }, label), body) : h("div", { class: "nrow wide" }, body))));

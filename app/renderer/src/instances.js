@@ -401,12 +401,33 @@ export function overridesOf(wrap, before, given = null) {
   return out;
 }
 
+/** An instance as a component of the same keys, to read another one against: what it stores left out, no instance itself (or only its top element
+ *  would be compared), its keys as layer names; a layer copied with its key: the first. */
+function asBody(el) {
+  const c = el.cloneNode(true), met = new Set(), box = el.ownerDocument.createElement("div"), inside = [c, ...c.querySelectorAll(`[${OF}]`)].filter((x) => x === c || ownerOf(x) === c);
+  c.removeAttribute(OVERRIDES);
+  for (const x of inside) { const k = x.getAttribute(OF); if (k != null && !met.has(k)) x.setAttribute(LAYER, k); else x.removeAttribute(LAYER); met.add(k); }
+  c.removeAttribute(INSTANCE);
+  if (c.hasAttribute(OF)) box.append(c); else box.append(...c.childNodes);
+  return box;
+}
 /** What a save stores of an instance left as written (hasOwnContent): what it shows of its own, so the Claude canvas draws that. It starts
  *  from what the last save stored (then: the same instance as saved; its attribute on the canvas may be older, put back by an undo, or
  *  another's, written by a model), and takes what changed on its keyed parts since. The component may have changed since this one stopped
  *  following it, so what it differs in now isn't all its own; without `then` (a copy, a first save) it is all there is to go by. An entry
- *  its layers don't show is theirs instead. Its layers are read, never written. → the overrides, or null when they stand so already. */
+ *  its layers don't show is theirs instead. Its layers are read, never written. → the overrides, or null when they stand so already.
+ *  With no body (its component's frame isn't there to read): what `then` stored, and over it all that changed since, on an instance inside it too. */
 export function heldOverrides(now, then, body) {
+  if (!body) {
+    const own = now.cloneNode(true), out = { ...overridesOf(then, null) }, sorted = (v) => (Array.isArray(v) || !v || typeof v !== "object" ? v : Object.fromEntries(Object.keys(v).sort().map((n) => [n, sorted(v[n])])));
+    own.removeAttribute(OVERRIDES);
+    for (const [k, o] of Object.entries(overridesOf(own, asBody(then)))) {
+      const { text, lines, ...was } = out[k] || {}, words = o.text == null && !o.lines ? { ...(text != null && { text }), ...(lines && { lines }) } : {}, c = was.classes;
+      if (c) was.classes = { add: (c.add || []).filter((n) => !o.classes?.remove?.includes(n)), remove: (c.remove || []).filter((n) => !o.classes?.add?.includes(n)) };
+      out[k] = merged({ ...was, ...words }, o);
+    }
+    return JSON.stringify(sorted(out)) === JSON.stringify(sorted(overridesOf(now, null))) ? null : out;
+  }
   const named = rekey(body), has = keyed(body), stored = (el) => Object.fromEntries(Object.entries(overridesOf(el, null)).filter(([, o]) => o && typeof o === "object").map(([k, o]) => [named(k), o]));
   // Its own parts, each key once (a layer copied with its key: the first), with no overrides to read.
   const bare = (el) => { const c = el.cloneNode(true), met = new Set(); c.removeAttribute(OVERRIDES); for (const p of [...c.querySelectorAll(`[${OF}]`)]) if (ownerOf(p) === c) { const k = p.getAttribute(OF); if (met.has(k)) p.removeAttribute(OF); else met.add(k); } return c; };

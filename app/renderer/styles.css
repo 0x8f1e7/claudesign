@@ -184,6 +184,7 @@ body[data-view="editor"] #dashboard { display: none; }
 .dash-empty .tile { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 12px; background: var(--field); color: var(--text-2); }
 .dash-empty .title { display: flex; justify-content: center; max-width: 100%; margin: 12px 0 0; font-size: 13px; line-height: 18px; font-weight: 600; color: var(--text); white-space: nowrap; }
 .dash-empty .title .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; } /* a folder's name gives way, its quotes stay (V2) */
+.dash-empty .title.wrap { display: block; white-space: normal; } /* a sentence as the title (the files folder unread or missing): it wraps, never cut */
 .dash-empty .line { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 4px 0 0; font-size: 12px; line-height: 17px; color: var(--text-2); }
 .dash-empty .line:first-child { margin-top: 0; } /* Loading… and a list that couldn't be read: the line alone */
 .dash-empty > button { margin-top: 16px; }
@@ -279,6 +280,9 @@ kbd { display: inline-block; min-width: 20px; padding: 1px 6px; border-radius: 4
 #stage { grid-area: stage; position: relative; overflow: hidden; touch-action: none; cursor: default; }
 #stage.pan { cursor: grab; } #stage.panning { cursor: grabbing; }
 #stage.typing { cursor: text; } /* over the text being edited on the canvas */
+/* Over an edge or a corner of the selected layer, and while it is resized by it (edge-size.mjs, B9). */
+#stage.size-ew { cursor: ew-resize; } #stage.size-ns { cursor: ns-resize; }
+#stage.size-nwse { cursor: nwse-resize; } #stage.size-nesw { cursor: nesw-resize; }
 #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 #overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .frame { position: absolute; width: var(--frame-w, 390px); height: var(--frame-h, 844px); background: var(--placeholder); }
@@ -382,7 +386,7 @@ dialog input[type="file"]:not([hidden]) { flex: 1; min-width: 0; font: inherit; 
 dialog th { white-space: nowrap; padding-right: 16px; }
 dialog .field input[type="checkbox"] { flex: none; }
 /* A design system's own page (DS-4). */
-.sys { display: flex; flex-direction: column; gap: 16px; }
+.sys { display: flex; flex-direction: column; gap: 16px; max-width: 1100px; } /* one column, one cap, left-aligned: the header and the card end at one x, with the chat or without (ux, 2026-12-27; L1) */
 .sys-bar { position: sticky; top: -32px; z-index: 2; display: flex; align-items: center; gap: 12px; padding: 8px 0; background: var(--canvas); }
 .sys-bar .segmented button { padding: 4px 10px; } .sys-bar .segmented button[aria-selected="true"] { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
 .sys-bar .spacer { flex: 1; } .sys-state { color: var(--text-3); font-size: 12px; }
@@ -391,7 +395,7 @@ dialog .field input[type="checkbox"] { flex: none; }
 .sys-actions button { height: 30px; padding: 0 12px; background: var(--field); border: 1px solid var(--line); border-radius: 6px; font-size: 12px; }
 .sys-actions button.primary { background: var(--accent-fill); border-color: transparent; color: #ffffff; font-weight: 500; }
 .sys-actions button.primary:hover { background: var(--accent-fill-hover); } .sys-actions button:not(.primary):hover { background: var(--field-hover); }
-.sys-body { display: flex; flex-direction: column; gap: 20px; max-width: 1100px; }
+.sys-body { display: flex; flex-direction: column; gap: 20px; }
 .sys-section { display: flex; flex-direction: column; gap: 8px; padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 .sys-section h2, .comp-edit h2 { margin: 0; font-size: 13px; line-height: 20px; font-weight: 600; } .comp-edit h3 { margin: 8px 0 0; font-size: 11px; font-weight: 600; }
 .sys .hint { margin: 0; color: var(--text-2); font-size: 12px; line-height: 18px; } .sys .empty { margin: 0; padding: 0; color: var(--text-3); font-size: 12px; }
@@ -660,7 +664,7 @@ body[data-ui="comments"] #side #edit-pane, body[data-ui="comments"] #side #right
 .comp-card { display: flex; flex-direction: column; gap: 6px; padding: 6px 6px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); cursor: default; }
 .comp-card:hover { border-color: var(--text-3); } .comp-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .comp-card .thumb-box { position: relative; display: block; height: 132px; overflow: hidden; border-radius: 6px; background: #ffffff; }
-.comp-card .thumb { position: absolute; top: 0; left: 0; width: 200%; height: 264px; border: 0; transform: scale(0.5); transform-origin: 0 0; pointer-events: none; }
+.comp-card .thumb { position: absolute; top: 0; left: 0; width: 200%; height: calc(264px * var(--ui)); border: 0; transform: scale(0.5); transform-origin: 0 0; pointer-events: none; } /* out of the page's zoom (system-editor.js, compCard): its px height made up by --ui, a % width needs none */
 .comp-card .name { display: flex; align-items: center; gap: 6px; padding: 0 4px; font-size: 12px; font-weight: 500; }
 .swatch-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; margin-bottom: 8px; }
 .swatch-card { all: unset; display: flex; flex-direction: column; gap: 2px; padding: 6px 6px 8px; border: 1px solid var(--line); border-radius: 10px; cursor: default; min-width: 0; }
@@ -1022,8 +1026,10 @@ body[data-view="system"] #chat-resize { display: block; }
 .notes-toggle { display: flex; align-items: center; gap: 8px; margin: 8px 0; color: var(--text-2); font-size: 12px; }
 
 /* ── A design system's page: its name and what can be done with it, then its parts ── */
-.sys-bar { flex-direction: column; align-items: stretch; gap: 14px; top: -86px; padding: 0 0 10px; }
+.sys-bar { flex-direction: column; align-items: stretch; gap: 14px; top: calc(-1 * var(--sys-head, 86px)); padding: 0 0 10px; } /* --sys-head: what scrolls away above the parts, set by system-editor.js */
 .sys-top { display: flex; align-items: center; gap: 10px; min-height: 40px; min-width: 0; }
+/* The system's notes (ux, 2026-12-26): a row of their own under the name, lined up with it (32 px mark + 10 px gap), 8 px below it. */
+.sys-notes { display: flex; flex-direction: column; gap: 4px; margin-top: -6px; padding-left: 42px; }
 .sys-name { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .sys-name .mark { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--text-2); }
 .sys-name h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: -0.015em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1052,6 +1058,10 @@ body[data-view="system"] #chat-resize { display: block; }
 .comp-list .item.all { color: var(--text-2); margin-bottom: 6px; position: relative; } .comp-list .item.all:hover { color: var(--text); }
 .comp-list .item.all::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -4px; border-bottom: 1px solid var(--line); }
 [data-shown="dark"] .comp-preview, [data-shown="dark"] .comp-card .thumb-box { background: #121212; }
+/* A sample too tall for its card at a quarter of its size is cut at the card's foot (system-editor.js, fitThumb): a 24 px fade into
+   the box's own colour says so, on the cover that is there already; a plain gradient, no filter or mask (F8), only when cut (L3). */
+.comp-card .thumb-box.cut::after { background: linear-gradient(to bottom, rgba(255, 255, 255, 0) calc(100% - 24px), #ffffff); }
+[data-shown="dark"] .comp-card .thumb-box.cut::after { background: linear-gradient(to bottom, rgba(18, 18, 18, 0) calc(100% - 24px), #121212); }
 .comp-preview-box { position: relative; display: flex; } .comp-preview-box .comp-preview { display: block; }
 /* The live preview is out of the page's zoom (system-editor.js sets zoom 1 / --ui on it and --ui inside it): WebKit repainted a
    hover in a frame under a zoomed box only in a rect 1 / --ui of its size. Its own sizes are made up by --ui, so it looks as before. */
@@ -1871,6 +1881,13 @@ dialog .share-dialog button[aria-busy="true"] { opacity: 1; }
 input.rename-field { position: fixed; z-index: 1; box-sizing: border-box; height: 20px; margin: 0; padding: 0 4px; border: 0; border-radius: 4px; background: var(--panel); color: var(--text); font: 12.5px Inter, -apple-system, system-ui, sans-serif; box-shadow: 0 0 0 1px var(--accent); outline: none; }
 input.rename-field:focus, input.rename-field:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--accent); }
 
+/* The number field on a padding's or a gap's handle (panel-handle-field-ux.md; owner, 2026-12-26). The same px at every zoom, its accent
+   border its one ring, also on a component. .room-ruler measures what is typed: the page widens the field to 120 px by it. */
+input.room-field { position: fixed; z-index: 1; box-sizing: border-box; width: 48px; height: 28px; margin: 0; padding: 0 5px; border: 1px solid var(--accent); border-radius: 6px; background: var(--panel); color: var(--text); text-align: center; box-shadow: var(--lift); outline: none; }
+input.room-field:hover, input.room-field:focus, input.room-field:focus-visible { border-color: var(--accent); background: var(--panel); outline: none; }
+input.room-field, .room-ruler { font: 12.5px Inter, -apple-system, system-ui, sans-serif; }
+.room-ruler { position: fixed; left: 0; top: 0; visibility: hidden; pointer-events: none; white-space: pre; }
+
 /* "Reset to <state>" on one line; past the panel's width it ends in "…", the whole in its title (names review, 2026-12-06). */
 #own-layer .quiet { box-sizing: border-box; max-width: calc(100% - 24px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The composer chip runs up to 8 px short of Review, which sits on its row: --review-room is Review's own width plus 8, measured
@@ -2081,10 +2098,11 @@ dialog .share-dialog .share-dest-said.held .share-words { flex: 0 1 auto; min-wi
 dialog .share-dialog .share-dest-said.held .share-act, dialog .share-dialog .share-dest-said.held .share-since { flex: none; }
 dialog .share-dialog .share-dest-said .share-act { all: unset; color: var(--accent); font-size: 12px; line-height: 18px; cursor: default; }
 dialog .share-dialog .share-dest-said .share-act:hover { text-decoration: underline; }
-/* 5. A design system with files from the internet: one quiet note in its top row; it cuts before the actions do. */
-.sys-top .sys-state.note { flex: 0 100 auto; min-width: 60px; overflow: hidden; user-select: none; -webkit-user-select: none; }
-.sys-state.note .icon { flex: none; color: var(--text-3); }
-.sys-state.note .note-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* 5. A design system's notes (files from the internet, components not read): quiet lines in their own row under the name,
+   each said whole and wrapping, never cut (ux, 2026-12-26). No Tab stop; not text-selectable (L3). */
+.sys-notes .sys-state.note { display: flex; align-items: flex-start; gap: 6px; height: auto; padding: 0; border-radius: 0; white-space: normal; font-size: 12px; line-height: 18px; color: var(--text-2); user-select: none; -webkit-user-select: none; }
+.sys-state.note .icon { flex: none; color: var(--text-3); margin-top: 2px; }
+.sys-state.note .note-words { min-width: 0; overflow: visible; text-overflow: clip; }
 
 /* ── #39, the save gate (Canvas) ── */
 /* canvas-39-save-gate-ux.md. §2: the status line names a refused screen; a long name is cut with "…" (the reason and the way out
@@ -2516,6 +2534,8 @@ div.run-head { cursor: default; }
 .insert-card .ins-row:focus { outline: none; }
 .insert-card .ins-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .insert-card .ins-note { padding: 4px 8px 0; }
+/* The components a system has past those Baker reads: under the list, outside its scroll, as the note above looks. */
+.insert-card .ins-left-out { flex: none; padding: 8px 8px 0; } .insert-card .ins-left-out[hidden] { display: none; }
 /* The + on the Layers heading (C4 §7.1): 22 × 22, radius 4, the icon at 12 in --text-3; hover and press are .tool's (states.css). */
 #chat-head #insert-plus { width: 22px; height: 22px; border-radius: 4px; color: var(--text-3); }
 #chat-head #insert-plus[hidden] { display: none; }
@@ -2596,9 +2616,17 @@ dialog.review-updates .rv-used, dialog.review-updates .rv-same, dialog.review-up
 dialog.review-updates .rv-pics { display: flex; gap: 8px; }
 dialog.review-updates .rv-pic { margin: 0; display: flex; flex-direction: column; gap: 4px; }
 dialog.review-updates .rv-pic figcaption { font-size: 11px; line-height: 16px; color: var(--text-3); user-select: none; -webkit-user-select: none; }
-dialog.review-updates .rv-box { position: relative; width: 200px; height: 120px; border-radius: 8px; background: var(--field); overflow: hidden; display: grid; place-items: center; }
-dialog.review-updates .rv-box iframe { position: absolute; left: 0; top: 0; }
-dialog.review-updates .rv-fail { color: var(--text-3); }
+/* The box is out of the dialog's zoom, its own sizes made up by --ui, as a component's large preview is: under a zoom WebKit lays a frame's page out
+   --ui times as wide and as tall as the frame and shows only the frame's size of it, so a wide part's right end was cut (2026-12-27,
+   check-review-pictures). The frame is in flow besides: placed absolutely, alone in a box under a zoom, WebKit leaves it 0 × 0 until styles are worked
+   out anew. In flow, the box is a block (a centring grid would move it). And it is a drawing order of its own (isolation): else WebKit can hold a frame
+   in a layer by itself, drawn large and shrunk, its words heavy and broken (seen in the chat, 2026-12-27). */
+dialog.review-updates .rv-box { position: relative; isolation: isolate; zoom: calc(1 / var(--ui)); width: calc(200px * var(--ui)); height: calc(120px * var(--ui)); border-radius: calc(8px * var(--ui)); background: var(--field); overflow: hidden; }
+dialog.review-updates .rv-box iframe { position: relative; display: block; color-scheme: light dark; } /* the reader's scheme, as before, whatever its box shows */
+dialog.review-updates .rv-fail { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--text-3); zoom: var(--ui); } /* over the frame, hidden till then */
+/* A page made in the other scheme than Baker's is painted on an opaque ground of its own: its whole box shows that ground, not a patch from the part's corner. */
+@media (prefers-color-scheme: dark) { dialog.review-updates .rv-box[data-page="light"] { color-scheme: light; background-color: Canvas; } }
+@media (prefers-color-scheme: light) { dialog.review-updates .rv-box[data-page="dark"] { color-scheme: dark; background-color: Canvas; } }
 dialog.review-updates .rv-act { margin: 0; }
 dialog.review-updates .buttons button[aria-disabled="true"]:not(.primary), dialog.review-updates .buttons button[aria-disabled="true"]:not(.primary):hover { background: var(--field); color: var(--text-3); }
 dialog.review-updates .buttons button.primary[aria-disabled="true"], dialog.review-updates .buttons button.primary[aria-disabled="true"]:hover { background: var(--field); color: var(--text-3); }
@@ -2702,6 +2730,64 @@ body[data-host] #theme, body[data-host] #device, body[data-host] #device-icon { 
 .chip-menu .sub { color: var(--text-3); font-size: 11px; line-height: 14px; white-space: nowrap; }
 .chip-menu .note { flex: none; margin-left: auto; padding-left: 16px; color: var(--text-3); font-size: 11px; white-space: nowrap; }
 .chip-menu .group { box-sizing: border-box; height: 24px; padding: 6px 8px 2px; color: var(--text-3); font-size: 11px; line-height: 16px; user-select: none; -webkit-user-select: none; }
+/* ── A plan the model offers, in the request's block ── */
+/* The picture card's box (padding 12, gap 12, 1 px --line, radius 12). Nothing in it scrolls: a long plan makes the chat scroll (L2).
+   Its text is selectable as the chat's; its labels and buttons are not (L3). */
+.msg .plan-card { display: flex; flex-direction: column; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.msg .plan-card.rise { animation: run-rise 140ms var(--ease-out); } /* once: plan-block.js takes .rise off after it */
+.plan-card p { margin: 0; }
+.plan-card .plan-head { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.plan-card button.plan-head { all: unset; box-sizing: border-box; display: flex; flex-direction: column; align-items: flex-start; margin: -4px; padding: 4px; border-radius: 6px; cursor: default; } /* approved: its title row folds the card */
+.plan-card button.plan-head:hover { background: var(--tint-hover); }
+.plan-card button.plan-head:active { background: var(--tint-pressed); }
+.plan-card .plan-kicker { display: flex; align-items: center; gap: 4px; color: var(--text-2); font-size: 11px; line-height: 16px; user-select: none; -webkit-user-select: none; }
+.plan-card .plan-kicker .icon { flex: none; }
+.plan-card .plan-name { color: var(--text); font-size: 13px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+.plan-card .plan-count { color: var(--text-3); font-size: 11px; line-height: 16px; }
+.plan-card.folded > :not(.plan-head) { display: none; }
+.plan-card .plan-summary { color: var(--text); font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plan-card .plan-part { display: flex; flex-direction: column; gap: 4px; }
+.plan-card .plan-label { color: var(--text-2); font-size: 11px; line-height: 16px; font-weight: 500; user-select: none; -webkit-user-select: none; }
+/* One row per screen: its name at most 128 px, cut with “…”; its states right-aligned, wrapping under themselves, never under the
+   name; a single long state breaks anywhere (W1). The whole in the row's tooltip (V2). */
+.plan-card .plan-row { display: grid; grid-template-columns: minmax(0, max-content) 1fr; align-items: start; column-gap: 12px; padding: 3px 0; font-size: 12px; line-height: 18px; }
+.plan-card .plan-screen { max-width: 128px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.plan-card .plan-states { min-width: 0; text-align: right; overflow-wrap: anywhere; color: var(--text-3); }
+.plan-card .plan-q { display: flex; flex-direction: column; gap: 4px; }
+.plan-card .plan-q + .plan-q { margin-top: 4px; } /* 8 between questions, with the part's gap */
+.plan-card .plan-q-text { color: var(--text); font-size: 12px; line-height: 18px; }
+.plan-card .plan-answer { box-sizing: border-box; width: 100%; height: 28px; margin: 0; padding: 0 8px; background: var(--field); border: 1px solid transparent; border-radius: 6px; color: var(--text); font: 12px/18px Inter, -apple-system, system-ui, sans-serif; user-select: text; -webkit-user-select: text; }
+.plan-card .plan-answer::placeholder { color: var(--text-3); }
+.plan-card .plan-answer:focus { outline: none; border-color: var(--accent); } /* a dialog's field (styles.css, dialog input): the border is its one ring (F2) */
+.plan-card .plan-given { color: var(--text); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; } /* the answer as text once it can't change: −10 px a question (28 → 18) */
+.plan-card .plan-given.open { color: var(--text-3); }
+.plan-card .plan-hint { color: var(--text-3); font-size: 11px; line-height: 16px; }
+.plan-card .plan-brief { margin: -4px 0; }
+.plan-card .plan-brief > summary { display: flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 4px; margin: 0 -4px; border-radius: 6px; color: var(--text-2); font-size: 12px; line-height: 18px; list-style: none; cursor: default; user-select: none; -webkit-user-select: none; }
+.plan-card .plan-brief > summary::-webkit-details-marker { display: none; }
+.plan-card .plan-brief > summary:hover { background: var(--tint-hover); }
+.plan-card .plan-brief > summary:active { background: var(--tint-pressed); }
+.plan-card .plan-brief > summary .icon { flex: none; color: var(--text-3); transition: transform 140ms var(--ease-out); }
+.plan-card .plan-brief[open] > summary .icon { transform: rotate(90deg); }
+.plan-card .plan-brief-text { padding: 4px 0; color: var(--text-2); font-size: 11px; line-height: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Actions, one row 24 high: Approve and build (the picture card's primary), then Revise (button.quiet), shown only with questions. */
+.plan-card .plan-acts { display: flex; align-items: center; gap: 8px; height: 24px; min-width: 0; }
+.plan-card .plan-main { all: unset; box-sizing: border-box; user-select: none; -webkit-user-select: none; display: inline-flex; align-items: center; flex: none; height: 24px; padding: 0 10px; border-radius: 7px; background: var(--accent-fill); color: #ffffff;
+  font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap; cursor: default; user-select: none; -webkit-user-select: none; }
+.plan-card .plan-main:hover:not([aria-disabled="true"], [aria-busy="true"]) { background: var(--accent-fill-hover); }
+.plan-card .plan-main:active:not([aria-disabled="true"], [aria-busy="true"]) { background: var(--accent-fill-pressed); }
+.plan-card .plan-main[aria-disabled="true"] { background: var(--field); color: var(--text-3); } /* off, its reason in its title (F7), as the picture card's */
+.plan-card .plan-revise { flex: none; user-select: none; -webkit-user-select: none; }
+.plan-card .plan-revise[aria-disabled="true"] { color: var(--text-3); }
+.plan-card .plan-revise[aria-disabled="true"]:hover { background: none; color: var(--text-3); }
+.plan-card .plan-status { gap: 4px; color: var(--text-3); font-size: 12px; line-height: 18px; user-select: none; -webkit-user-select: none; }
+.plan-card .plan-status .icon { flex: none; }
+.plan-card .plan-refused { color: var(--proto); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+/* The answers' count, as the composer's (#prompt-count): shown from 200 under the limit, at the row's end in its free space (L1). */
+.plan-card .plan-chars { flex: none; margin-left: auto; color: var(--text-3); font-size: 11px; line-height: 22px; font-variant-numeric: tabular-nums; white-space: nowrap; user-select: none; -webkit-user-select: none; }
+.plan-card .plan-chars.over { color: var(--proto); }
+.plan-card .plan-chars[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) { .msg .plan-card.rise { animation: none; } .plan-card .plan-brief > summary .icon { transition: none; } }
 /* A folder's card in the grid shows what it holds (shell-start-empty-folders-spec.md §16; owner, 2026-12-25, item 16): the file
    card's size and box, its 200 px picture box first, the name and sub line under it (ux's approved drawing), drawn as a folder: a back with a tab, up to three sheets (its latest files' kept
    pictures, folder-card.js), and a front pocket over them. Plain shapes and small kept pictures only: no blur, filter, gradient or

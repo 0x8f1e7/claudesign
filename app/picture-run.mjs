@@ -91,10 +91,10 @@ async function folderFor(realProgram, codexHome) {
  *  --version`, with no model, Codex's own folder refused as in a run and only the program's release folder readable. The program
  *  inside sees Codex's real folder, as Codex's own helper does in a run; the outer Codex gets a scratch CODEX_HOME, so the check
  *  itself reads nothing of the real one. → { ok } (the same version came back), { stopped } or { timedOut }. */
-async function startTest(id, codexHome, folder, version, { deadline, onAbort }) {
+async function startTest(id, codexHome, folder, version, { deadline, onAbort, realHome = null }) {
   const scratch = await fs.realpath(await ownTemp("codex-check"));
   try {
-    const r = await runOnce(id.path, sandboxTestArgs(codexHome, ["/usr/bin/env", `CODEX_HOME=${codexHome}`, id.path, "--version"], folder), { cwd: scratch, env: { ...codexEnv(), CODEX_HOME: scratch }, timeoutMs: Math.min(15000, deadline - Date.now()), onAbort }).catch(() => ({ code: -1, out: "", err: "" }));
+    const r = await runOnce(id.path, sandboxTestArgs(codexHome, ["/usr/bin/env", `CODEX_HOME=${codexHome}`, id.path, "--version"], folder, realHome), { cwd: scratch, env: { ...codexEnv(), CODEX_HOME: scratch }, timeoutMs: Math.min(15000, deadline - Date.now()), onAbort }).catch(() => ({ code: -1, out: "", err: "" }));
     if (r.stopped) return { stopped: true };
     if (r.timedOut && Date.now() >= deadline - 5) return { timedOut: true };
     return { ok: r.code === 0 && codexVersion(`${r.out}\n${r.err}`) === version };
@@ -191,7 +191,7 @@ export async function confirmCodex(bin, { deadline = Date.now() + PICTURE_MAKE.s
   if (v.stopped) return { ok: false, reason: "stopped" };
   if (v.timedOut && Date.now() >= deadline - 5) return { ok: false, reason: "timeout" };
   // Every program, a proven version too, must start under the run's own profile (the first real run stopped there, 2026-12-23).
-  const s = v.version && !place.reason ? await startTest(id, codexHome, place.folder, v.version, { deadline, onAbort }) : null;
+  const s = v.version && !place.reason ? await startTest(id, codexHome, place.folder, v.version, { deadline, onAbort, realHome: place.home }) : null;
   if (s?.stopped) return { ok: false, reason: "stopped" };
   if (s?.timedOut) return { ok: false, reason: "timeout" };
   let result;
@@ -292,7 +292,7 @@ export async function runPicture({ program, words, reference = null, codexHome, 
     const place = await folderFor(program.path, codexHome); // resolved at each run, from the program's real path: an update moves it
     if (place.reason) throw fail("codex-unchecked", { why: "program-folder" });
     // Codex is told the same CODEX_HOME Baker reads the picture from.
-    const args = pictureArgs({ job, codexHome, referenceFile, programFolder: place.folder });
+    const args = pictureArgs({ job, codexHome, referenceFile, programFolder: place.folder, realHome: place.home });
     const r = await runOnce(program.path, args, { cwd: job, env: { ...codexEnv(), CODEX_HOME: String(codexHome) }, input: pictureInstruction(words, referenceFile), timeoutMs: deadline - Date.now(), onAbort, onLine });
     if (r.stopped) throw fail("stopped");
     if (r.timedOut) throw fail("timeout");

@@ -57,7 +57,7 @@ export const serialize = (screen) => `<!doctype html>\n${screen.doc.documentElem
  *  some properties, as a chain of names through aliases (--a: var(--b)); or nothing, when the value is raw (exact tokens,
  *  owner's decision B, 2026-12-04; the way is the backend's finding, side notes exact-tokens.md). The design system's sheets
  *  come from Baker's origin, which this opaque frame cannot read: the shell sends their texts, parsed here and never applied.
- *  The cascade is run by hand (specificity, !important, layers, order, shorthands, inheritance), and every answer is proved by
+ *  The cascade is run by hand (specificity, !important, layers, order, shorthands, logical names, inheritance), and every answer is proved by
  *  a trial (the var() set for a moment gives the value in force), so a mistake shows a raw value, never a wrong name. */
 function tokenResolver() {
   // ── The panel's names → the longhand the cascade is about (the panel reads the top side / corner, as the probe does).
@@ -73,6 +73,16 @@ function tokenResolver() {
     add(`border-${s}-color`, `border-${s}`); add(`border-${s}-color`, "border-color", i); add(`border-${s}-color`, "border");
     add(`border-${s}-width`, `border-${s}`); add(`border-${s}-width`, "border-width", i); add(`border-${s}-width`, "border");
   });
+  // A side's logical names (padding-inline, margin-block-start, inset-inline, border-block-end-color): which one stands for it is the
+  // element's own direction's and writing-mode's (logicalOf). [group, the side's place, what follows the side].
+  const SIDE_OF = Object.fromEntries(SIDES.flatMap((s, i) => [[`padding-${s}`, ["padding", i, ""]], [`margin-${s}`, ["margin", i, ""]], [s, ["inset", i, ""]], [`border-${s}-color`, ["border", i, "-color"]], [`border-${s}-width`, ["border", i, "-width"]]]));
+  CORNERS.forEach((c, i) => { SIDE_OF[`border-${c}-radius`] = ["corner", i, ""]; });
+  for (const k of ["", "min-", "max-"]) { SIDE_OF[`${k}width`] = ["size", 0, k]; SIDE_OF[`${k}height`] = ["size", 1, k]; }
+  /** What a logical name is of, in SIDE_OF's words ("padding", "border-color", "corner", "sizemin-"); "" for any other name. */
+  const LOGICAL = /^(?:(padding|margin|inset|border)-(?:inline|block)-(?:start|end)(-color|-width)?|(border)-(?:start|end)-(?:start|end)-radius|(min-|max-)?(inline|block)-size)$/;
+  const logicalKind = (p) => { const m = LOGICAL.exec(p); return !m ? "" : m[3] ? "corner" : m[5] ? `size${m[4] || ""}` : m[1] + (m[2] || ""); };
+  // What the panel shows as a number and a shorthand may hide: where a rule has it and reads "", a token may be there (panel-tokens-rest-ux.md §7).
+  const READ = /^((padding|margin)-)?(top|right|bottom|left)$|^border-(top|right|bottom|left)-width$|^(row|column)-gap$|^border-[a-z-]+-radius$/;
   CORNERS.forEach((c, i) => add(`border-${c}-radius`, "border-radius", i));
   add("row-gap", "gap", 0); add("column-gap", "gap", 1);
   add("background-color", "background");
@@ -87,8 +97,8 @@ function tokenResolver() {
       const ch = s[i];
       if (q) { cur += ch; if (ch === "\\") cur += s[++i] ?? ""; else if (ch === q) q = null; continue; }
       if (ch === '"' || ch === "'") { q = ch; cur += ch; continue; }
-      if (ch === "(" || ch === "[") depth++;
-      if (ch === ")" || ch === "]") depth--;
+      if (ch === "(" || ch === "[" || ch === "{") depth++; // {: a custom property may hold a block
+      if (ch === ")" || ch === "]" || ch === "}") depth--;
       if (depth === 0 && (sep === " " ? /\s/.test(ch) : ch === sep)) { if (cur.trim()) out.push(cur.trim()); cur = ""; continue; }
       cur += ch;
     }
@@ -123,47 +133,178 @@ function tokenResolver() {
 
   // ── The document's rules, flattened in cascade order. A sheet the frame cannot read (another origin) is taken from the
   //    text the shell sent for its URL, parsed but never applied. Built once a document, at the first question.
-  let texts = {}, index = null;
+  let texts = {}, index = null, system = new Set(); // system: the design system's tokens by name, as the page says them
   const layerOrder = new Map();
   const layerAt = (name) => { if (!layerOrder.has(name)) layerOrder.set(name, layerOrder.size); return layerOrder.get(name); };
   function flatten(rules, out, ctx) {
     for (const r of rules) {
       if (r instanceof CSSStyleRule) {
         const full = ctx.parent ? splitTop(r.selectorText, ",").map((s) => (s.includes("&") ? s.replaceAll("&", `:is(${ctx.parent})`) : `:is(${ctx.parent}) ${s}`)).join(", ") : r.selectorText;
-        out.push({ sels: splitTop(full, ",").map((s) => ({ s, spec: spec(s) })), style: r.style, order: out.length, layer: undefined, media: ctx.media });
+        out.push({ sels: splitTop(full, ",").map((s) => ({ s, spec: spec(s) })), style: r.style, order: out.length, layer: undefined, media: ctx.media, at: ctx.at, unsure: !!ctx.uncertain });
         if (r.cssRules && r.cssRules.length) flatten(r.cssRules, out, { ...ctx, parent: full });
       } else if (typeof CSSNestedDeclarations !== "undefined" && r instanceof CSSNestedDeclarations) {
-        out.push({ sels: splitTop(ctx.parent, ",").map((s) => ({ s, spec: spec(s) })), style: r.style, order: out.length, layer: undefined, media: ctx.media });
-      } else if (r instanceof CSSMediaRule) flatten(r.cssRules, out, { ...ctx, media: [...ctx.media, r.media.mediaText] });
-      else if (r instanceof CSSSupportsRule) { if (CSS.supports(r.conditionText)) flatten(r.cssRules, out, ctx); }
+        out.push({ sels: splitTop(ctx.parent || ":scope", ",").map((s) => ({ s, spec: spec(s) })), style: r.style, order: out.length, layer: undefined, media: ctx.media, at: ctx.at, unsure: !!ctx.uncertain });
+      } else if (r instanceof CSSMediaRule) flatten(r.cssRules, out, { ...ctx, media: [...ctx.media, r.media.mediaText], at: `${ctx.at}@media ${r.media.mediaText}` });
+      else if (r instanceof CSSSupportsRule) { if (CSS.supports(r.conditionText)) flatten(r.cssRules, out, { ...ctx, at: `${ctx.at}@supports ${r.conditionText}` }); }
       else if (typeof CSSLayerBlockRule !== "undefined" && r instanceof CSSLayerBlockRule) {
         const name = (ctx.layerName ? ctx.layerName + "." : "") + (r.name || `#anon${layerOrder.size}`), start = out.length;
-        flatten(r.cssRules, out, { ...ctx, layerName: name });
+        flatten(r.cssRules, out, { ...ctx, layerName: name, at: `${ctx.at}@layer ${r.name || ""}` });
         const at = layerAt(name); // placed after its sub-layers: its own rules beat theirs
         for (let i = start; i < out.length; i++) if (out[i].layer === undefined) out[i].layer = at;
       } else if (typeof CSSLayerStatementRule !== "undefined" && r instanceof CSSLayerStatementRule) r.nameList.forEach((n) => layerAt((ctx.layerName ? ctx.layerName + "." : "") + n));
-      else if (r instanceof CSSImportRule) { try { if (r.styleSheet) flatten(r.styleSheet.cssRules, out, { ...ctx, media: [...ctx.media, r.media.mediaText].filter(Boolean) }); } catch {} }
-      else if (typeof CSSContainerRule !== "undefined" && r instanceof CSSContainerRule) flatten(r.cssRules, out, { ...ctx, uncertain: true }); // not evaluated: the trial decides
-      // @scope, @starting-style, @font-face, @keyframes, @property: not about a layer's value in force
+      else if (r instanceof CSSImportRule) {
+        let list = null; try { list = r.styleSheet?.cssRules; } catch {}
+        if (ctx.apart && (r.layerName ?? r.supportsText ?? null) !== null) list = null;
+        if (list) try { flatten(list, out, { ...ctx, media: [...ctx.media, r.media.mediaText].filter(Boolean), at: `${ctx.at}@import ${r.media.mediaText}` }); } catch {}
+        else ctx.apart?.blind.push({ node: ctx.apart.node, id: idOf(`${ctx.at}${r.cssText}`), fonts: FONTS.test(r.href) }); // it can't be read: what it gives isn't known
+      }
+      else if (typeof CSSContainerRule !== "undefined" && r instanceof CSSContainerRule) flatten(r.cssRules, out, { ...ctx, uncertain: true, at: `${ctx.at}@container ${r.conditionText || ""}` }); // not evaluated: the trial decides
+      else if (ctx.apart) aside(r, ctx); // @scope, @starting-style, @font-face, @keyframes, @property: not about a layer's value in force
     }
   }
-  function build() {
-    const out = [];
+  // Kept beside the cascade for dress: the rules it doesn't weigh (a @scope's; within: what is in its scope), and what a declaration calls by its name.
+  const NAMED = { CSSKeyframesRule: /^(-webkit-)?animation(-name)?$/, CSSFontFaceRule: /^font(-family)?$/, CSSCounterStyleRule: /^(list-style(-type)?|content)$/, CSSPositionTryRule: /^position-try/, CSSFontPaletteValuesRule: /^font-palette$/, CSSFunctionRule: /./ };
+  function aside(r, ctx) {
+    const kind = r.constructor.name, { node, rules, names } = ctx.apart;
+    if (NAMED[kind]) {
+      const font = kind === "CSSFontFaceRule", name = (font ? r.style.getPropertyValue("font-family") : r.name).trim().replace(/^["']|["']$/g, "").toLowerCase();
+      if (name) names.push({ node, font, of: NAMED[kind], called: new RegExp(`(^|[^\\w-])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\w-])`), id: idOf(`${ctx.at}${r.cssText}`) });
+    } else if (/^CSS(Scope|StartingStyle)Rule$/.test(kind)) {
+      const from = rules.length, start = kind === "CSSScopeRule" && (r.start ? `:is(${ctx.parent ? r.start.replaceAll("&", `:is(${ctx.parent})`) : r.start})` : "*");
+      flatten(r.cssRules, rules, { ...ctx, parent: start ? null : ctx.parent, at: `${ctx.at}@${kind} ${r.start || ""} ${r.end || ""}` });
+      for (const e of rules.slice(from)) {
+        e.aside = true;
+        if (start) { e.within = `${start}, ${start} *`; for (const x of e.sels) x.s = x.s.replaceAll(":scope", start).replaceAll("&", start); }
+      }
+    }
+  }
+  // A rule as a short id: the same text under the same conditions, in this screen or another one.
+  const idOf = (text) => {
+    let a = 0xdeadbeef, b = 0x41c6ce57;
+    for (const ch of text.replace(/\s+/g, " ")) { const c = ch.codePointAt(0); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
+    return `${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}`;
+  };
+  // asWritten: a <style> of the screen's own (it has an id of the markup) is read from its text, so each of its rules has its declarations
+  // as they were written (raw); node: that <style>, or a stylesheet link of the screen's own (dress). apart: what of them the cascade here
+  // doesn't weigh, or can't read (blind).
+  const FONTS = /^(https?:)?\/\/(fonts\.googleapis\.com|fonts\.bunny\.net|use\.typekit\.net)\//i; // web fonts' own sheets hold faces only: they give a layer no look by themselves
+  const SYSTEMS = /^\/profiles\//; // where a design system's own sheets are, which a screen's head links too
+  function build(asWritten = false) {
+    const out = [], apart = { rules: [], names: [], blind: [] };
     const unread = [];
+    if (asWritten) layerOrder.clear();
     for (const sheet of document.styleSheets) {
       if (sheet.disabled) continue;
-      let rules = null;
-      try { rules = sheet.cssRules; } catch {
+      let rules = null, bodies = [];
+      const owner = asWritten && sheet.ownerNode?.hasAttribute("data-bk-id") ? sheet.ownerNode : null, node = owner && (owner.localName === "style" || !SYSTEMS.test(new URL(sheet.href, document.baseURI).pathname)) ? owner : null;
+      const m = sheet.media && sheet.media.mediaText, from = out.length, beside = apart.rules.length, ctx = { parent: null, layerName: "", media: m ? [m] : [], at: m ? `@media ${m}` : "", ...(node ? { apart: { ...apart, node } } : {}) };
+      if (node?.localName === "style") try {
+        flatten(Array.from(sheet.cssRules).filter((r) => r instanceof CSSImportRule), out, ctx); // a sheet made from a text has none
+        const own = numbered(node.textContent), c = new CSSStyleSheet({ baseURL: document.baseURI }); c.replaceSync(own.text); rules = c.cssRules; bodies = own.bodies;
+      } catch {}
+      if (!rules) try { rules = sheet.cssRules; } catch {
         const text = texts[sheet.href];
-        if (typeof text === "string") { const c = new CSSStyleSheet({ baseURL: sheet.href }); c.replaceSync(text); rules = c.cssRules; }
+        if (typeof text === "string" && (text || !node)) { const c = new CSSStyleSheet({ baseURL: sheet.href }); c.replaceSync(text); rules = c.cssRules; }
       }
-      if (!rules) { if (sheet.href) unread.push(sheet.href); continue; }
-      const m = sheet.media && sheet.media.mediaText;
-      flatten(rules, out, { parent: null, layerName: "", media: m ? [m] : [] });
+      if (!rules) { if (node) apart.blind.push({ node, id: idOf(`link ${sheet.href}`), fonts: FONTS.test(sheet.href) }); else if (sheet.href) unread.push(sheet.href); continue; }
+      flatten(rules, out, ctx);
+      if (node) for (const e of [...out.slice(from), ...apart.rules.slice(beside)]) { e.node = node; e.raw = bodies[e.style.getPropertyValue(NUMBER).trim()] || null; }
     }
     for (const e of out) if (e.layer === undefined) e.layer = Infinity;
-    return { rules: out, unread };
+    return { rules: out, unread, apart };
   }
+
+  // ── A stylesheet's text with a number in each of its rules, so what the browser reads of a rule is matched with its declarations as
+  //    written: the browser writes them its own way (#fff as rgb(…), a shorthand with var() and one of its longhands as nothing).
+  const NUMBER = "--bk-rule";
+  function numbered(css) {
+    const bodies = [], open = []; // open: each block around, its own declarations, or null for an at-rule's
+    const parted = typeof CSSNestedDeclarations !== "undefined"; // what is declared after a rule nested in this one is then a rule of its own
+    let text = "", cur = "", depth = 0, q = null;
+    const body = () => { text += `${NUMBER}:${bodies.length};`; bodies.push([]); return bodies.at(-1); };
+    const end = () => { if (open.at(-1) && cur.trim()) open.at(-1).push(cur.trim()); cur = ""; };
+    for (let i = 0; i < css.length; i++) {
+      const ch = css[i];
+      if (!q && ch === "/" && css[i + 1] === "*") { const at = css.indexOf("*/", i + 2); i = at < 0 ? css.length : at + 1; continue; }
+      if (ch === "\\") { const two = ch + (css[++i] ?? ""); cur += two; text += two; continue; }
+      if (q) { if (ch === q) q = null; }
+      else if (ch === '"' || ch === "'") q = ch;
+      else if (ch === "(" || ch === "[") depth++;
+      else if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
+      else if (!depth && ch === "{") {
+        const head = cur.trim(), holds = head[0] !== "@" || /^@scope\b/i.test(head) || (open.some(Boolean) && /^@(media|supports|container|layer|starting-style)\b/i.test(head));
+        cur = ""; text += "{"; open.push(holds ? body() : null);
+        continue;
+      } else if (!depth && (ch === ";" || ch === "}")) {
+        if (ch === ";" && !open.length && /^\s*@import\b/i.test(cur)) { text = text.slice(0, text.length - cur.length); cur = ""; continue; } // read from the page's own (build)
+        end(); text += ch;
+        if (ch === "}") { open.pop(); if (parted && open.at(-1)) open[open.length - 1] = body(); }
+        continue;
+      }
+      cur += ch; text += ch;
+    }
+    return { text, bodies };
+  }
+
+  // ── What the screen's own styles gave a layer (dress), for a paste into another file (Features 2b, 2026-12-26). The same cascade for
+  //    every property a rule writes, by longhand, as the browser's own reading of a declaration has them.
+  const longhands = new Map(), blank = document.createElement("i").style;
+  function longsOf(prop, value) { // → { longhand: value }, "" where a shorthand holds var(); none for a declaration the browser drops
+    const key = `${prop}:${value}`;
+    if (!longhands.has(key)) {
+      blank.cssText = ""; blank.setProperty(prop, value);
+      longhands.set(key, Object.fromEntries(Array.from(blank).map((p) => [p, blank.getPropertyValue(p).trim()])));
+    }
+    return longhands.get(key);
+  }
+  const asDeclared = (list) => list.map((x) => { const at = x.indexOf(":"), name = x.slice(0, at).trim(), raw = x.slice(at + 1).trim(); return at > 0 && [name.startsWith("--") ? name : name.toLowerCase(), raw.replace(/\s*!\s*important$/i, ""), /!\s*important$/i.test(raw)]; }).filter(Boolean);
+  let sheets = null; // { mine, others, by, apart }: the screen's own rules, the system's, by longhand what declares it, and what stands beside (build)
+  function read() {
+    if (sheets) return sheets;
+    const bars = (r) => !r.node && r.sels[0]?.s === "*" && r.style.length === 1 && r.style[0] === "scrollbar-width"; // Baker's own, which hides scroll bars (frameMarkup): in a frame only, never what a screen has
+    const got = build(true), all = got.rules.filter((r) => !bars(r)), by = new Map(), put = (p, d) => { if (p !== NUMBER) by.get(p)?.push(d) ?? by.set(p, [d]); };
+    for (const r of [...all, ...got.apart.rules]) {
+      r.says = r.node && r.raw ? asDeclared(r.raw) : Array.from(r.style).filter((p) => p !== NUMBER).map((p) => [p, r.style.getPropertyValue(p).trim(), r.style.getPropertyPriority(p) === "important"]);
+      if (r.node) { r.id = idOf([r.at, r.sels.map(({ s }) => s).join(), ...r.says.map((d) => d.join(" "))].join("|")); r.blind = !r.raw && r.says.some(([, v]) => !v); } // blind: a shorthand with var(), not had as written
+      if (!r.aside) r.says.forEach(([p, value, important], i) => { for (const [long, v] of r.node ? Object.entries(longsOf(p, value)) : [[p, value]]) put(long, { r, i, important, value: v, as: [p, value, important] }); });
+    }
+    return (sheets = { mine: all.filter((r) => r.node), others: all.filter((r) => !r.node), by, apart: got.apart });
+  }
+  /** What gives an element a longhand: { r, i, as, value } of a rule, { inline } its own style, or null. key: its place in the cascade. no: the declarations tried on
+   *  it and found not to be in force, passed over; system: of the system's rules only; inline: its own style counts. */
+  const declares = (d, long) => `${d.r.order}|${d.i}|${long}`;
+  function winner(el, long, no = null, system = false, inline = true) {
+    let win = null;
+    for (const d of read().by.get(long) || []) {
+      const s = (system && d.r.node) || no?.has(declares(d, long)) ? null : specOn(el, d.r);
+      if (!s) continue;
+      const key = [d.important ? 1 : 0, 0, d.important ? -d.r.layer : d.r.layer, ...s.spec, d.r.order, d.i];
+      if (!win || cmpKey(key, win.key) > 0) win = { ...d, key, sel: s.sel };
+    }
+    if (inline && el.style && Array.from(el.style).includes(long)) { const important = el.style.getPropertyPriority(long) === "important", key = [important ? 1 : 0, 1, 0, 0, 0, 0, 0, 0]; if (!win || cmpKey(key, win.key) > 0) win = { inline: true, important, value: el.style.getPropertyValue(long).trim(), key }; }
+    return win;
+  }
+  const ANY = ":not(bk-none)"; // what every element is: in the place of a state, so a rule for it can be asked of the element at rest
+  const STATES = /:(?:hover|active|focus-visible|focus-within|focus|visited|target|checked|indeterminate|disabled|enabled|default|valid|invalid|in-range|out-of-range|required|optional|read-only|read-write|placeholder-shown|autofill|open|popover-open|modal|fullscreen)(?![\w-])/gi;
+  const PARTS = /::?(before|after|first-line|first-letter)(?![\w-])|::(marker|placeholder|file-selector-button)(?![\w-])/gi;
+  const bareOf = (s, themed) => (themed ? s.replace(themed, ANY) : s).replace(PARTS, ANY).replace(STATES, ANY); // for the element at rest
+  const themedBy = (theme) => (theme ? new RegExp(`\\[\\s*${theme}\\s*(?:[~|^$*]?=[^\\]]*)?\\]`, "g") : null), fits = (el, s) => { try { return el.matches(s); } catch { return false; } };
+  const ROUNDS = 12; // trials of a look at most
+  const besides = (el, part) => !/^(none|normal|)$/.test(getComputedStyle(el, `::${part}`).content); // whether its ::before or ::after is drawn
+  // A trial: a sheet of its own for a moment, over the screen's. No element is changed, so nothing that watches the page is told (C8), and there
+  // is no transition on the way there or back. rules: its rules' texts; see(taken): what is read under it; taken: whether the browser took each.
+  const STILL = "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; }", OVER = ":not(#bk-1#bk-1#bk-1#bk-1#bk-1)";
+  const ruleOn = (el, says) => `[data-bk-id="${el.getAttribute("data-bk-id")}"]${OVER} { ${says} }`;
+  function under(rules, see) {
+    const was = [...document.adoptedStyleSheets], sheet = new CSSStyleSheet(), taken = rules.map((text) => { try { if (text) sheet.insertRule(text, sheet.cssRules.length); return true; } catch { return false; } });
+    sheet.insertRule(STILL, 0);
+    try { document.adoptedStyleSheets = [...was, sheet]; return see(taken); }
+    finally { sheet.replaceSync(STILL); void document.documentElement.offsetWidth; document.adoptedStyleSheets = was; } // back first, and settled; then the transitions. was: a copy, as the page's own list is live and would hold the trial too
+  }
+  const RELATIVE = /[\d.](?:em|ex|ch|cap|ic|lh|%)(?![\w-])|\b(?:larger|smaller|bolder|lighter)\b/i; // a value that is another one elsewhere
+  const setsOne = (w) => !!w && !/^(inherit|unset)$/i.test(w.value);
+  const NAMES = /\.((?:\\.|[\w-]|[^\x00-\x7f])+)/g, VARS = /var\(\s*(--[\w-]+)/gi;
+  const classesIn = (rules) => new Set(rules.flatMap((r) => r.sels.flatMap(({ s }) => [...s.matchAll(NAMES)].map((m) => m[1].replace(/\\(.)/g, "$1")))));
 
   // ── The cascade for one element and one property: the winning declared value, or null.
   const mq = new Map();
@@ -172,9 +313,27 @@ function tokenResolver() {
   const byProp = new Map(), hits = new WeakMap();
   function rulesFor(prop) {
     let list = byProp.get(prop);
-    if (!list) { const names = [prop, ...(SHORT[prop] || []).map(([s]) => s)]; list = index.rules.filter((r) => names.some((n) => r.style.getPropertyValue(n) !== "")); byProp.set(prop, list); }
+    if (!list) { const names = [prop, ...(SHORT[prop] || []).map(([s]) => s)], flows = flowsOf(prop), has = hasIt(prop); list = index.rules.filter((r) => names.some((n) => r.style.getPropertyValue(n) !== "") || flows?.has(r) || has?.has(r)); byProp.set(prop, list); }
     return list;
   }
+  /** What asking a rule for a property by its name doesn't tell, found in one pass a document. flows: the rules with a side's logical name, by
+   *  what it is of ("padding", "border-color"), so that a rule is matched only for what it may set. has: the rules with a side, a corner or a
+   *  gap, whatever they read for it. vars: every custom property a rule sets. */
+  function looked() {
+    if (index.flows) return index;
+    index.flows = new Map(); index.has = new Map(); index.vars = new Set();
+    const put = (map, key, r) => (map.get(key) || map.set(key, new Set()).get(key)).add(r);
+    for (const r of index.rules) for (let i = 0; i < r.style.length; i++) {
+      const p = r.style[i], kind = logicalKind(p);
+      if (p.startsWith("--")) index.vars.add(p); else if (kind) put(index.flows, kind, r); else if (READ.test(p)) put(index.has, p, r);
+    }
+    // A style that lists nothing: by its text, and which of its declarations counts can't be told (flowIn).
+    for (const r of index.rules) if (!r.style.length) for (const m of r.style.cssText.matchAll(/\b(padding|margin|inset|border)-(?:inline|block)/g)) for (const part of ["", "-color", "-width"]) put(index.flows, m[1] + part, r);
+    return index;
+  }
+  const flowsOf = (prop) => { const s = SIDE_OF[prop]; return s && looked().flows.get(s[0] + s[2]); }, hasIt = (prop) => (READ.test(prop) ? looked().has.get(prop) : null);
+  /** A rule has the property and reads "" for it: a shorthand with a var() gives it, and another part was set after it. A token may be there. */
+  const blankIn = (r, prop) => (hasIt(prop)?.has(r) ? { value: "", unsure: true, important: r.style.getPropertyPriority(prop) === "important", via: prop } : null);
   function specOn(el, r) {
     let m = hits.get(el); if (!m) hits.set(el, (m = new Map()));
     if (m.has(r)) return m.get(r);
@@ -183,31 +342,71 @@ function tokenResolver() {
     m.set(r, best && { spec: best, sel });
     return m.get(r);
   }
-  const valueIn = (style, prop) => {
+  const valueIn = (style, prop, short = SHORT[prop]) => {
     const v = style.getPropertyValue(prop).trim();
     if (v) return { value: v, important: style.getPropertyPriority(prop) === "important", via: prop };
-    for (const [s, pos] of SHORT[prop] || []) { const sv = style.getPropertyValue(s).trim(); if (sv) return { value: sv, important: style.getPropertyPriority(s) === "important", via: s, pos }; }
+    for (const [s, pos] of short || []) { const sv = style.getPropertyValue(s).trim(); if (sv) return { value: sv, important: style.getPropertyPriority(s) === "important", via: s, pos }; }
     return null;
   };
   // A shorthand with var() followed by one of its longhands ("border: 1px solid var(--x); border-style: dashed", Stroke's
   // Dashed) is a value the style object no longer writes out: the shorthand and its other longhands read "". The attribute's
   // own text still says it: its last declaration of the property or of a shorthand of it (2026-12-05, the hex after Dashed).
+  const uncommented = (text) => (text.includes("/*") ? text.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|url\([^"')]*\)|\/\*[\s\S]*?(?:\*\/|$)/gi, (m) => (m.startsWith("/*") ? " " : m)) : text);
+  const taken = (p, value) => value !== "" && CSS.supports(p, value); // what the browser refuses counts for nothing
+  const written = (text) => splitTop(uncommented(String(text || "")), ";").map((x) => { const at = x.indexOf(":"); return at < 0 ? null : [x.slice(0, at).trim().toLowerCase(), x.slice(at + 1).trim()]; }).filter(Boolean);
   const valueInText = (text, prop) => {
-    const names = [prop, ...(SHORT[prop] || []).map(([s]) => s)];
-    const list = splitTop(String(text || ""), ";").map((x) => { const at = x.indexOf(":"); return at < 0 ? null : [x.slice(0, at).trim().toLowerCase(), x.slice(at + 1).trim()]; }).filter(Boolean);
+    const names = [prop, ...(SHORT[prop] || []).map(([s]) => s)], list = written(text);
     for (let i = list.length - 1; i >= 0; i--) {
       const [p, raw] = list[i], k = names.indexOf(p);
       if (k < 0 || !raw) continue;
       const important = /!\s*important$/i.test(raw), value = raw.replace(/!\s*important$/i, "").trim();
+      if (!taken(p, value)) continue;
       return k === 0 ? { value, important, via: prop } : { value, important, via: p, pos: SHORT[prop][k - 1][1] };
     }
     return null;
   };
+  /** The logical name of a side, a corner or a size on an element, by its direction and writing-mode in force, with its shorthands as SHORT has them.
+   *  text-orientation: upright changes nothing, for Chrome and WebKit draw it by the direction (the spec says left to right; both seen 2026-12-26). */
+  function logicalOf(el, [group, at, part]) {
+    const c = getComputedStyle(el), mode = c.writingMode || "", down = /^(vertical|sideways)/.test(mode), back = (c.direction === "rtl") !== (mode === "sideways-lr");
+    const block = down ? (/-lr$/.test(mode) ? [3, 1] : [1, 3]) : [0, 2], inline = down ? (back ? [2, 0] : [0, 2]) : back ? [1, 3] : [3, 1];
+    if (group === "size") return { name: `${part}${(at === 1) === down ? "inline" : "block"}-size`, short: [] };
+    if (group === "corner") { const on = [[0, 3], [0, 1], [2, 1], [2, 3]][at], end = (axis) => (on.includes(axis[0]) ? "start" : "end"); return { name: `border-${end(block)}-${end(inline)}-radius`, short: [] }; } // on: the two sides it is between
+    const axis = block.includes(at) ? "block" : "inline", n = (axis === "block" ? block : inline).indexOf(at), side = `${group}-${axis}-${n ? "end" : "start"}`;
+    return { name: side + part, short: [...(part ? [[side, null], [`${group}-${axis}${part}`, n]] : []), [`${group}-${axis}`, part ? null : n]] };
+  }
+  /** Which declaration of a side counts in a rule that has logical names of its kind: an !important one, else the later of the physical and
+   *  the logical. A style keeps its longhands in the order they count in, a shorthand's too. One it has but reads "" (a shorthand with a
+   *  var(), one of its longhands set after it) can't be told, nor two with no order: unsure, and no token is named (V3). null where none is
+   *  about this side: its physical name is all there is. */
+  function flowIn(style, prop, l) {
+    const at = (p) => { for (let i = style.length - 1; i >= 0; i--) if (style[i] === p) return i; return -1; };
+    const one = (d, p) => { const i = at(p); return d ? { ...d, at: i, whole: d.via === p } : i < 0 ? null : { value: "", unsure: true, important: style.getPropertyPriority(p) === "important", via: p, at: i }; };
+    const b = one(valueIn(style, l.name, l.short), l.name), a = b && one(valueIn(style, prop), prop);
+    if (!a) return b;
+    if (a.important !== b.important) return a.important ? a : b;
+    if (a.at < 0 || b.at < 0) return { ...a, value: "", unsure: true };
+    return a.at > b.at ? a : b;
+  }
+  /** The same in a style attribute's own text, whose order is as written. */
+  function flowInText(text, prop, l) {
+    const pos = new Map([[prop], ...(SHORT[prop] || []), [l.name], ...l.short]);
+    let win = null;
+    for (const [p, raw] of written(text)) {
+      if (!pos.has(p)) continue;
+      const important = /!\s*important$/i.test(raw), value = raw.replace(/!\s*important$/i, "").trim();
+      if (taken(p, value) && (important || !win || !win.important)) win = { value, important, via: p, pos: pos.get(p), whole: p === prop || p === l.name };
+    }
+    return win;
+  }
+  let ownAt = null, ownStyle = null; // a layer's own style, read once an answer for all its sides: its text, and the logical names it has
+  const ownOf = (el) => { if (el !== ownAt) { const flows = new Set(); for (let i = 0; i < el.style.length; i++) if (LOGICAL.test(el.style[i])) flows.add(el.style[i]); ownAt = el; ownStyle = { text: el.getAttribute("style"), flows }; } return ownStyle; };
   function declared(el, prop) {
-    let win = null, key = null;
+    let win = null, key = null, flow = null;
+    const side = SIDE_OF[prop], logical = () => (flow ||= logicalOf(el, side)), list = rulesFor(prop), flows = flowsOf(prop); // logical: asked only where a logical name may count
     const consider = (d, k) => { if (!d) return; if (!win || cmpKey(k, key) > 0) { win = d; key = k; } };
-    for (const r of rulesFor(prop)) { const s = specOn(el, r); if (!s) continue; const d = valueIn(r.style, prop); if (d) consider({ ...d, sel: s.sel }, [d.important ? 1 : 0, 0, d.important ? -r.layer : r.layer, ...s.spec, r.order]); }
-    const d = valueIn(el.style, prop) || valueInText(el.getAttribute("style"), prop);
+    for (const r of list) { const s = specOn(el, r); if (!s) continue; const d = (flows?.has(r) && flowIn(r.style, prop, logical())) || valueIn(r.style, prop) || blankIn(r, prop); if (d) consider({ ...d, sel: s.sel }, [d.important ? 1 : 0, 0, d.important ? -r.layer : r.layer, ...s.spec, r.order]); }
+    const own = side && ownOf(el), d = own && own.flows.size && own.flows.has(logical().name) ? flowInText(own.text, prop, logical()) : valueIn(el.style, prop) || valueInText(side ? own.text : el.getAttribute("style"), prop);
     if (d) consider(d, [d.important ? 1 : 0, 1, 0, 0, 0, 0, 0]);
     // An SVG's fill or stroke may be an attribute (fill="currentColor"): a presentation attribute, which any rule or style beats.
     if (!win && (prop === "fill" || prop === "stroke") && el instanceof SVGElement && el.hasAttribute(prop)) return { value: el.getAttribute(prop).trim(), important: false, via: prop, sel: null, inline: true };
@@ -219,7 +418,7 @@ function tokenResolver() {
   const VAR = /^var\(\s*(--[\w-]+)\s*(?:,\s*([\s\S]*))?\)$/i;
   const fallbackVars = (v) => { const m = VAR.exec(v); if (!m) return []; return [m[1], ...(m[2] ? fallbackVars(m[2].trim()) : [])]; };
   function candidates(d) {
-    if (d.via === d.wanted) return fallbackVars(d.value);
+    if (d.via === d.wanted || d.whole) return fallbackVars(d.value);
     const parts = splitTop(d.value, " ").flatMap((p) => { const s = splitTop(p, "/"); return s.length > 1 ? s.map((x, i) => (i ? { lh: x } : { size: x })) : [p]; });
     if (typeof d.pos === "number") {
       const cut = parts.indexOf("/"), plain = (cut < 0 ? parts : parts.slice(0, cut)).filter((p) => typeof p === "string");
@@ -249,6 +448,40 @@ function tokenResolver() {
     el.setAttribute("style", was ?? ""); if (was === null) el.removeAttribute("style");
     return now === then;
   }
+  const PX = /^-?[\d.]+(?:e[-+]?\d+)?px$/i, ASK = "--bk-lengths"; let askable = false;
+  /** What some lengths ("1rem", "calc(1em * 2)") come to in px on an element, worked out by the browser at one go: a registered property takes
+   *  them as a list, for a moment, and draws nothing. null where it can't (an older WebKit gives the text back): each is then tried. The one
+   *  length more keeps the list longer than the property's own value, so that no transition of the screen's runs from one to the other. */
+  function lengthsOn(el, values) {
+    if (!askable) { askable = true; try { CSS.registerProperty({ name: ASK, syntax: "<length>#", inherits: false, initialValue: "0px" }); } catch {} }
+    const was = el.getAttribute("style");
+    el.style.setProperty(ASK, [...values, "0px"].join(", "), "important");
+    const got = getComputedStyle(el).getPropertyValue(ASK).split(",").map((v) => v.trim());
+    el.setAttribute("style", was ?? ""); if (was === null) el.removeAttribute("style");
+    return got.length === values.length + 1 && got.every((v) => PX.test(v)) ? got.map((v) => parseFloat(v)) : null;
+  }
+  /** The custom properties with a value here, by that value: [{ v, names, px }], px null for what is no length by itself (50%, auto). */
+  function valuesOn(el) {
+    const c = getComputedStyle(el), names = new Set([...system, ...index.vars]), by = new Map();
+    for (let e = el; e; e = e.parentElement) for (let i = 0; i < e.style.length; i++) if (e.style[i].startsWith("--")) names.add(e.style[i]);
+    for (const n of names) { const v = c.getPropertyValue(n).trim(); if (!v) continue; if (!by.has(v)) by.set(v, { v, names: [], px: PX.test(v) ? parseFloat(v) : null }); by.get(v).names.push(n); }
+    const list = [...by.values()], ask = list.filter((x) => x.px === null && CSS.supports("scroll-margin-left", x.v)), px = ask.length ? lengthsOn(el, ask.map((x) => x.v)) : null; // that property takes any length, and nothing else
+    if (px) ask.forEach((x, i) => { x.px = px[i]; });
+    return list;
+  }
+  let values = null; const given = new Map(); // one answer's (of): the values on its layer, and what was found for each value in force
+  /** Where a declaration can't be told, whether a token of the system's gives the value in force: one of its names, or a property of the file's
+   *  own that leads to one. With none there is no token for certain, and it is never answered that one may be there (panel-tokens-rest-ux.md §7).
+   *  Lengths are compared; the rest is tried, and a border's width too, which is drawn in whole pixels. */
+  function someGives(el, prop) {
+    const now = getComputedStyle(el).getPropertyValue(prop).trim(), wide = /^border-.*-width$/.test(prop);
+    const key = `${prop.replace(/^(padding|margin|border)-.*?(-width|-radius)?$/, "$1$2").replace(/^(row|column)-/, "")}|${now}`; // the four sides take a value alike, but a top in % isn't a left in %
+    if (given.has(key)) return given.get(key);
+    const fits = (x) => { if (x.px === null || !PX.test(now)) return x.px === null && gives(el, prop, x.v); const off = Math.abs(x.px - parseFloat(now)); return off < 0.01 || (wide && off < 1 && gives(el, prop, x.v)); };
+    const found = (values ||= valuesOn(el)).some((x) => CSS.supports(prop, x.v) && fits(x) && x.names.some((n) => system.has(n) || chain(el, n).some((m) => system.has(m))));
+    given.set(key, found);
+    return found;
+  }
   // ── --a: var(--b) → [--a, --b, …] as declared where the element is (custom properties inherit).
   function chain(el, name) {
     const names = [name];
@@ -266,6 +499,7 @@ function tokenResolver() {
     for (let e = el, hops = 0; e; e = e.parentElement, hops++) {
       const d = declared(e, prop);
       const kw = d && d.value.toLowerCase();
+      if (d && d.unsure) return { raw: true, unsure: e, from: d.sel };
       if (!d || kw === "inherit" || ((kw === "unset" || kw === "revert" || kw === "revert-layer") && INHERITED.has(prop))) {
         if (INHERITED.has(prop) && e.parentElement) continue;
         return { raw: true, from: d ? kw : "initial" };
@@ -283,26 +517,251 @@ function tokenResolver() {
 
   return {
     /** The texts of the sheets the frame cannot read, by URL: parsed at the next question, never applied. */
-    load(t) { texts = t || {}; index = null; byProp.clear(); },
+    load(t) { texts = t || {}; index = sheets = null; byProp.clear(); },
+    /** The names of the design system's tokens: its own words, told to the frame; nothing more comes out for them (D10). */
+    names(list) { system = new Set(list); },
     /** The sheets it could not read and has no text for: what the shell is asked to send. */
     unread() { if (!index) index = build(); return index.unread; },
     /** { property: value | null } for one element: what it inherits, as the nearest element above it that declares it writes it
      *  (a token stays a token), or null when that is the body or the page itself, or nothing declares it (Create component, Q3). */
     inherited(el, props) {
       if (!index) index = build();
+      ownAt = null;
       const out = {};
       for (const p of props) {
         out[p] = null;
         try {
           for (let e = el.parentElement; e; e = e.parentElement) {
             const d = declared(e, p), kw = d && d.value.toLowerCase();
-            if (!d || kw === "inherit" || kw === "unset" || kw === "revert" || kw === "revert-layer") continue;
+            if (!d || d.unsure || kw === "inherit" || kw === "unset" || kw === "revert" || kw === "revert-layer") continue;
             if (e !== document.body && e !== document.documentElement) out[p] = d.value.slice(0, 200);
             break;
           }
         } catch {}
       }
       return out;
+    },
+    /** What the screen's own styles gave a layer and what is in it (els, by their places in its markup), as another file must be told it:
+     *  { els: { place: { css, vars } }, inherits, classes, rules, lost, left }. css: [[property, value, important, id, longhands]], the
+     *  declarations of the screen's own styles in force, as written, the one that wins last, each with its rule's id (idOf); longhands: those
+     *  it won, only for a shorthand with var() that lost some and is written whole. Not those of a <style> inside the layer, which goes with
+     *  it. inherits: the same for what the layer itself takes from those around it, of props, but not what the system gives; its id is ""
+     *  where the same rule can give another value elsewhere. vars: [[name, value, whose]], each custom property they name with its value
+     *  there; whose: 0 the system's, 1 the screen's. classes: those that only the screen's own styles have a rule for; rules: the ids of those
+     *  rules. lost: [[ids, places, properties]], what can't be written on a layer, by the rules that give it: it stays where those are there too.
+     *  left: some is lost that no rule tells. Each is tried on the live copy, all at once: one that isn't what is drawn is passed over for the
+     *  next one (a @container that isn't in force). Null: it took over time (ms), as what is asked after it waits behind it, or can't be tried.
+     *  The trial is a sheet of its own for a moment, over the screen's: no element is changed, so nothing that watches the page is told, and
+     *  with no transition on the way there or back. It can't be tried on a copy: only what is in the page has values. */
+    dress(root, els, props, theme, time) {
+      if (!document.adoptedStyleSheets) return null;
+      const { mine, others, apart } = read(), out = { els: {}, inherits: [], classes: [], rules: [], lost: [], left: false }, end = performance.now() + time, late = () => performance.now() > end;
+      const live = els.filter(Boolean), placed = new Map(els.map((el, i) => [el, i])), still = document.implementation.createHTMLDocument("").importNode(root, true), alone = [still, ...still.querySelectorAll("*")], twins = new Map([root, ...root.querySelectorAll("*")].map((n, i) => [n, alone[i]]));
+      const goes = (r, el, sel) => { if (!root.contains(r.node)) return false; if (!root.contains(el)) return true; try { return twins.get(el).matches(sel); } catch { return false; } }; // a rule that comes along in the layer, and still means this element there
+      const outside = (x) => !root.contains(x.node), named = apart.names.filter(outside), gone = new Map();
+      const stays = (ids, el = null, of = []) => { const k = ids.join(), g = gone.get(k) || { ids, places: new Set(), props: new Set() }; gone.set(k, g); if (el) g.places.add(placed.get(el)); for (const p of of) g.props.add(p); };
+      const now = (el, longs) => { const c = getComputedStyle(el); return longs.map((p) => c.getPropertyValue(p)); };
+      const called = (p, v, el, longs) => { const text = (/var\(/i.test(v) ? `${v} ${now(el, longs).join(" ")}` : v).toLowerCase(); return named.filter((n) => n.of.test(p) && n.called.test(text)); }; // the screen's own animation, font …
+      const banned = new Map(), refused = []; // by element, what was tried and isn't in force
+      // What is written on one element, the winner last. only: tried, not written: a rule whose condition can't be read here, of the system or going along.
+      const wins = (el) => {
+        const here = mine.filter((r) => specOn(el, r)), win = new Map(), said = [];
+        for (const r of here) for (const [p, v] of r.says) for (const long of Object.keys(longsOf(p, v))) if (!win.has(long)) win.set(long, winner(el, long, banned.get(el)));
+        for (const [long, w] of win) if (w?.r?.unsure && (!w.r.node || goes(w.r, el, w.sel))) { if (w.value) said.push({ key: w.key, r: w.r, i: w.i, d: [long, w.value, w.important], longs: [long], only: true }); else out.left = true; }
+        for (const r of here) {
+          if (goes(r, el, specOn(el, r).sel)) continue;
+          if (r.blind) stays([r.id], el, r.says.map((d) => d[0]));
+          r.says.forEach(([p, v, important], i) => {
+            const longs = Object.entries(longsOf(p, v)), of = ([long]) => win.get(long)?.r === r && win.get(long).i === i, won = longs.filter(of), all = won.map(([long]) => long);
+            if (!won.length) return;
+            const names = called(p, v, el, all);
+            if (names.some((n) => !n.font)) return void stays([r.id, ...names.map((n) => n.id)], el, [p]);
+            for (const n of names) stays([n.id]);
+            const add = (name, value, for_, whole = false) => said.push({ key: win.get(all[0]).key, r, i, d: [name, value, important, r.id, ...(whole ? [for_] : [])], longs: for_ });
+            if (won.length === longs.length) add(p, v, all);
+            else if (won.every(([, value]) => value)) for (const [long, value] of won) add(long, value, [long]);
+            // A shorthand with var() can't be taken apart: whole, when what it lost is written after it.
+            else if (longs.every((x) => { const w = win.get(x[0]); return of(x) || w?.inline || (w?.r?.node && !goes(w.r, el, w.sel)); })) add(p, v, all, true);
+            else stays([r.id], el, [p]);
+          });
+        }
+        return said.sort((a, b) => cmpKey(a.key, b.key));
+      };
+      // The trial: for each declaration, those of its longhands that change with it.
+      const tried = (list) => {
+        const seen = () => list.map(([el, said]) => said.map((s) => now(el, s.longs))), before = seen();
+        return under(list.map(([el, said]) => (said.length ? ruleOn(el, said.map((s) => `${s.d[0]}: ${s.d[1]}${s.d[2] ? " !important" : ""};`).join(" ")) : "")), (taken) => {
+          const after = seen();
+          return list.map(([, said], i) => said.map((s, k) => s.longs.filter((p, x) => !taken[i] || (!/^transition/.test(p) && before[i][k][x] !== after[i][k][x]))));
+        });
+      };
+      let work = [];
+      for (const el of live) { if (late()) return null; const said = wins(el); if (said.length) work.push([el, said]); }
+      for (let round = 1; work.length; round++) {
+        if (late()) return null;
+        const wrong = tried(work), bad = new Set(work.filter((_, i) => wrong[i].some((l) => l.length)).map(([el]) => el));
+        if (!bad.size) break;
+        work = work.map(([el, said], i) => {
+          if (!bad.has(el)) return [el, said];
+          if (round === ROUNDS) { out.left = true; return [el, said.filter((_, k) => !wrong[i][k].length)]; }
+          for (let e = el.parentElement; e; e = e.parentElement) if (bad.has(e)) return [el, said]; // the one around it changes what this one takes from there
+          if (!banned.has(el)) banned.set(el, new Set());
+          said.forEach((s, k) => { for (const long of wrong[i][k]) { banned.get(el).add(declares(s, long)); if (!s.r.unsure) refused.push([el, long]); else if (!s.only) stays([s.r.id], el, [long]); } });
+          return [el, wins(el)];
+        });
+        if (round === ROUNDS) break;
+      }
+      const given = new Map(work);
+      if (refused.some(([el, long]) => !given.get(el).some((s) => s.longs.includes(long)))) out.left = true;
+      // What the layer takes from those around it. A size in em, or a font: with var(), is its value there.
+      for (const p of props) {
+        if (setsOne(winner(root, p, banned.get(root)))) continue;
+        for (let e = root.parentElement; e; e = e.parentElement) {
+          const w = winner(e, p);
+          if (!setsOne(w)) continue;
+          if (!w.inline && (!w.r.node || goes(w.r, e, w.sel))) break; // the system's, or it comes along
+          const d = w.inline ? valueInText(e.getAttribute("style"), p) : null, raw = w.inline ? (d?.via === p ? d.value : w.value) : w.as[0] === p ? w.as[1] : w.value;
+          for (const n of raw ? called(p, raw, root, [p]) : []) stays([n.id]);
+          const value = raw && !tried([[root, [{ d: [p, raw, false], longs: [p] }]]])[0][0].length ? raw : getComputedStyle(root).getPropertyValue(p).trim();
+          if (value) out.inherits.push([p, value, false, w.inline || w.r.unsure || value !== raw || RELATIVE.test(raw) ? "" : w.r.id]);
+          break;
+        }
+      }
+      const rem = winner(document.documentElement, "font-size")?.r; // the screen's own size of a rem stays with it
+      const whose = (el, name) => {
+        for (let e = el; e; e = e.parentElement) {
+          const w = winner(e, name, banned.get(e)), inside = root.contains(e);
+          if (w) return w.inline ? (inside ? 2 : e === document.documentElement ? 0 : 1) : !w.r.node ? 0 : goes(w.r, e, w.sel) || inside ? 2 : 1;
+        }
+        return 0;
+      };
+      els.forEach((el, i) => {
+        if (!el) return;
+        const css = (given.get(el) || []).filter((s) => !s.only).map((s) => s.d), text = [...css.map((d) => d[1]), ...(el === root ? out.inherits.map((d) => d[1]) : []), ...[...el.attributes].map((a) => a.value), el.localName === "style" ? el.textContent : ""].join("\n"), vars = [];
+        if (rem?.node && /[\d.]rem\b/.test(css.map((d) => d[1]).join(" "))) stays([rem.id]);
+        for (const name of new Set([...text.matchAll(VARS)].map((m) => m[1]))) { const value = getComputedStyle(el).getPropertyValue(name).trim(), of = value ? whose(el, name) : 2; if (of < 2) vars.push([name, value, of]); } // 2: it is in the layer itself, or nowhere
+        if (css.length || vars.length) out.els[i] = { css, vars };
+      });
+      const theirs = [...mine, ...apart.rules], own = theirs.filter(outside), known = classesIn([...others, ...theirs.filter((r) => !outside(r))]), only = classesIn(own);
+      out.classes = [...new Set(live.flatMap((el) => [...el.classList]))].filter((c) => only.has(c) && !known.has(c));
+      out.rules = [...new Set(own.filter((r) => { const has = classesIn([r]); return out.classes.some((c) => has.has(c)); }).map((r) => r.id))];
+      // What a layer's own style can't hold: a state, a part drawn before or after it, another width or theme, a scope.
+      const themed = themedBy(theme);
+      const drawn = (el, part) => (/^(before|after)$/.test(part) ? besides(el, part) : part === "placeholder" ? el.hasAttribute("placeholder") : part === "marker" ? getComputedStyle(el).display === "list-item" : part === "file-selector-button" ? el.type === "file" : true);
+      for (const r of own) {
+        const on = !r.aside && mediaOk(r.media), sels = r.sels.map(({ s }) => ({ s, part: [...s.matchAll(PARTS)].map((m) => (m[1] || m[2]).toLowerCase())[0], bare: bareOf(s, themed) })).filter(({ s, bare }) => !on || bare !== s);
+        if (!sels.length) continue;
+        if (late()) return null;
+        for (const el of live) if ((!r.within || fits(el, r.within)) && sels.some(({ s, part, bare }) => !(on && !part && fits(el, s)) && fits(el, bare) && (!part || drawn(el, part)))) stays([r.id], el, r.says.map((d) => d[0]));
+      }
+      for (const b of apart.blind.filter(outside)) stays([b.id]);
+      out.lost = [...gone.values()].map((g) => [g.ids, [...g.places], [...g.props]]);
+      return out;
+    },
+    /** What this screen has, where el is, of what layers from another file had: { names: { name: its value here }, layers }, for each layer asked
+     *  (clip-files.js, askedOf) { off, els, inherits, lost }: off: its classes a rule here is for that isn't one of that file's; and by their
+     *  places in what was asked, the declarations the same rule gives it here, in force, so nothing need be written, and what is lost elsewhere
+     *  that this screen has by the same rules. Each is judged on a copy of this document out of the page, the layer in its place in it. No el:
+     *  only what the system has, not this screen's own styles. */
+    knows(el, names, layers, theme) {
+      const { mine, others, apart, by } = read(), own = [...mine, ...apart.rules], themed = themedBy(theme), at = getComputedStyle(el || document.body), out = { names: {}, layers: [] };
+      const system = (n, deep = 0) => { const w = [document.body, document.documentElement].map((e) => winner(e, n, null, true)).find(Boolean); return w && deep < 8 ? w.value.replace(/var\(\s*(--[\w-]+)\s*(?:,[^()]*)?\)/gi, (all, x) => system(x, deep + 1) || all) : ""; };
+      for (const n of names) { const v = !el && (by.get(n) || []).some((d) => d.r.node) ? system(n) : at.getPropertyValue(n).trim(); if (v) out.names[n] = v; }
+      const forClass = new Map(), byId = new Map(), ids = new Set([...apart.names, ...apart.blind].map((x) => x.id));
+      for (const r of el ? [...others, ...own] : others) for (const c of classesIn([r])) forClass.get(c)?.push(r) ?? forClass.set(c, [r]);
+      for (const r of own) byId.get(r.id)?.push(r) ?? byId.set(r.id, [r]);
+      const doc = el && document.implementation.createHTMLDocument("");
+      if (doc) doc.documentElement.replaceWith(doc.importNode(document.documentElement, true));
+      const into = doc?.querySelector(`[data-bk-id="${el.getAttribute("data-bk-id")}"]`), box = doc?.createElement("template"), same = (w, id) => !!id && !!w?.r?.node && w.r.id === id;
+      for (const l of layers) {
+        const one = { off: l.classes.filter((c) => (forClass.get(c) || []).some((r) => !r.node || !l.rules.includes(r.id))), els: {}, inherits: [], lost: [] };
+        out.layers.push(one);
+        if (!into) continue;
+        box.innerHTML = l.html;
+        const twin = box.content.firstElementChild, all = twin ? [twin, ...twin.querySelectorAll("*")] : [];
+        if (all.length !== l.count || !all.length || all.some((n) => n.localName === "style")) continue; // a <style> that comes along may beat a rule here
+        into.append(twin);
+        for (const n of all) for (const c of one.off) n.classList.remove(c);
+        const over = new Set(l.lost.flatMap(([rules]) => rules.flatMap((id) => byId.get(id) || [])).filter((r) => r.unsure).flatMap((r) => r.says.flatMap(([p, v], i) => Object.keys(longsOf(p, v)).map((long) => declares({ r, i }, long))))); // a @container that wasn't in force there: here it is this screen's to say
+        for (const [i, css] of Object.entries(l.els)) one.els[i] = css.flatMap(([p, v, , id, longs = Object.keys(longsOf(p, v))], k) => (longs.length && longs.every((x) => same(winner(all[i], x, over), id)) ? [k] : []));
+        one.inherits = l.inherits.flatMap(([p, , , id], k) => {
+          let w = winner(twin, p);
+          if (!id || setsOne(w)) return [];
+          for (let e = el; e && !setsOne(w); e = e.parentElement) w = winner(e, p);
+          return same(w, id) ? [k] : [];
+        });
+        const near = (r, n) => (!r.within || fits(n, r.within)) && r.sels.some(({ s }) => fits(n, bareOf(s, themed)));
+        one.lost = l.lost.flatMap(([rules, places], k) => (rules.every((id) => ids.has(id) || (byId.has(id) && places.every((i) => byId.get(id).some((r) => near(r, all[i]))))) ? [k] : []));
+        twin.remove();
+      }
+      return out;
+    },
+    /** Whether this screen's own styles change how a layer just pasted here looks where nothing of its old screen decides it (§2.11): true, false,
+     *  or null, not told. gave: the ids of the rules that gave it its look there, no news here; props: what is inherited, which counts only where
+     *  there is text. Each other declaration of them in force is tried without them, on the layer alone, as dress tries: with the value it would
+     *  have; then so is what reaches the layer from those around it, their own style too. At rest: no state, nothing that doesn't show. What isn't
+     *  tried by then (time, ms) isn't told. */
+    restyled(root, gave, props, time) {
+      if (!document.adoptedStyleSheets) return null;
+      const { mine, apart } = read(), end = performance.now() + time, news = (r) => !gave.includes(r.id) && !root.contains(r.node), others = mine.filter(news), beside = apart.rules.filter(news), no = new Set();
+      for (const r of others) r.says.forEach(([p, v], i) => { for (const long of Object.keys(longsOf(p, v))) no.add(declares({ r, i }, long)); });
+      const theirs = (w, p) => !!w?.r && no.has(declares(w, p)), now = (el, p) => getComputedStyle(el).getPropertyValue(p).trim(), on = (el, s) => fits(el, s.replace(PARTS, ANY));
+      // Font smoothing is one: every reset sets it, and no designer means it as a look (coordinator, 2026-12-26).
+      const UNSEEN = /^(--|cursor$|pointer-events$|(-webkit-)?user-select$|transition|-webkit-tap-highlight-color$|scroll-behavior$|will-change$|touch-action$|-webkit-font-smoothing$|-moz-osx-font-smoothing$)/, size = (el) => { const b = el.getBoundingClientRect(); return `${b.width} ${b.height}`; };
+      const text = (el, p) => [el, ...el.querySelectorAll("*")].filter((n) => (p === "color" && n.localName === "svg") || /^(input|textarea|select)$/.test(n.localName) || (!/^(style|script)$/.test(n.localName) && [...n.childNodes].some((c) => c.nodeType === 3 && c.data.trim())));
+      // Where a property is read: nowhere on an element where it draws nothing, for want of another one (a border's colour with no width or no style).
+      const off = (el, p) => /^(none|hidden|)$/.test(now(el, p)), lined = (el, of) => !off(el, `${of}-style`) && parseFloat(now(el, `${of}-width`)) > 0;
+      const readOn = (el, p) => {
+        const of = /^(border-(?:top|right|bottom|left|(?:block|inline)-(?:start|end))|outline|column-rule)-(?:width|style|color|offset)$/.exec(p)?.[1];
+        if (of) return lined(el, of) ? [el] : [];
+        if (/^list-style-/.test(p)) return [el, ...el.querySelectorAll("li, summary")].filter((n) => now(n, "display") === "list-item" && (!off(n, "list-style-type") || !off(n, "list-style-image")));
+        if (/^text-(decoration-(color|style|thickness|skip-ink)|underline-(offset|position))$/.test(p)) return [el, ...el.querySelectorAll("*")].filter((n) => !off(n, "text-decoration-line"));
+        const by = /^border-image-(?!source)/.test(p) ? "border-image-source" : /^background-(position|size|repeat|attachment|origin)/.test(p) ? "background-image" : "";
+        return by && off(el, by) ? [] : [el];
+      };
+      // Whether one of [element, property, value] shows with that value otherwise than it does. as: what the element itself is held to instead.
+      const differ = (list) => {
+        const see = () => list.map(([el, p, , as]) => (as !== undefined ? now(el, p) : p === "box-sizing" ? size(el) : (props.includes(p) ? text(el, p) : readOn(el, p)).map((n) => now(n, p)).join("|"))), late = performance.now() > end, before = late ? null : see();
+        if (late && list.length) unsure = true;
+        return !late && !!list.length && under(list.map(([el, p, v]) => ruleOn(el, `${p}: ${v} !important;`)), () => see().some((v, i) => v !== (list[i][3] ?? before[i])));
+      };
+      const attr = (el, p) => { const v = el.getAttribute(p) || ""; return /^(width|height)$/.test(p) && /^\d+$/.test(v) ? `${v}px` : el instanceof SVGElement ? v : ""; }; // <img width="20">: any rule beats it
+      const list = [];
+      let unsure = apart.blind.some((b) => news(b) && !b.fonts);
+      for (const el of [root, ...root.querySelectorAll("[data-bk-id]")]) {
+        if (performance.now() > end) return null;
+        const here = others.filter((r) => specOn(el, r));
+        if (here.some((r) => r.blind) || beside.some((r) => mediaOk(r.media) && (!r.within || fits(el, r.within)) && r.sels.some(({ s }) => on(el, s)))) unsure = true;
+        for (const part of ["before", "after"]) if (besides(el, part) && others.some((r) => mediaOk(r.media) && r.says.some(([p]) => p === "content") && r.sels.some(({ s }) => new RegExp(`::?${part}(?![\\w-])`).test(s) && on(el, s)))) return true;
+        for (const p of new Set(here.flatMap((r) => r.says.flatMap(([p, v]) => Object.keys(longsOf(p, v)))))) {
+          const w = !UNSEEN.test(p) && winner(el, p);
+          if (!w || !theirs(w, p)) continue;
+          const s = winner(el, p, no), v = s ? s.value : attr(el, p) || "revert"; // revert: as the browser has it
+          if (/^animation/.test(p)) { if (p === "animation-name" && now(el, p) !== "none" && v !== w.value) return true; continue; } // never tried: it would start again
+          if (!v || s?.r?.unsure || (w.important && w.r.layer !== Infinity)) unsure = true; else list.push([el, p, v]); // an !important one of a @layer beats the trial
+        }
+      }
+      if (differ(list)) return true;
+      // What those around it would hand down without this screen's own styles and theirs: null, it can't be told.
+      const without = (p) => {
+        for (let e = root.parentElement; e; e = e.parentElement) {
+          const w = winner(e, p, no, false, false);
+          if (setsOne(w)) return w.r.unsure || !w.value || RELATIVE.test(w.value) ? null : w.value;
+          if (p !== "line-height" && e.parentElement && !setsOne(winner(e, p)) && now(e, p) !== now(e.parentElement, p)) return now(e, p); // the browser's own, a heading's
+        }
+        return "initial";
+      };
+      const down = [];
+      for (const p of props) {
+        let w = null;
+        for (let e = root.parentElement; e && !setsOne(w); e = e.parentElement) w = winner(e, p);
+        if (setsOne(winner(root, p, no)) || !setsOne(w) || !(w.inline || theirs(w, p)) || !text(root, p).length) continue;
+        const v = without(p), up = now(root.parentElement, p);
+        if (v === null) unsure = true;
+        else if (!differ([[root, p, "inherit", now(root, p)]])) down.push([root, p, v]);
+        else if (p === "font-size") down.push([root, p, v, up]); // a heading's is a share of what is around it
+      }
+      return differ(down) || (unsure ? null : false);
     },
     /** { property: value | null } for one element: what its winning declaration writes, as written (a token stays a token, a %
      *  stays %), or null when nothing in its sheets or its own style declares it (an auto width is then not written). A longhand
@@ -326,11 +785,13 @@ function tokenResolver() {
       return out;
     },
     /** { property: { names, from } | null } for one element: the chain of custom properties the winning declaration uses. A shadow
-     *  that isn't one token but has one in it: no names, and its text as written (TEXTS). */
-    of(el, props) {
+     *  that isn't one token but has one in it: no names, and its text as written (TEXTS). A value whose declaration can't be
+     *  told (flowIn, blankIn): no names and no text, a token may be there. */
+    of(el, props, may = true) {
       if (!index) index = build();
+      ownAt = null; values = null; given.clear();
       const out = {};
-      for (const p of props) { let r = null; try { r = resolve(el, LONG[p] || p); } catch {} out[p] = r && r.names ? r : null; }
+      for (const p of props) { out[p] = null; try { const l = LONG[p] || p, r = resolve(el, l); if (r.names) out[p] = r; else if (r.unsure && may && READ.test(l) && someGives(r.unsure, l)) out[p] = { names: [], from: r.from }; } catch {} }
       return out;
     },
   };
@@ -1391,10 +1852,13 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
       // touches the screen (C8), and never by inspect. Tried on a copy, with the layer's own style and not a drag's preview, put in at the
       // end and taken out again before anything is drawn, the parent's style as it was. Its fields go without their name: a second radio
       // with one would clear the screen's own. The write draws the screen anew, so what an element's own code did on the copy goes with it.
-      const el = find(m.id), into = find(m.into);
+      // html: the layer's own markup, for one dragged here from another screen, which this document hasn't.
+      const box = m.html ? document.createElement("template") : null;
+      if (box) box.innerHTML = m.html;
+      const el = box ? document.importNode(box.content, true).firstElementChild : find(m.id), into = find(m.into);
       let values = null;
       if (el && into && !el.contains(into)) {
-        const copy = el.cloneNode(true), was = into.getAttribute("style");
+        const copy = box ? el : el.cloneNode(true), was = into.getAttribute("style");
         for (const n of [copy, ...copy.querySelectorAll("[name], [autofocus]")]) { n.removeAttribute("name"); n.removeAttribute("autofocus"); }
         try {
           copy.setAttribute("style", m.style || "");
@@ -1420,17 +1884,24 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
       const faces = [];
       for (const f of document.fonts) { if (faces.length >= 64) break; faces.push([f.family, f.weight, f.style]); }
       send({ type: "fonts", seq: m.seq, faces });
+    } else if (m.type === "ground") {
+      // What this page paints behind everything: the root's colour, or else its body's, as a browser takes it ("" for none), and the colour scheme
+      // it is made in: "light", "dark", or "" where it follows the reader's. Read only (C8).
+      const colour = (el) => { const c = el ? getComputedStyle(el).backgroundColor : ""; return /^transparent$|^rgba\(.*,\s*0\)$/.test(c) ? "" : c; };
+      const own = getComputedStyle(document.documentElement).colorScheme, said = !own || own === "normal" ? document.querySelector('meta[name="color-scheme"]')?.content || "" : own;
+      send({ type: "ground", seq: m.seq, color: colour(document.documentElement) || colour(document.body), scheme: !/\bdark\b/.test(said) ? "light" : /\blight\b/.test(said) ? "" : "dark" });
     } else if (m.type === "tokens") {
       // Which token each property of one layer uses (tokenResolver), and, with m.colors, of every colour drawn in it and inside
       // it, as the inspect message lists them. The sheets' texts come with the first question of a document; without them it
       // answers need, with the sheets it could not read.
       if (m.sheets && typeof m.sheets === "object") tokens.load(m.sheets);
+      if (Array.isArray(m.names)) tokens.names(m.names);
       const el = find(m.id), unread = tokens.unread();
       if (!el || unread.length) return send({ type: "tokens", seq: m.seq, values: null, need: unread.slice(0, 20) });
       const values = tokens.of(el, m.props || []), colors = [];
       if (m.colors) for (const node of [el, ...el.querySelectorAll("[data-bk-id]")].slice(0, 300)) {
-        const named = tokens.of(node, ["color", "background-color", "border-color", "fill", "stroke"]);
-        for (const [prop, r] of Object.entries(named)) if (r) colors.push([node.getAttribute("data-bk-id") || addr(node), prop, r.names]); // a drawn part's own colours by its address (C15)
+        const named = tokens.of(node, ["color", "background-color", "border-color", "fill", "stroke"], false); // only those that name one
+        for (const [prop, r] of Object.entries(named)) if (r?.names.length) colors.push([node.getAttribute("data-bk-id") || addr(node), prop, r.names]); // a drawn part's own colours by its address (C15)
         if (colors.length >= 400) break;
       }
       send({ type: "tokens", seq: m.seq, values, colors, need: [] });
@@ -1440,6 +1911,31 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
       const el = find(m.id), unread = tokens.unread();
       if (!el || unread.length) return send({ type: "inherited", seq: m.seq, values: null, need: unread.slice(0, 20) });
       send({ type: "inherited", seq: m.seq, values: tokens.inherited(el, m.props || []), need: [] });
+    } else if (m.type === "dress") {
+      // What the screen's own styles gave a layer, for a paste into another file (tokenResolver, dress). ids: its elements, in its markup's order.
+      if (m.sheets && typeof m.sheets === "object") tokens.load(m.sheets);
+      const el = find(m.id), unread = tokens.unread();
+      if (!el || unread.length) return send({ type: "dress", seq: m.seq, made: null, need: unread.slice(0, 20) });
+      const by = new Map([el, ...el.querySelectorAll("[data-bk-id]")].map((n) => [n.getAttribute("data-bk-id"), n]));
+      let made = null;
+      try { made = tokens.dress(el, m.ids.map((id) => by.get(id) || null), m.props || [], m.theme || "", m.time); } catch {}
+      send({ type: "dress", seq: m.seq, made, need: [] });
+    } else if (m.type === "knows") {
+      // What this screen has of what a layer from another file had, where it goes (tokenResolver, knows).
+      if (m.sheets && typeof m.sheets === "object") tokens.load(m.sheets);
+      const el = m.id ? find(m.id) : null, unread = tokens.unread();
+      if ((m.id && !el) || unread.length) return send({ type: "knows", seq: m.seq, made: null, need: unread.slice(0, 20) });
+      let made = null;
+      try { made = tokens.knows(el, m.names || [], m.layers || [], m.theme || ""); } catch {}
+      send({ type: "knows", seq: m.seq, made, need: [] });
+    } else if (m.type === "restyled") {
+      // Whether this screen's own styles change how a layer just pasted looks (tokenResolver, restyled).
+      if (m.sheets && typeof m.sheets === "object") tokens.load(m.sheets);
+      const el = find(m.id), unread = tokens.unread();
+      if (!el || unread.length) return send({ type: "restyled", seq: m.seq, made: null, need: unread.slice(0, 20) });
+      let changed = null;
+      try { changed = tokens.restyled(el, m.gave || [], m.props || [], m.time); } catch {}
+      send({ type: "restyled", seq: m.seq, made: { changed }, need: [] });
     } else if (m.type === "written") {
       // What one layer's own CSS in force writes, as written (tokens.written): “Use on” a labelled placeholder keeps a size as written.
       if (m.sheets && typeof m.sheets === "object") tokens.load(m.sheets);
@@ -1519,11 +2015,19 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
         el.setAttribute("style", was ?? ""); if (was === null) el.removeAttribute("style");
         return on;
       })();
+      // Whether something around it turns, flips or scales it: a px it is moved by is then no px on the screen (canvas.js, went).
+      const askew = (() => {
+        for (let n = par; n; n = n.parentElement) {
+          const c = getComputedStyle(n);
+          if (["rotate", "scale"].some((p) => !/^(none|1)?$/.test(c.getPropertyValue(p))) || !/^(none|matrix\(1, 0, 0, 1, .*\))?$/.test(c.transform) || !/^(1|normal)?$/.test(c.zoom ?? "")) return true;
+        }
+        return false;
+      })();
       // A layer that sizes its content box: what its padding and border add, so a size typed for the drawn box can be written for it.
       const edge = (a, b) => (cs.boxSizing === "content-box" ? ["padding", "border"].reduce((n, k) => n + (parseFloat(cs.getPropertyValue(k === "border" ? `border-${a}-width` : `padding-${a}`)) || 0) + (parseFloat(cs.getPropertyValue(k === "border" ? `border-${b}-width` : `padding-${b}`)) || 0), 0) : 0);
       send({ type: "inspect", seq: m.seq, data: { x: o.x - pr.x - (par ? par.clientLeft : 0), y: o.y - pr.y - (par ? par.clientTop : 0), w: o.width, h: o.height, bx: edge("left", "right"), by: edge("top", "bottom"),
         pw: par ? par.clientWidth : 0, ph: par ? par.clientHeight : 0, parentPosition: pcs ? pcs.position : "static", cH: abs ? anchor("left", "right") : "start", cV: abs ? anchor("top", "bottom") : "start",
-        parent: pcs ? (flex ? (row ? "row" : "column") : grid ? "grid" : "block") : "none", position: cs.position, sizeW: sized(true), marginAuto, sizeH: sized(false), colors, classStroke } });
+        parent: pcs ? (flex ? (row ? "row" : "column") : grid ? "grid" : "block") : "none", position: cs.position, askew, sizeW: sized(true), marginAuto, sizeH: sized(false), colors, classStroke } });
     } else if (m.type === "measure") {
       // What a design system's own render checks would measure ("what the eye can't"), driven by
       // the profile's settings in m.cfg, with the id of the element each measurement is about.
@@ -1702,6 +2206,7 @@ const BLOCK_NEAR = 1000, BLOCK_BATCH = 400, BLOCK_AGAIN = 10000;
 function blockWatch({ now, later, redraw, tell, reload }) {
   let loads = [], refusals = [], others = [], batch = null;
   const redrawnAt = new WeakMap(); // frame → when it was last drawn again
+  const nettedAt = new WeakMap(); // frame → the same, when the net drew it (mayNet)
   const kinds = new Map(); // kind → the frames of its batch still open
   const tellKind = (kind, frame) => {
     if (!kinds.has(kind)) { const frames = new Set(); kinds.set(kind, frames); later(() => { kinds.delete(kind); tell({ frames: [...frames], unnamed: false, kind }); }, BLOCK_BATCH); }
@@ -1743,6 +2248,14 @@ function blockWatch({ now, later, redraw, tell, reload }) {
     },
     /** Baker drew the frame again for its own reasons while it was stuck: its 10 s start now. */
     drawn(frame) { redrawnAt.set(frame, now()); },
+    /** May the net draw the frame again (net)? Not in the 10 s of a screen that left or reloaded. The net's redraw counts as the frame's one
+     *  in 10 s for those; for the net itself it doesn't, or a second burst of redraws within them would leave the frame as it is. */
+    mayNet(frame) {
+      const at = now(), last = redrawnAt.get(frame);
+      if (last !== undefined && last !== nettedAt.get(frame) && at - last < BLOCK_AGAIN) return false;
+      redrawnAt.set(frame, at); nettedAt.set(frame, at);
+      return true;
+    },
     /** The frame's screen loaded itself again: its one redraw in 10 s, or a loop (reload(frame, false), and told). */
     reloaded(frame) {
       const at = now(), last = redrawnAt.get(frame), again = last === undefined || at - last >= BLOCK_AGAIN;
@@ -1769,7 +2282,7 @@ function blockWatch({ now, later, redraw, tell, reload }) {
 // made (under its inert holder) or no longer in the page is neither drawn again nor told: its question times out as before. A
 // frame in a view not on show (the canvas behind a design system's page, a dashboard thumbnail behind a file) is drawn again
 // but not told: each view speaks only for its own frames.
-const blockSide = { before: () => false, told: () => {}, stuck: () => {} };
+const blockSide = { before: () => false, told: () => {}, stuck: () => {}, busy: () => false }; // busy: a layer is being dragged live: the net waits (net)
 const gone = (frame) => !frame.iframe.isConnected || !!frame.iframe.closest("[inert]");
 const unseen = (frame) => gone(frame) || !frame.iframe.getClientRects().length;
 const screenFrames = new WeakSet(); // the iframes createFrame made
@@ -1879,6 +2392,38 @@ function drawingUntilLoad(frame) {
   frame.drawing = done;
   done.then(() => { if (frame.drawing === done) { frame.drawing = null; if (!frame.parked) { checkLater(frame); drawnHook?.(frame); } } }); // the latest document is in: its check is due, and its drawn parts are read again (C15); a parked frame's page has neither
 }
+// The net: a document has loaded and the frame's own token has said no "ready" in 0.9 s, so the frame shows some other
+// document and can't be asked. It is drawn again from its source, once: the drawing the net makes has no net of its own, so
+// nothing loops. Measured in WebKit (2026-12-26, check-frame-ready.mjs, 3 rounds): 12 frames redrawn together 12 times 33 ms apart left 3, 1 and
+// 1 of them on the burst's first picture and never answering; with the net none, and it acted 7 times there. Never seen in Chrome.
+// "ready" is said from the head, before the screen is parsed (probe), so a slow screen has said it long before its load. While a text is
+// edited in the frame, a layer is dragged live (blockSide.busy: its preview is only in the document), or within the 10 s of a screen
+// that left or reloaded (L3, mayNet), it looks again 0.9 s later instead. Not in Play and focus (onGo), nor once it was drawn again
+// meanwhile (that one's load has a net); nor a frame stuck or parked (its card is the rule there), let go or out of the page; nor one
+// made with another design system or device than the one in use now (frameCurrent: a dashboard thumbnail, made while the editor's was put
+// aside), which would be drawn again with the wrong one. Nothing is written (C8).
+// The 0.9 s is time the page could have heard an answer in: nine looks 100 ms apart, and one that comes over 50 ms late doesn't count,
+// since the page was busy and the "ready" may wait behind it. With 12 screens of 60 KB and an arrow held (WebKit, 2026-12-26,
+// check-frame-real.mjs) one timer of 1 s came 242 to 4911 ms late, 7 times, and the frame's own "ready" 1 to 40 ms after it. A
+// newer drawing starts the count again, at its load. Nothing the page can hear tells a stuck frame from a slow one for sure: in both
+// an older document has said "ready" and loaded, while the newer one is on its way or lost.
+// The order the two came in did differ, in the 24 cases logged (9 stuck, 15 slow); why isn't known, so nothing rests on it.
+// Nine and not ten: a question asked while the frame was being drawn gives up 1 s after the load (ask), and ten looks end just after that. The
+// net has to come first, so that the question is asked again of the new document (renderFrame). On a busy page it can still come after.
+function net(frame, looks = 9) {
+  clearTimeout(frame.net);
+  const token = frame.token, due = performance.now() + 100;
+  frame.net = setTimeout(() => {
+    if (frame.token !== token || frame.ready?.token === token || frame.netted === token) return;
+    if (performance.now() - due > 50) return net(frame, looks);
+    if (looks > 1) return net(frame, looks - 1);
+    if (frame.onGo || frame.stuck || frame.parked || frame.letGo || gone(frame) || !frameCurrent(frame)) return;
+    if (frame.onText || blockSide.busy() || !blocks.mayNet(frame)) return net(frame);
+    window.__framesNetted = (window.__framesNetted || 0) + 1; // counted so the checks can see it
+    renderFrame(frame);
+    frame.netted = frame.token;
+  }, 100);
+}
 let unloadHook = null; // the page's (onFrameUnloaded)
 // The parts a design system's script draws (C15): the page reads them each time a frame's document is in (onFrameDrawn).
 let drawnHook = null;
@@ -1898,11 +2443,14 @@ export function createFrame(screen, theme) {
   iframe.setAttribute("scrolling", "no"); // a screen is a picture on the canvas: the wheel over it moves the canvas (WebKit hands the wheel to a frame that can scroll, even one that takes no pointer)
   iframe.title = `${screen.file} (${theme})`;
   const token = crypto.randomUUID();
-  const frame = { screen, theme, iframe, token, made: madeWith() };
+  // renders: how often it was drawn again, a number from the start: canvas.js reckons with it (went), and an arrow held is often the first thing that
+  // draws a frame again.
+  const frame = { screen, theme, iframe, token, made: madeWith(), renders: 0 };
   byToken.set(token, frame);
   iframe.addEventListener("load", () => live.set(iframe.contentWindow, frame));
   const watch = watchBlocks(iframe);
   iframe.addEventListener("load", () => { if (!frame.drawing && !frame.parked) watch.loaded(frame); }); // a load Baker did not cause: before drawingUntilLoad's own listener, so its drawing is still set; a parked page's is Baker's
+  iframe.addEventListener("load", () => net(frame));
   drawingUntilLoad(frame);
   // Until its document's probe says "ready", a frame takes no pointer, so a drag from outside never lands on a document with no
   // probe (the blank one before the screen's, which the page can't reach: the frame is sandboxed) and opens in Baker's window
@@ -2039,6 +2587,7 @@ export function play(frame, onGo, { onMiss = null, onScrolled = null, onEscape =
 export function destroyFrame(frame) {
   frame.heldTap = null; // a tap held for it is dropped with it (holdTap)
   frame.letGo = true; for (const end of [...(frame.renderWaits || [])]) end(); // a render waiting for its load ends now, uncounted (renderFrame)
+  clearTimeout(frame.net); // nothing left to draw again (net)
   clearTimeout(checks.get(frame)?.timer); checks.delete(frame); settleCheck(frame); // its check is no longer due
   live.delete(frame.iframe.contentWindow);
   byToken.delete(frame.token);
@@ -2287,8 +2836,12 @@ addEventListener("message", (e) => {
   else if (/^(styles|landsize)$/.test(m.type) && m.values && typeof m.values === "object") w.resolve(Object.fromEntries((w.props || []).map((p) => [p, typeof m.values[p] === "string" ? m.values[p].slice(0, 200) : ""]))); // only what was asked for, as short strings
   else if (m.type === "fonts" && Array.isArray(m.faces)) w.resolve(m.faces.slice(0, 64).filter((f) => Array.isArray(f) && f.length === 3 && f.every((s) => typeof s === "string" && s.length <= 120))
     .map(([family, weight, style]) => [family.trim().replace(/^(["'])(.*)\1$/, "$2"), weight.trim().slice(0, 20), style.trim().slice(0, 20)])); // [family, weight, style], short strings
+  else if (m.type === "ground") w.resolve({ color: typeof m.color === "string" && /^(?:rgba?|color|oklab|oklch|lab|lch)\([\w\s.,%/-]+\)$/i.test(m.color) && m.color.length < 80 ? m.color : "", scheme: ["light", "dark"].includes(m.scheme) ? m.scheme : "" });
   else if (m.type === "tokens") w.resolve(cleanTokens(m, w.props || []));
   else if (m.type === "inherited") w.resolve(cleanInherited(m, w.props || []));
+  else if (m.type === "dress") w.resolve({ made: cleanDress(m.made, w.count), need: needed(m) });
+  else if (m.type === "knows") w.resolve({ made: cleanKnows(m.made), need: needed(m) });
+  else if (m.type === "restyled") w.resolve({ made: [true, false, null].includes(m.made?.changed) ? { changed: m.made.changed } : null, need: needed(m) });
   else if (m.type === "written") w.resolve(cleanInherited(m, w.props || [])); // the same plain data: a short value each property takes, else null
   else if (m.type === "absbox" && Object.keys(m).length === 4 && (m.box === null || (Array.isArray(m.box) && (m.box.length === 6 || m.box.length === 12) && m.box.every(finite)))) w.resolve(m.box && { w: m.box[0], h: m.box[1], absW: m.box[2], absH: m.box[3], mcW: m.box[4], mcH: m.box[5], ...(m.box.length === 12 ? { right: m.box[6] === 1, bottom: m.box[7] === 1, free: { absW: m.box[8], absH: m.box[9], mcW: m.box[10], mcH: m.box[11] } } : {}) }); // { bk, type, seq, box }: send() adds bk
   else if (m.type === "landroom" && Object.keys(m).length === 4 && Array.isArray(m.room) && m.room.length === 12 && m.room.every(finite)) w.resolve(Object.fromEntries(ROOM.map((k, i) => [k, m.room[i]]))); // { bk, type, seq, room }: send() adds bk
@@ -2437,16 +2990,24 @@ function cleanMeasure(d) {
 // frame that did not answer, never one that was being drawn. until (a time, ms since the epoch): the wait for the drawing counts
 // too, so a frame never drawn ends as a timeout by then. Only a caller that holds the designer's presses meanwhile gives it
 // (app.js, Create component; 2026-12-21: the hold is bounded).
+// A frame answers in order, and some questions can hold it for longer than another one has (absbox: 250 ms): the time of what is asked behind
+// one starts once it is told, for the same reason. Else a layer lost its size on a slow screen, unsaid (the second reader of Features 2b, 2026-12-26).
+// They are those whose work grows with the screen: its style sheets read whole, or a trial of each value (dress, knows, restyled, tokens,
+// inherited), a layer laid out again for each way it could be sized and all in it read (inspect), the whole screen judged (layout, measure).
+// One pass that only reads boxes and values (drawn, room, linkmap, hit) isn't one.
+const LONG = new Set(["dress", "knows", "restyled", "tokens", "inherited", "written", "inspect", "layout", "measure"]);
+const BEHIND = 1500; // ms at most that a question's own time waits for the long one before it, from when it is sent to a drawn frame: one that hangs is soon given up on (coordinator, 2026-12-26)
 function ask(frame, message, timeout = 1000, { until = 0 } = {}) {
-  return new Promise((resolve) => {
-    const id = ++seq, w = { frame, resolve, props: message.props, timer: 0, posts: 0 };
+  const behind = frame.looking, told = new Promise((resolve) => {
+    const id = ++seq, w = { frame, resolve, props: message.props, count: message.ids?.length, timer: 0, posts: 0 };
     if (until) setTimeout(() => { if (waiting.delete(id)) resolve(null); }, Math.max(0, until - Date.now()));
     w.post = () => {
       clearTimeout(w.timer);
       const mine = ++w.posts; // asked again (the frame drawn again meanwhile): only the latest one is sent
       whenDrawn(frame, () => {
         if (waiting.get(id) !== w || mine !== w.posts) return;
-        w.timer = setTimeout(() => { if (waiting.delete(id)) resolve(null); }, timeout);
+        const start = () => { if (waiting.get(id) === w && mine === w.posts) w.timer = setTimeout(() => { if (waiting.delete(id)) resolve(null); }, timeout); };
+        if (behind) Promise.race([behind, new Promise((r) => setTimeout(r, BEHIND))]).then(start); else start();
         // Over the frame's port (item BK); the message holds only ids and coordinates.
         toFrame(frame, { bk: frame.token, seq: id, ...message });
       });
@@ -2454,6 +3015,8 @@ function ask(frame, message, timeout = 1000, { until = 0 } = {}) {
     waiting.set(id, w);
     w.post();
   });
+  if (LONG.has(message.type)) { frame.looking = told; told.then(() => { if (frame.looking === told) frame.looking = null; }); }
+  return told;
 }
 
 /** Source elements under a point of the frame (frame px), innermost first. */
@@ -2482,10 +3045,11 @@ export async function landRoomOf(frame, el) {
   return id ? ask(frame, { type: "landroom", id }) : null;
 }
 /** Computed values (props) of el as it would be placed absolutely in into with css written on it (see the probe's "landsize"), or null when the
- *  frame didn't answer within 250 ms, as absBoxOf: the drop waits on it. lift: into is made position: relative too. */
+ *  frame didn't answer within 250 ms, as absBoxOf: the drop waits on it. lift: into is made position: relative too. el may be a layer of
+ *  another screen, dragged to this one: its markup is sent, since this frame's document hasn't it. */
 export async function landSizeOf(frame, el, into, css, lift, props) {
-  const id = frame.screen.ids.get(el), to = frame.screen.ids.get(into);
-  return id && to ? ask(frame, { type: "landsize", id, into: to, css, lift: !!lift, style: el.getAttribute("style") || "", props }, 250) : null;
+  const here = el.ownerDocument === into.ownerDocument, id = here && frame.screen.ids.get(el), to = frame.screen.ids.get(into);
+  return (id || !here) && to ? ask(frame, { type: "landsize", ...(here ? { id } : { html: el.outerHTML }), into: to, css, lift: !!lift, style: el.getAttribute("style") || "", props }, 250) : null;
 }
 
 /** Computed values of some CSS properties of a source element: { property: value }, or null if it isn't drawn. */
@@ -2500,7 +3064,7 @@ function cleanInspect(d) {
   const num = (v) => (finite(v) ? v : 0), word = (v, list) => (list.includes(v) ? v : list.at(-1));
   const place = (v) => (/^(static|relative|absolute|fixed|sticky)$/.test(v) ? v : "static"), side = (v) => (["start", "end", "both"].includes(v) ? v : "start");
   return { x: num(d.x), y: num(d.y), w: num(d.w), h: num(d.h), bx: Math.max(0, num(d.bx)), by: Math.max(0, num(d.by)), pw: num(d.pw), ph: num(d.ph), parent: word(d.parent, PARENT), position: place(d.position), parentPosition: place(d.parentPosition), cH: side(d.cH), cV: side(d.cV),
-    sizeW: word(d.sizeW, SIZING), sizeH: word(d.sizeH, SIZING), classStroke: d.classStroke === true, marginAuto: ["top", "right", "bottom", "left"].filter((s) => Array.isArray(d.marginAuto) && d.marginAuto.includes(s)),
+    sizeW: word(d.sizeW, SIZING), sizeH: word(d.sizeH, SIZING), askew: d.askew === true, classStroke: d.classStroke === true, marginAuto: ["top", "right", "bottom", "left"].filter((s) => Array.isArray(d.marginAuto) && d.marginAuto.includes(s)),
     colors: (Array.isArray(d.colors) ? d.colors.slice(0, 400) : []).filter((c) => Array.isArray(c) && idOrAddress(c[0]) && COLOR_PROPS.includes(c[1]) && typeof c[2] === "string" && /^rgba?\([\d.,\s%/]+\)$|^color\([\w\s.%/-]+\)$|^#[0-9a-f]{3,8}$/i.test(c[2]) && c[2].length < 80) };
 }
 /** The font faces a frame's document has: [[family, weight, style], …] (weight "400" or a range "100 900"), at most 64;
@@ -2509,20 +3073,23 @@ export function fontsOf(frame) {
   if (frame.faces?.token !== frame.token) frame.faces = { token: frame.token, list: ask(frame, { type: "fonts" }).then((f) => f || []) };
   return frame.faces.list;
 }
+/** What a frame's page paints behind everything: { color: a colour or "", scheme: "light", "dark" or "" where it follows the reader's }; null: no answer. */
+export const groundOf = (frame) => ask(frame, { type: "ground" });
 /** A token's name as it may come from a frame: a custom property, short. A chain has at most 8. */
 const TOKEN_NAME = /^--[A-Za-z0-9_-]{1,100}$/;
 const chainOf = (v) => (Array.isArray(v) && v.length && v.length <= 8 && v.every((n) => typeof n === "string" && TOKEN_NAME.test(n)) ? v.slice() : null);
 const closed = (v) => { let n = 0; for (const x of v) { if (x === "(") n++; else if (x === ")" && --n < 0) return false; } return n === 0; };
 const shadowText = (p, v) => (/^(box-shadow|text-shadow|filter)$/.test(p) && typeof v === "string" && v.length <= 400 && /var\(/i.test(v) && !/[;{}[\]!<>\\"']|\/\*|\*\/|\b(url|src)\(/i.test(v) && closed(v) && CSS.supports(p, v) ? v.trim() : null); // never what would end the declaration, or eat the rest of the style
 /** The frame's answer to "tokens", rebuilt: only the properties asked for, each { names, from } or null, a shadow with a token in it
- *  { names: [], from, text }; the colours as [id, property, names]; the sheets it asks for as URLs. */
+ *  { names: [], from, text }, a side it can't tell { names: [], from }; the colours as [id, property, names]; the sheets it asks for as URLs. */
 function cleanTokens(m, props) {
   const need = (Array.isArray(m.need) ? m.need : []).slice(0, 20).filter((u) => typeof u === "string" && u.length < 500);
   if (!m.values || typeof m.values !== "object") return { values: null, colors: [], need };
   const values = {};
   for (const p of props) {
     const r = m.values[p], names = r && typeof r === "object" ? chainOf(r.names) : null, text = r && typeof r === "object" && !names ? shadowText(p, r.text) : null;
-    values[p] = names || text ? { names: names || [], from: typeof r.from === "string" ? r.from.slice(0, 120) : null, ...(text ? { text } : {}) } : null;
+    const unsure = !!r && !names && Array.isArray(r.names) && !r.names.length && r.text === undefined;
+    values[p] = names || text || unsure ? { names: names || [], from: typeof r.from === "string" ? r.from.slice(0, 120) : null, ...(text ? { text } : {}) } : null;
   }
   const colors = (Array.isArray(m.colors) ? m.colors.slice(0, 400) : []).filter((c) => Array.isArray(c) && idOrAddress(c[0]) && COLOR_PROPS.includes(c[1]) && chainOf(c[2])).map((c) => [c[0], c[1], c[2].slice()]);
   return { values, colors, need: [] };
@@ -2554,11 +3121,12 @@ async function sheetsFor(urls) {
 }
 /** Which of the design system's tokens a layer's properties use, as its CSS says (exact tokens, 2026-12-04):
  *  { values: { property: { names: ["--a", "--b"…], from: "selector" | null } | null }, colors: [[id, property, names]] },
- *  or null if the frame did not answer. A raw value is null. The sheets go with the first question of a frame document. */
+ *  or null if the frame did not answer. A raw value is null. The sheets go with the first question of a frame document; the names of the
+ *  system's tokens with each, for one asked again of a frame drawn again has nothing before it (ask). */
 export async function tokensOf(frame, el, props, colors = false) {
   const id = frame.screen.ids.get(el);
   if (!id) return null;
-  const message = { type: "tokens", id, props, colors };
+  const message = { type: "tokens", id, props, colors, names: PROFILE.tokens || [] };
   if (frame.sheetsFor !== frame.token && frame.sheetUrls?.length) { message.sheets = await sheetsFor(frame.sheetUrls); frame.sheetsFor = frame.token; }
   let r = await ask(frame, message);
   if (r && !r.values && r.need.length && frame.sheetsFor !== frame.token + "|asked") {
@@ -2608,6 +3176,64 @@ export async function inheritedOf(frame, el, props, opts) { // opts: { until }, 
     frame.sheetsFor = r?.values ? token : token + "|asked";
   }
   return r && r.values ? r.values : null;
+}
+const needed = (m) => (Array.isArray(m.need) ? m.need : []).slice(0, 20).filter((u) => typeof u === "string" && u.length < 500);
+/** A frame's word of what a layer's screen gave it, as plain data: each a declaration the browser takes, of an element the layer has (count), and
+ *  no more in all than a copy holds. Null when it hasn't that shape; one declaration that isn't one is dropped alone, and told as left behind.
+ *  What it names is judged with the markup it is written in, as all that comes in (D9). */
+function cleanDress(d, count) {
+  if (!d || typeof d !== "object" || !d.els || typeof d.els !== "object" || ![d.inherits, d.classes, d.rules, d.lost].every(Array.isArray) || typeof d.left !== "boolean") return null;
+  let size = 0, left = d.left;
+  const text = (v) => typeof v === "string" && (size += v.length) <= 400000, words = (l) => Array.isArray(l) && l.every(text), place = (i) => Number.isInteger(i) && i >= 0 && i < count;
+  const says = (x) => Array.isArray(x) && (x.length === 4 || (x.length === 5 && words(x[4]))) && text(x[0]) && (TOKEN_NAME.test(x[0]) || /^-?[a-z][\w-]{0,99}$/i.test(x[0])) && text(x[1]) && typeof x[2] === "boolean" && text(x[3]) && CSS.supports(x[0], x[1]);
+  const names = (x) => Array.isArray(x) && x.length === 3 && text(x[0]) && TOKEN_NAME.test(x[0]) && text(x[1]) && (x[2] === 0 || x[2] === 1) && CSS.supports(x[0], x[1]);
+  const only = (l, ok) => { const good = l.filter(ok); if (good.length < l.length) left = true; return good.map((x) => x.slice()); };
+  const els = {};
+  for (const [i, e] of Object.entries(d.els)) {
+    if (!/^\d{1,6}$/.test(i) || !place(+i) || !e || !Array.isArray(e.css) || !Array.isArray(e.vars)) return null;
+    els[i] = { css: only(e.css, says), vars: only(e.vars, names) };
+  }
+  const inherits = only(d.inherits, says);
+  if (!words(d.classes) || !words(d.rules) || !d.lost.every((x) => Array.isArray(x) && x.length === 3 && words(x[0]) && Array.isArray(x[1]) && x[1].every(place) && words(x[2])) || size > 400000) return null;
+  return { count, els, inherits, classes: d.classes.slice(), rules: d.rules.slice(), lost: d.lost.map((x) => x.map((l) => l.slice())), left };
+}
+/** The same of what a screen has of a layer (knows): values by token names, and places in what was asked. */
+function cleanKnows(d) {
+  const few = (l, of) => Array.isArray(l) && l.length <= 5000 && l.every(of), at = (i) => Number.isInteger(i) && i >= 0;
+  if (!d || typeof d !== "object" || !d.names || typeof d.names !== "object" || !Object.entries(d.names).every(([n, v]) => TOKEN_NAME.test(n) && typeof v === "string" && v.length <= 10000)) return null;
+  if (!few(d.layers, (l) => l && few(l.off, (c) => typeof c === "string" && c.length <= 500) && few(l.inherits, at) && few(l.lost, at) && !!l.els && typeof l.els === "object" && Object.entries(l.els).every(([i, k]) => /^\d{1,6}$/.test(i) && few(k, at)))) return null;
+  return { names: { ...d.names }, layers: d.layers.map((l) => ({ off: l.off.slice(), els: Object.fromEntries(Object.entries(l.els).map(([i, k]) => [i, k.slice()])), inherits: l.inherits.slice(), lost: l.lost.slice() })) };
+}
+/** A question whose answer needs the system's sheets, sent as tokensOf sends them. */
+async function askWithSheets(frame, message) {
+  if (frame.sheetsFor !== frame.token && frame.sheetUrls?.length) { message.sheets = await sheetsFor(frame.sheetUrls); frame.sheetsFor = frame.token; }
+  let r = await ask(frame, message, 1500);
+  if (r && !r.made && r.need.length && frame.sheetsFor !== frame.token + "|asked") {
+    frame.sheetUrls = r.need;
+    const token = frame.token;
+    r = await ask(frame, { ...message, sheets: await sheetsFor(r.need) }, 1500);
+    frame.sheetsFor = r?.made ? token : token + "|asked";
+  }
+  return r?.made || null;
+}
+export const LOOK_TIME = 600; // ms a frame has to tell a look: what is asked of it meanwhile waits
+/** What a layer's screen gave it by its own styles, for a paste into another file (the probe's "dress"): { count, els, inherits, classes, rules, lost,
+ *  left }, or null when the frame didn't answer. count: how many elements it was told of, the layer first, in its markup's order. time: ms it may take. */
+export async function dressOf(frame, el, props, time = LOOK_TIME) {
+  const ids = [el, ...el.querySelectorAll("*")].map((n) => frame.screen.ids.get(n) || "");
+  return ids[0] ? askWithSheets(frame, { type: "dress", id: ids[0], ids, props, theme: PROFILE.themes?.attr || "", time }) : null;
+}
+/** What this frame's screen has, where el is, of what a layer from another file had (the probe's "knows"): { names, layers }; el null: what its
+ *  design system has. names: the tokens it uses; layers: clip-files.js, askedOf. Null: it didn't answer. */
+export async function knownIn(frame, el, names, layers) {
+  const id = el && frame.screen.ids.get(el), got = el && !id ? null : await askWithSheets(frame, { type: "knows", id: id || "", names, layers, theme: PROFILE.themes?.attr || "" });
+  return got?.layers.length === layers.length ? got : null;
+}
+/** Whether this frame's screen changes by its own styles how a pasted layer of its looks (the probe's "restyled"); null: not told. gave: the ids
+ *  of the rules that gave it its look in its old file (clip-files.js, gaveIds). */
+export async function restyledIn(frame, el, gave, props) {
+  const id = frame.screen.ids.get(el);
+  return (id && (await askWithSheets(frame, { type: "restyled", id, gave, props, time: LOOK_TIME }))?.changed) ?? null;
 }
 /** What a layer's own CSS in force writes, as written: { property: value | null } (null where nothing declares it), or null if
  *  the frame did not answer. The sheets go as for inheritedOf. */

@@ -4,13 +4,14 @@
 // A token goes from token to token of its field's list, in order of value and never by name (D1), never to a raw number; ↑ and ↓ on
 // its chip do the same.
 // The first half is pure; the second (numberDrag) is the hand on the panel, and asks its host for all it does to the page.
-import { typedNumber, NUMBER_SAYS } from "./number-sum.mjs";
+import { typedNumber, NUMBER_SAYS, leftSays } from "./number-sum.mjs";
 
 const THRESHOLD = 3, EACH = 2, EACH_TOKEN = 12, EACH_COLUMN = 8; // px on the screen
 const COLUMNS = "grid-template-columns";
 export const DRAG_SAYS = {
   auto: "Auto. Type a number to set it.",
   alone: (field, token) => `${field} is the token ${token}. Detach it to drag it.`,
+  may: (field) => `${field} may come from a token. Detach it to drag it.`,
   unordered: (field, token) => `${field} is the token ${token}. These tokens have no order to step through. Press it to choose another.`,
 };
 
@@ -28,6 +29,15 @@ export function moveBy(text, step, n, keys, stepped) {
   return now;
 }
 
+/** The tokens a field offers, by name: names, those of the value's type in the system's order; families, each one's. Its own family's (“spacing”),
+ *  every one in a system with no families at all, none in one that has others only. bound, the token on it now, is always among them: with
+ *  its own family where those don't hold it. The panel's lists, and a drag on the canvas, go by this one rule. */
+export function tokensOffered(names, families, family, bound = null) {
+  const own = names.filter((n) => families[n] === family), all = own.length ? own : Object.keys(families).length ? [] : names;
+  if (!bound || all.includes(bound)) return all;
+  const kin = families[bound] ? names.filter((n) => families[n] === families[bound]) : names;
+  return kin.includes(bound) ? kin : [bound, ...kin];
+}
 const LENGTH = /^(-?\d*\.?\d+)(px|rem|em|%)?$/i;
 const lengthOf = (v) => { const m = LENGTH.exec(String(v || "").trim()); return m && { n: Number(m[1]), unit: (m[2] || "").toLowerCase() }; };
 /** Whether a token's value has an order: a length or a number, not a colour, a font or a shadow. */
@@ -57,12 +67,10 @@ export function styleSteps(from, to) {
   return [...[...was.keys()].filter((p) => !now.has(p)).map((p) => [p, ""]), ...[...now].filter(([p]) => changed.has(family(p)))];
 }
 
-/** How many of the layers were left, and why (B1's words). left: [why], of: how many layers. */
-const leftWords = (left, of) => ["token", "auto", "none"].map((why) => [why, left.filter((w) => w === why).length]).filter(([, n]) => n).map(([why, n]) => NUMBER_SAYS[why](n, of)).join(" ");
 
 /** The hand on the panel. A field that can be dragged has, beside its name and its read (numberFields), drag: { step, now, parts, token,
  *  tokens(), value(name), back (its tokens go from the biggest: a right or bottom side), alone (its token is the only one it lists), commit, at: [screen, el] }; over several layers, twins(): the same field of each.
- *  host: field(input); place() what is selected; ready() the panel shows what is written; mark() the step the file is at; stepped;
+ *  host: field(input); place() what is selected; ready() the panel shows what is written; mark() the step the file is at; stepped; steps() how many presses the arrow being done stands for;
  *  trying(run) what run would write, [[screen, el, changes]], nothing written; styled(el, changes) the declarations a layer would then
  *  have; there(screen, el) the layer is still in it; draw(screen, el, steps) them on its frames; live(screens), before the first; drawnBack(screens), those a write left out are
  *  drawn from the file; settled(screens), put back; follow() the outline and the size after what is drawn; hold() until the function it
@@ -87,7 +95,7 @@ export function numberDrag(panel, host, win = window) {
     const dress = (node, field) => {
       const kind = field && kindOf(field), on = !!kind && kind !== "auto";
       node.classList.toggle("drag", on); node.classList.toggle("still", kind === "auto");
-      if (kind === "auto" && !field.dataset.under) node.title = DRAG_SAYS.auto; // over a token a number isn't taken: the field's own tooltip says so
+      if (kind === "auto" && !field.dataset.under && !field.dataset.may) node.title = DRAG_SAYS.auto; // over a token a number isn't taken: the field's own tooltip says so
     };
     for (const field of panel.querySelectorAll(".fld")) { const lead = field.querySelector(".lead"); if (lead) dress(lead, field); }
     for (const label of panel.querySelectorAll(".lbl[data-of]")) dress(label, byName(label.dataset.of, label.closest("section") || panel));
@@ -108,7 +116,7 @@ export function numberDrag(panel, host, win = window) {
     }
     const reads = fields.map((x) => x.read("Mixed+1")), odd = reads.find((r) => /^(number|units|below)$/.test(r.why)), left = reads.map((r) => r.why).filter(Boolean), items = [];
     if (odd) return void host.say(odd.why === "below" ? NUMBER_SAYS.below(f.name) : NUMBER_SAYS[odd.why]("+1"));
-    if (left.length === fields.length) return void host.say(reads[0].among && fields.length === 1 ? NUMBER_SAYS.among(...reads[0].among) : left.length > 1 && left.every((w) => w === "token") ? NUMBER_SAYS.tokens : leftWords(left, fields.length));
+    if (left.length === fields.length) return void host.say(fields.length > 1 ? leftSays(left, fields.length) : reads[0].among ? NUMBER_SAYS.among(...reads[0].among) : reads[0].why === "may" ? DRAG_SAYS.may(f.name) : leftSays(left, 1));
     fields.forEach((x, i) => { if (reads[i].why) return; const d = x.drag, base = d.now === "Mixed" ? [...d.parts] : d.now; items.push({ d, base, text: base }); });
     return { items, left, of: fields.length };
   }
@@ -202,7 +210,7 @@ export function numberDrag(panel, host, win = window) {
     host.write(() => { for (const it of d.items) if (!same(it)) host.typed(name, [it.text].flat().join(" "), () => commit(it)); }, d.kind === "token");
     host.drawnBack(d.screens);
     if (host.mark() === d.mark) { drag = d; for (const it of d.items) it.text = it.base; show(); drag = null; } // refused, and said: the field as it was
-    else if (d.left.length) host.say(leftWords(d.left, d.of));
+    else if (d.left.length) host.say(leftSays(d.left, d.of));
     host.follow();
   }
 
@@ -238,9 +246,9 @@ export function numberDrag(panel, host, win = window) {
     const f = host.field(inputOf(field)), d = field.classList.contains("color") ? null : f?.drag;
     if (!d || !(d.alone || hasOrder(d.value(d.token)))) return void host.say(DRAG_SAYS.unordered(field.dataset.field.replace(/^(Selection colour) .*|^(Effect \d+) value$/, "$1$2"), chip.dataset.name));
     if (!host.ready()) return; // the last step is still being drawn
-    const plan = planOf(field, "token"), by = e.key === "ArrowUp" ? 1 : -1;
+    const plan = planOf(field, "token"), by = (e.key === "ArrowUp" ? 1 : -1) * host.steps(); // held while the panel was drawn again: as many as came (field-keys.js)
     if (!plan) return;
-    for (const it of plan.items) it.text = it.list[it.at + by] ?? it.base;
+    for (const it of plan.items) it.text = it.list[Math.max(0, Math.min(it.list.length - 1, it.at + by))];
     if (plan.items.every(same)) return;
     host.keepChip(f.name);
     host.write(() => { for (const it of plan.items) if (!same(it)) commit(it); }, true);

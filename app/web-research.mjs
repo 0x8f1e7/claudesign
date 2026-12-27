@@ -241,12 +241,12 @@ export function chatResearch(list) {
   return out;
 }
 /** A research message as the chat keeps it (spec §6): { role: "model", kind: "research", text: "", question, sources: [title…],
- *  searches, ended: done | stopped | failed, reason? (the failure's code), worked? (ms), at? }; null when it has no question.
+ *  searches, ended: done | stopped | failed | unused, reason? (the failure's code), worked? (ms), at? }; null when it has no question.
  *  Never the answer, the unsure text, the queries (its steps) or an address. known: the failure codes a page may draw. */
 export function researchMessage(m, known) {
   const question = questionOf(m?.question);
   if (!question) return null;
-  const ended = ["done", "stopped", "failed"].includes(m.ended) ? m.ended : "failed";
+  const ended = ["done", "stopped", "failed", "unused"].includes(m.ended) ? m.ended : "failed"; // unused: “Go on without it” ended it during its search
   const out = { role: "model", kind: "research", text: "", question, sources: (Array.isArray(m.sources) ? m.sources : []).slice(0, RESEARCH.sources).map((s) => titleOf(s && typeof s === "object" ? s.title : s)).filter(Boolean),
     searches: Number.isInteger(m.searches) && m.searches >= 0 && m.searches < 100 ? m.searches : 0, ended };
   if (ended === "failed" && typeof m.reason === "string" && known.has(m.reason)) out.reason = m.reason;

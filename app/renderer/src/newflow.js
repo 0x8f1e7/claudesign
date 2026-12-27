@@ -315,9 +315,9 @@ export function initNewFlow(dialog, deps) {
    *  files first, then a taken name (409) tries the next. The name keeps the 80-character rule and its folder the server's 60,
    *  cut before the number. Figma repeats "Untitled"; Baker numbers them because each file is a folder on disk and the server
    *  refuses a taken name. */
-  async function startEmpty({ name, project, profile: system, device: size, unique = false }) {
+  async function startEmpty({ name, project, profile: system, unique = false }) {
     const at = { id: project };
-    const profile = await deps.loadProfile(system), device = profile.devices.some((d) => d.id === size) ? size : profile.devices[0].id;
+    await deps.loadProfile(system); // the system is loaded as before; no size is taken from it (see the post below)
     const base = (name || "Untitled").split("\n")[0].slice(0, 80);
     const taken = new Set(deps.projects().find((p) => p.id === at.id)?.flows || []);
     let n = 1, called = base;
@@ -328,8 +328,9 @@ export function initNewFlow(dialog, deps) {
     // A post that throws (no server) is said as a refusal is, and nothing is made (Shell, 2026-12-23). Its reason is the page's
     // own for a server that doesn't answer (NO_ANSWER in app.js).
     try {
-      res = await post("/api/flow/blank", { project: at.id, device, profile: system, name: called });
-      for (let tries = 1; unique && res.status === 409 && tries < 100; tries++) res = await post("/api/flow/blank", { project: at.id, device, profile: system, name: next() });
+      // No size is sent: a new file's size isn't chosen yet, and it reads as the system's first (the server's deviceOf).
+      res = await post("/api/flow/blank", { project: at.id, profile: system, name: called });
+      for (let tries = 1; unique && res.status === 409 && tries < 100; tries++) res = await post("/api/flow/blank", { project: at.id, profile: system, name: next() });
     } catch (e) { deps.notify(withReason(`“${called}” wasn’t created.`, failedWhy(e, "Claudesign isn’t answering. Wait a moment, then try again."))); return false; }
     if (!res.ok) { deps.notify(res.status === 409 ? "There is already a file with that name here. Type another name in the box first." : withReason(`“${called}” wasn’t created.`, await refusal(res))); return false; }
     await deps.onCreated((await res.json()).created);

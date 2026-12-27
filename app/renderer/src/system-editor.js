@@ -78,7 +78,7 @@ export function initSystemEditor(deps) {
       readAt = list.scrollTop;
     }, { passive: true });
   };
-  // “Add a web page…” in this chat too (spec-add-a-page.md §1.1): the same “+” menu, field, chips and preview, read for this
+  // “Search or add a web page…” in this chat too (spec-add-a-page.md §1.1; spec-web-one-row.md §1.1): the same “+” menu, field, chips and preview, read for this
   // design system (an administrator’s, as /api/system/ask). A view link has no chat, and no module is passed there.
   const web = deps.webPages ? deps.webPages({ h, post: deps.post, about: () => ({ system: s?.id }), button: () => side.querySelector("#sys-attach"), attach: () => side.querySelector("#sys-file")?.click(),
     changed: () => paintChat(), focusText: () => side.querySelector("#sys-prompt")?.focus(), settled: () => paintReady(), id: "sys", kit, notify,
@@ -115,6 +115,8 @@ export function initSystemEditor(deps) {
 
   // A part to show once the system is read (Go to main from a file: its Components tab, the component open; ux §3).
   let want = null;
+  let readAsked = null; // the last read (app.js waits for it before it opens a component on the canvas; an answer, before it lands)
+  const reopen = (id, by) => (readAsked = open(id, by)); // every read but the save's own, which its dialog holds
   /** Shows a tab, and a component in Components; while the system is being read, once it is. */
   function show(tab, component = null) { if (s) { s.tab = tab; s.component = component; paint(); } else want = { tab, component }; }
   async function open(id, by = "read") {
@@ -241,11 +243,11 @@ export function initSystemEditor(deps) {
     if (asking) return asking.answer;
     if (!s) return Promise.resolve(null); // still being read: nothing of it can be unsaved
     const answer = new Promise((resolve) => {
-      const list = changeList(), name = s.data.name, stay = s.data.usedBy ? filesStay(mainsMoved(), "dialog") : "";
+      const list = changeList(), id = s.id, name = s.data.name, stay = s.data.usedBy ? filesStay(mainsMoved(), "dialog") : "";
       const log = h("textarea", { id: "sys-save-note", rows: "3", maxlength: "280", "aria-label": "What changed", placeholder: "What changed, in a line. It is kept in the design system's history." });
       log.value = s.draft.note; log.addEventListener("input", () => { s.draft.note = log.value; });
       const error = h("p", { class: "error", role: "alert", hidden: true });
-      const go = h("button", { type: "submit", class: "primary", id: "sys-save-confirm" }, closing ? "Save and close" : "Save");
+      const go = h("button", { type: "submit", class: "primary", id: "sys-save-confirm" }, closing && deps.tabOpen?.() !== false ? "Save and close" : "Save"); // a quit may ask for one whose tab is closed
       const dialog = h("dialog", { id: "sys-save-dialog", "aria-label": closing ? `${name} has unsaved changes` : `Save changes to ${name}` });
       let out = null;
       const form = h("form", { method: "dialog", onsubmit: (e) => {
@@ -258,7 +260,7 @@ export function initSystemEditor(deps) {
         }, "Saving…");
       } },
         h("h2", {}, closing ? `Save the changes to “${name}”?` : `Save changes to “${name}”`),
-        closing && h("p", { class: "hint" }, "They are only in this tab. Closing it without saving loses them."),
+        closing && h("p", { class: "hint" }, "They aren’t saved yet. If you don’t save them, they are lost."),
         list.length > 0 && h("div", { class: "save-changes" }, h("span", {}, list.length === 1 ? "1 change" : `${list.length} changes`), h("p", {}, list.slice(0, 12).join(" · ") + (list.length > 12 ? ` · and ${list.length - 12} more` : ""))),
         !list.length && h("p", { class: "hint", id: "sys-save-same" }, "Nothing differs from the last save."), // an undo back to what was read: Save writes nothing (§6.1)
         stay && h("p", { class: "hint", id: "sys-save-stay" }, stay),
@@ -269,7 +271,11 @@ export function initSystemEditor(deps) {
           h("span", { class: "spacer" }),
           h("button", { type: "button", id: "sys-save-cancel", onclick: () => dialog.close() }, "Cancel"), go));
       dialog.append(form);
-      dialog.addEventListener("close", () => { dialog.remove(); asking = null; resolve(out); });
+      dialog.addEventListener("close", () => {
+        dialog.remove(); asking = null;
+        resolve(out); // first, whatever follows: an answer never given would hold every later quit
+        if (out === "discarded" && ask.busy) reopen(id, "discard"); // its request goes on with the tab closed: what isn't saved goes now, before the answer lands (send)
+      });
       document.body.append(dialog);
       dialog.showModal();
       log.focus(); log.select();
@@ -385,30 +391,51 @@ export function initSystemEditor(deps) {
     const files = ask.files.splice(0), pages = web ? web.take() : null, said = saidBefore(until); // read before this message joins the thread
     const you = { role: "you", text: typed, files: files.map((f) => f.name), ...(pages?.shown.length ? { pages: pages.shown } : {}), ...(web ? web.said(pages) : {}) };
     if (!ask.open) ask.from = you;
+    let landing = false; // its changes are going into the draft
     let answered = false; // the model's answer was read: anything else (refused, not reached, stopped) leaves the pair unsent
     ask.thread.push(you, reply);
     ask.busy = { since: Date.now(), stop: () => stopper.abort() };
     ask.text = "";
     chatFollow = true; // the designer's own message: the chat goes to its end
     paintChat();
-    const done = (fields) => { ask.busy = null; Object.assign(reply, { pending: false, worked: Date.now() - reply.since }, fields); if (!answered) you.unsent = reply.unsent = true; paintChat(); keepChat(); }; // every answer, or why there is none, is kept, with the request's own time (§2.6)
+    const done = (fields, how = "failed") => { ask.busy = null; Object.assign(reply, { pending: false, worked: Date.now() - reply.since }, fields); if (!answered) you.unsent = reply.unsent = true; paintChat(); keepChat(); deps.ended?.(how); }; // every answer, or why there is none, is kept, with the request's own time (§2.6); how: what app.js says of it when this system isn't in front
     let res;
     const turn = deps.turn?.(stopper.signal); // a drop on its canvas still being written: the draft is read after it
     try {
       res = await post("/api/system/ask", { ...(turn && (await turn)), id, prompt, ...(files.length ? { attachments: files } : {}), ...(web ? web.body(pages) : {}), ...(said.length ? { conversation: said } : {}), draft: { tokens: d.tokens, readme: d.readme, bundleCss: d.bundleCss,
         components: d.components.map((c) => ({ name: c.name, rootClass: c.rootClass, readme: c.readme, preview: c.preview })) } }, stopper.signal, (p) => { if (takeProgress(reply, p) && reply.pending) paintChat(); });
-    } catch (e) { ask.text = typed; ask.files.push(...files); web?.restore(pages); return done({ error: e.name === "AbortError" ? "Stopped. Nothing was changed." : "The model could not be asked: Claudesign did not answer. Check that it is still running." }); }
+    } catch (e) { ask.text = typed; ask.files.push(...files); web?.restore(pages); return done({ error: e.name === "AbortError" ? "Stopped. Nothing was changed." : "The model could not be asked: Claudesign did not answer. Check that it is still running." }, e.name === "AbortError" ? "stopped" : "failed"); }
     if (!res.ok) { ask.text = typed; ask.files.push(...files); web?.restore(pages); return done({ error: `The model could not be asked: ${await refusal(res)}` }); } // its files and pages back with its words, as on no answer (F6)
     try {
       const out = await res.json();
       answered = true; // an answer that can't be used afterwards may already have reached the draft: it stays in the conversation
+      // A Save dialog open now is answered first: what it lists is what is saved, or thrown away (D5). The closing it was asked for goes
+      // next, in a task of its own, so the tab's editor is kept before the answer is in (app.js closeTab). It works until then: a quit is refused.
+      // A read under way (Discard, an update) ends first too: until then there is no draft, or one about to be replaced.
+      const settled = async () => { for (let read; asking || readAsked !== read;) {
+        if (asking) { await asking.answer; await new Promise((go) => setTimeout(go)); } else { read = readAsked; await read; }
+      } };
+      await settled();
+      // Its tab closed, the system may have become read-only elsewhere with nothing here to say so: asked before the answer lands in a
+      // draft that couldn't be saved. Not reached: it lands, and the save says why.
+      let now = null;
+      if (deps.tabOpen?.() === false) {
+        now = await deps.getJson(`/api/system?id=${encodeURIComponent(id)}`).catch(() => null);
+        await settled(); // answered or not: opened again meanwhile, it may be asking to save, or being read
+      }
+      if (s && (!editable() || now?.editable === false)) return done({ error: "The model’s answer wasn’t used: this design system became read-only while it worked." }, "readOnly"); // its draft can't be saved: nothing is put in it
+      landing = true;
       const { did, missed } = applyChange(out.change);
       ask.open = out.change.questions.length ? { request: prompt, questions: out.change.questions } : null;
       const meta = usedBy(out);
       if (did.length) { s.dirty = true; deps.state?.(); }
       paint();
-      done({ summary: out.change.summary, did, missed, questions: out.change.questions, meta });
-    } catch { paint(); done({ error: "The model’s answer couldn’t be used. Look through the draft before you save." }); } // never left running (F15): what of it reached the draft is there to see
+      done({ summary: out.change.summary, did, missed, questions: out.change.questions, meta }, out.change.questions.length ? "asked" : did.length ? "unsaved" : "ready");
+    } catch {
+      if (s && landing) { s.dirty = true; deps.state?.(); } // part of it may be in the draft: unsaved, so a close, a quit and a re-read ask
+      done({ error: s ? "The model’s answer couldn’t be used. Look through the draft before you save." : "The model’s answer couldn’t be used: this design system couldn’t be read." }); // never left running (F15), so it ends before the page is drawn again: what of it reached the draft is there to see
+      if (s) paint();
+    }
   }
   /** The request sent with an answer, within the server's 2,000 characters (dev-server.mjs SYSTEM_ASK.prompt), the newest kept
    *. It was cut from its end, so a long chain lost its newest
@@ -897,7 +924,18 @@ export function initSystemEditor(deps) {
     if (d.source === undefined) return null; // a system that is part of Baker has no source to follow
     const u = d.update, when = (iso) => { const t = new Date(iso); return isNaN(t) ? "" : t.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }); };
     const link = h("input", { type: "text", id: "source-url", "aria-label": "Address of the Claude artifact", placeholder: "https://claude.ai/artifact/…", spellcheck: "false", value: d.source?.artifact || "" });
-    const setLink = async (url) => { const r = await request("/api/system/source", { id, url }); if (r.why) { sourceSaid.textContent = r.why; return; } sourceSaid.textContent = url ? "Linked." : "No longer linked."; await open(id); };
+    // Its link or its update changed on the server: the system is read again, but never over a draft with unsaved changes (found
+    // fault, 2026-12-26: they were gone without a word). Then only this section takes what is new. Applying an update changes the system
+    // itself, so it asks for the save first, as Publish does; changes made while its answer was on the way are kept here too.
+    // known: what the press's own answer said, shown when that read isn't answered.
+    const sourceAnew = async (now = null, known = null) => {
+      if (s?.id !== id || !s.dirty) return reopen(id);
+      now ||= await deps.getJson(`/api/system?id=${encodeURIComponent(id)}`).catch(() => null);
+      if (s?.id !== id) return;
+      if (now) for (const k of ["source", "publish", "update", "canPull", "canLink"]) s.data[k] = now[k]; else Object.assign(s.data, known);
+      redrawSource();
+    };
+    const setLink = async (url) => { const r = await request("/api/system/source", { id, url }); if (r.why) { sourceSaid.textContent = r.why; return; } sourceSaid.textContent = url ? "Linked." : "No longer linked."; await sourceAnew(null, { source: r.data.source }); };
     const pull = async (e) => {
       e.target.disabled = true;
       const r = await request("/api/system/pull", { id });
@@ -906,7 +944,7 @@ export function initSystemEditor(deps) {
       for (let i = 0; i < 300 && s?.id === id && node.isConnected; i++) {
         await new Promise((done) => setTimeout(done, 2500));
         const now = await deps.getJson(`/api/system?id=${encodeURIComponent(id)}`).catch(() => null);
-        if (now?.update) { sourceSaid.textContent = ""; await open(id); return; }
+        if (now?.update) { sourceSaid.textContent = ""; await sourceAnew(now); return; }
       }
       e.target.disabled = false;
     };
@@ -952,7 +990,7 @@ export function initSystemEditor(deps) {
     // An update that holds code can't be applied (D11): Apply update is off for that reason, aria-disabled so the tooltip and the
     // keyboard stay in WebKit too (F7); Discard stays on. The server's words are said as they come; a held update with none still says why (W3).
     const held = u?.held ? (typeof u.held.why === "string" && u.held.why.trim()) || "This update holds code that would run in a screen, so it can’t be applied." : "";
-    const decide = async (apply) => { const r = await request("/api/system/update", { id, apply }); if (r.why) { sourceSaid.textContent = r.why; return; } await deps.changed(); await open(id); notify(apply ? "The design system was updated. What was there before is kept with it." : "The update was dropped."); };
+    const decide = async (apply) => { if (apply && s.dirty) return say("Save your changes first."); const r = await request("/api/system/update", { id, apply }); if (r.why) { sourceSaid.textContent = r.why; return; } sourceSaid.textContent = ""; await deps.changed(); await sourceAnew(null, { update: null }); notify(apply ? "The design system was updated. What was there before is kept with it." : "The update was dropped."); };
     return (sourceNode = section("Claude artifact", h("p", { class: "hint" }, "The Claude artifact this design system is kept in. Updating fetches it as it is now, and you see what would change before anything does. Publishing sends what was changed here, as a new version."),
       d.source ? h("p", { class: "source-line" }, h("a", { href: d.source.artifact, target: "_blank", rel: "noopener noreferrer", id: "source-link" }, "Open the artifact"), d.source.pulledAt ? ` · last updated from it ${when(d.source.pulledAt)}` : " · not updated from it yet", d.source.publishedAt ? ` · published from Claudesign ${when(d.source.publishedAt)}` : "") : null,
       u ? h("div", { class: "source-update", id: "source-update" },
@@ -1272,7 +1310,7 @@ export function initSystemEditor(deps) {
         h("span", { class: "spacer" }),
         s.data.viewing ? null // a view link: the top bar says so
         : !editable() ? h("span", { class: "sys-actions" }, h("span", { class: "sys-state locked", id: "sys-state", title: s.data.why }, `Read-only: ${s.data.why}`), s.data.canCopy && deps.admin?.() !== false && h("button", { type: "button", id: "sys-copy", title: "A copy of this design system that can be changed in Claudesign", onclick: (e) => whileBusy(e.currentTarget, copy, "Copying…") }, icon("copy", { size: 14 }), "Make an editable copy"))
-          : s.dirty ? h("span", { class: "sys-actions" }, h("button", { type: "button", id: "sys-discard", onclick: () => open(s.id, "discard") }, "Discard"), h("button", { type: "button", id: "sys-save", class: "primary", onclick: () => askSave() }, "Save changes"))
+          : s.dirty ? h("span", { class: "sys-actions" }, h("button", { type: "button", id: "sys-discard", onclick: () => reopen(s.id, "discard") }, "Discard"), h("button", { type: "button", id: "sys-save", class: "primary", onclick: () => askSave() }, "Save changes"))
             : h("span", { class: "sys-state saved", id: "sys-state" }, icon("check", { size: 12 }), "Saved"),
         s.data.canDelete && h("button", { type: "button", class: "sys-delete", id: "sys-delete", title: s.data.usedBy ? `Delete this design system from Claudesign: ${s.data.usedBy} ${s.data.usedBy === 1 ? "file uses" : "files use"} it, and Claudesign asks first` : "Delete this design system from Claudesign", onclick: remove }, icon("trash", { size: 14 }), "Delete")),
       h("div", { class: "sys-row" },
@@ -1300,7 +1338,6 @@ export function initSystemEditor(deps) {
     paintBar(); paintChat(); paintBody();
   }
 
-  let readAsked = null; // the last read asked from outside (app.js waits for it before it opens a component on the canvas)
   return { node, side, open: (id, by) => (readAsked = open(id, by)), ready: () => readAsked || Promise.resolve(), theme: () => (s ? shown() : null), show, save, confirmClose: async () => (s?.dirty ? !!(await askSave({ closing: true })) : true), busy: () => !!ask.busy, dirty: () => !!s?.dirty,
     // The chat's box, its files and pages: what a reload would lose (Shell, 2026-12-23).
     typed: () => !!ask.text.trim() || ask.files.length > 0 || !!web?.held?.(),

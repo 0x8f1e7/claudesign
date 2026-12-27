@@ -371,6 +371,7 @@ body[data-view="dashboard"]:has(#dashboard .pick-bar) > #toast { translate: 0 -4
 .import-drop.no-ring .ring { opacity: 0; }
 .import-drop .pill { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); box-sizing: border-box; max-width: calc(100% - 32px); padding: 5px 10px; border-radius: 6px; background: var(--text); color: var(--panel); font-size: 12px; line-height: 18px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Design systems (DS-2, DS-3). */
+.file-card.system .name > .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); } /* unsaved, as on its tab (#tabs .tab .dot) */
 .file-card.system { padding-bottom: 12px; } .file-card.system .sub { margin-bottom: 2px; }
 /* S4a §2.1 and §3.3 (W8): on a grid card (a file or a design system) the ⋯ keeps its room at all times (L1 over V6, owner 2026-12-13).
    Its centre is on the name line's (16 + 10 = 14 + 12) and the name ends 4 px before it (16 + 22 = 10 + 24 + 4). A folder in
@@ -677,10 +678,9 @@ body[data-ui="comments"] #side #edit-pane, body[data-ui="comments"] #side #right
 .start textarea::placeholder { color: var(--text-3); }
 .start .under { display: flex; align-items: center; gap: 6px; } .start .under .spacer { flex: 1; }
 .start .tool { all: unset; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; color: var(--text-2); cursor: default; } .start .tool:hover { background: var(--hover); color: var(--text); } .start .tool:focus-visible { outline: 2px solid var(--accent); }
-.start select { height: 30px; max-width: 220px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background-color: transparent; color: var(--text-2); font-size: 12px; } /* the colour only: the shorthand took the shared chevron away (S4a P2) */
 #start-send { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: #ffffff; cursor: default; } #start-send:disabled { background: var(--field); color: var(--text-3); }
 #start-files { display: flex; flex-wrap: wrap; gap: 6px; } #start-files:empty { display: none; }
-.start .starters { flex-direction: row; flex-wrap: wrap; justify-content: center; margin-top: 0; } .start .hint { margin: 0; text-align: center; color: var(--text-3); font-size: 12px; }
+.start .hint { margin: 0; text-align: center; color: var(--text-3); font-size: 12px; }
 
 /* Whether a screen keeps to its design system */
 #fit .fit-line, #check .fit-line { margin: 0; padding: 4px 16px; font-size: 12px; font-weight: 500; } #fit .fit-line.ok, #check .fit-line.ok { color: #14ae5c; } #fit .fit-line.off, #check .fit-line.off { color: var(--warn); }
@@ -851,10 +851,10 @@ select:hover { background-color: var(--hover); } select:focus-visible { outline:
 /* The hand start: two equal buttons under the box, the look of the system page's
    actions. The grid's two equal columns take the widest label, "Start with an empty screen", so neither width changes with
    the way or readiness (L1, F11); readiness changes only which one is filled. The hint keeps two lines' room. */
-.start .start-row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; align-self: center; }
-.start .start-row button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--field); color: var(--text); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: default; }
-.start .start-row button.primary { border-color: transparent; background: var(--accent-fill); color: #ffffff; }
-.start .start-row button.primary:disabled:not([aria-busy="true"]) { background: var(--field); }
+.start .start-row { display: flex; align-items: center; gap: 8px; } .start .start-row .spacer { flex: 1; }
+.start #start-empty { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); color: var(--text); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: default; }
+.start #start-empty.primary { border-color: transparent; background: var(--accent-fill); color: #ffffff; }
+.start #start-empty.primary:disabled:not([aria-busy="true"]) { background: var(--field); }
 .start #start-hint { line-height: 18px; min-height: 36px; }
 
 /* A design system's documents and stylesheet, to be read. */
@@ -879,7 +879,6 @@ select:hover { background-color: var(--hover); } select:focus-visible { outline:
 #prompt-unscope[hidden] { display: none; } #prompt-scope { max-width: none; } #prompt .chip { max-width: 100%; }
 #prompt #model-slot { order: 1; flex: 1 0 100%; } #prompt .tool { order: 2; } #prompt .under .spacer { order: 3; } #prompt #review { order: 4; } #prompt-send { order: 5; }
 #prompt #model { max-width: 120px; } #prompt #model-more select { max-width: 110px; }
-.start .start-system { color: var(--text-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* A layer a state has made its own: a small mark in the list. */
 .item.layer.own .name::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--brand); vertical-align: middle; }
@@ -894,29 +893,12 @@ select:hover { background-color: var(--hover); } select:focus-visible { outline:
 .doc-tab:hover { color: var(--text); }
 .doc-tab[aria-selected="true"] { background: var(--field); color: var(--text); border-color: transparent; font-weight: 500; }
 
-/* The start box: Quick or Plan first */
-/* Its own class, not .segmented: the dashboard's layout switch is found by that name. The look is the same. */
-#start-way { display: flex; padding: 2px; margin-right: 4px; background: var(--field); border-radius: 6px; font-size: 12px; }
-#start-way button { all: unset; padding: 3px 10px; border-radius: 4px; color: var(--text-2); cursor: default; white-space: nowrap; }
-#start-way button[aria-checked="true"] { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
-#start-way button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-
 /* The new-file page: the start box alone, in place of the list */
 .dash-main.creating > :not(.start) { display: none; }
 .dash-main.creating .start { margin-top: 8vh; max-width: 760px; }
 .start .start-top { margin: 0 0 12px; } .start .start-top button { padding: 4px 8px; color: var(--text-2); }
 .start .error { margin: 0; text-align: center; color: var(--proto); font-size: 13px; }
 .start .under { flex-wrap: wrap; row-gap: 8px; }
-.start #start-run { padding-top: 8px; border-top: 1px solid var(--line); }
-.start .start-model { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.start .start-model select { max-width: 160px; }
-/* S4a P2: every control in the lower row is 30 px, on one centre line. The model's dropdown takes the row's look, as .start select
-   (the #model rule's field fill, clear border and 4 px corners are the composer's), and keeps the shared chevron, which that rule's
-   shorthand takes away, as in the composer (below, "The model's has one too"). */
-.start #model { height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background-color: transparent; color: var(--text-2); font-size: 12px; background-repeat: no-repeat; background-position: right 8px center; background-size: 10px 10px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10' fill='none' stroke='%238a8a8a' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 3.75 5 6.75 8 3.75'/%3E%3C/svg%3E"); }
-.start #model:hover:not(:disabled, [aria-busy="true"]) { background-color: var(--hover); }
-#start-way { box-sizing: border-box; height: 30px; } #start-way button { display: inline-flex; align-items: center; }
 
 /* Files: what is selected, and what can be done to all of it */
 .file-card.picked, .file-row.picked { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--accent-bg); }
@@ -1294,7 +1276,7 @@ body:has(#theme[hidden]):has(#device[hidden]) #side, body:has(#theme[hidden]):is
 #comment-form { padding: 8px 6px 6px; } #comment-form .bar { border-radius: 7px; }
 .file-card .thumb { border-radius: 8px; } .file-card .more { border-radius: 4px; }
 .comp-card .thumb-box { border-radius: 4px; }
-.start .bar { border-radius: 26px; } .start #model { border-radius: 8px; }
+.start .bar { border-radius: 26px; }
 /* An icon-only button is square (or round): as wide as it is tall, the icon in its middle (owner, 2026-12-02). */
 #theme button { box-sizing: border-box; width: 24px; height: 24px; padding: 0; display: inline-grid; place-items: center; }
 #sys-theme button { box-sizing: border-box; width: 28px; height: 28px; padding: 0; display: inline-grid; place-items: center; }
@@ -1867,6 +1849,16 @@ dialog .share-dialog button[aria-busy="true"] { opacity: 1; }
 #right .fig .fld:hover > .size.over, #right .fig .fld:focus-within > .size.over, #right .fig .fld > .size.over:has(select[aria-expanded="true"]) { opacity: 1; }
 #right .fig .fld:has(> .size.over) > .slot { right: 25px; }
 @media (prefers-reduced-motion: reduce) { #right .fig .fld .size .word, #right .fig .fld .size .icon, #right .fig .fld .size.over { transition: none; } }
+/* W and H while a token is bound: the mode's word gives way to the chip, its chevron over the chip's end as Gap's is
+   (panel-size-token-ux.md, 2026-12-26). .gives is put on by app.js's WORD_GIVES_WAY, the one switch: without it the word stays. */
+#right .fig .fld:has(> .size) > .slot { right: 25px; }
+#right .fig .fld:has(> .chip) > .size.gives { position: absolute; top: 50%; right: 7px; z-index: 1; width: 16px; min-width: 0; margin-top: -10px; border-radius: 4px; background: var(--panel); opacity: 0; transition: opacity 100ms var(--ease-out); }
+#right .fig .fld:has(> .chip) > .size.gives > .word { display: none; }
+#right .fig .fld:has(> .chip) > .size.gives > .icon { opacity: 1; transition: none; }
+#right .fig .fld:has(> .chip:hover) > .size.gives { background: linear-gradient(var(--tint-hover), var(--tint-hover)) var(--panel); }
+#right .fig .fld:has(> .chip:active) > .size.gives { background: linear-gradient(var(--tint-pressed), var(--tint-pressed)) var(--panel); }
+#right .fig .fld:not(.off):hover:has(> .chip) > .size.gives, #right .fig .fld:not(.off):focus-within:has(> .chip) > .size.gives, #right .fig .fld:has(> .chip) > .size.gives:has(select[aria-expanded="true"]) { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { #right .fig .fld:has(> .chip) > .size.gives { transition: none; } }
 /* A menu that opens under a field is as wide as it (ux review, step 1, L6): a row's check sits 8px after its words, not the
    24px kept for a shortcut, so the chosen mode's row no longer widens it. */
 .select-menu button:not(:has(kbd)) { gap: 8px; }
@@ -2141,6 +2133,8 @@ dialog .share-foot button[aria-disabled="true"], dialog .share-foot button[aria-
 .web-menu button[aria-disabled="true"], .web-menu button[aria-disabled="true"] .icon { color: var(--text-3); }
 .web-menu button[aria-disabled="true"]:hover:not(:focus-visible), .web-menu button[aria-disabled="true"]:active { background: none; }
 .web-menu .web-count { flex: none; color: var(--text-3); }
+/* The one field’s which-one choice (spec-web-one-row.md §1.7): Baker’s .menu, as wide as the box; the host cut at 160 px with “…”, the whole address in the row’s title. */
+.web-which .web-which-page { min-width: 0; white-space: nowrap; } .web-which .host { display: inline-block; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 /* §2. The field: a block of two rows, the 28 px box, 4 px, and its 16 px line (reserved, so a reason never moves anything: L1). */
 .files .web-field { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .web-box { display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: 28px; min-width: 0; padding: 0 4px 0 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
@@ -2290,6 +2284,35 @@ dialog .share-foot button[aria-disabled="true"], dialog .share-foot button[aria-
 .picture-card .pc-row2 { height: 18px; min-height: 0; }
 /* More’s menu: a row off is aria-disabled, --text-3, its reason in its title, as the “+” menu's (web-menu); Remove red (F13). */
 .picture-menu button[aria-disabled="true"]:not(.danger) { color: var(--text-3); }
+/* Item 5’s Make card (spec-web-one-row.md §2.1): the research card’s frame with gap 8; the title 13/20 500 at most 3 lines, its lead
+   not selectable (L3); the reference, the target and the cost 11/16 --text-2; row 1, 24 high, Not now then Make at the right, 4
+   apart; row 2 the status, 18 high, drawn empty from the start (L1). Neither button is red (F13). */
+.msg .picture-offer { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.msg .picture-offer.rise { animation: run-rise 140ms var(--ease-out); } /* once: want.js takes .rise off after it */
+@media (prefers-reduced-motion: reduce) { .msg .picture-offer.rise { animation: none; } }
+.picture-offer p { margin: 0; }
+.picture-offer .po-title { color: var(--text); font-size: 13px; line-height: 20px; font-weight: 500; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.picture-offer .po-lead { user-select: none; -webkit-user-select: none; }
+.picture-offer .po-words { user-select: text; -webkit-user-select: text; }
+.picture-offer .po-ref, .picture-offer .po-for, .picture-offer .po-cost { display: flex; align-items: center; gap: 4px; min-width: 0; color: var(--text-2); font-size: 11px; line-height: 16px; user-select: none; -webkit-user-select: none; }
+.picture-offer .po-ref img { flex: none; width: 16px; height: 16px; border-radius: 4px; object-fit: cover; }
+.picture-offer .po-ref .icon { flex: none; }
+.picture-offer .po-ref .name, .picture-offer .po-for { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picture-offer .po-for { display: block; }
+.picture-offer .po-row1 { display: flex; align-items: center; justify-content: flex-end; gap: 4px; height: 24px; min-width: 0; }
+.picture-offer .po-row1 .fix-all { margin: 0; line-height: 24px; }
+.picture-offer .po-make { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; flex: none; height: 24px; padding: 0 10px; border-radius: 7px;
+  background: var(--accent-fill); color: #ffffff; font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap; cursor: default; user-select: none; -webkit-user-select: none; }
+.picture-offer .po-make:hover:not([aria-disabled="true"], [aria-busy="true"]) { background: var(--accent-fill-hover); }
+.picture-offer .po-make:active:not([aria-disabled="true"], [aria-busy="true"]) { background: var(--accent-fill-pressed); }
+.picture-offer .po-make[aria-disabled="true"] { background: var(--field); color: var(--text-3); } /* off, its reason in its title and on row 2 (F7, F6) */
+.picture-offer .po-make:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.picture-offer .po-said { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 12px; line-height: 18px; }
+.picture-offer .po-row2 { display: flex; align-items: center; height: 18px; min-height: 0; }
+.picture-offer .po-row2 .fix-status { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picture-offer .po-row2 .fix-status .icon { flex: none; }
+.picture-offer .po-row2 .fix-status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.research-card .rc-acts .rc-without { margin: 0; line-height: 24px; flex: none; }
 .picture-menu button[aria-disabled="true"]:hover:not(:focus-visible), .picture-menu button[aria-disabled="true"]:active { background: none; }
 @media (prefers-reduced-motion: reduce) { .msg .picture-card.rise { animation: none; } }
 /* ── Frame block: the design system page's covers (Addendum 1, A6) ── */
@@ -2650,6 +2673,77 @@ body[data-host] #theme, body[data-host] #device, body[data-host] #device-icon { 
 
 /* A component that isn't visible in its preview, said in Design (canvas-component-frame-ux.md §1): as the off line reads. */
 #right #host-none { margin: 0; padding: 0 16px 8px; color: var(--text-2); font-size: 12px; line-height: 18px; }
+/* “Reset to {default}” off, where Baker can't tell which layer there is this one: aria-disabled, so its reason and the keyboard stay (F7). */
+#own-layer .quiet[aria-disabled="true"], #own-layer .quiet[aria-disabled="true"]:hover, #own-layer .quiet[aria-disabled="true"]:active { background: none; color: var(--text-3); opacity: 1; }
+
+/* The start page: one box, its lower row of 28 px
+   controls 12 px in (20 − 12 = 8, their corner, L4); under it the folder chip and Go to canvas. */
+.start .bar { padding: 16px 12px 12px 16px; border-radius: 20px; }
+.start .under { gap: 4px; flex-wrap: nowrap; }
+.start .tool { width: 28px; height: 28px; }
+#start-send { width: 28px; height: 28px; }
+/* A chip that opens a menu (chip-menu.js): its words, then a 16 px chevron. The model chip gives way first in a narrow box. */
+.menu-chip { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 2px; flex: none; min-width: 0; max-width: 100%; height: 28px; padding: 0 6px 0 8px; border-radius: 8px; color: var(--text-2); font-size: 12px; line-height: 18px; white-space: nowrap; cursor: default; user-select: none; -webkit-user-select: none; }
+.menu-chip .words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.menu-chip .icon { flex: none; }
+.menu-chip[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+.start .model-chip { flex: 0 1 auto; }
+#start-folder { color: var(--text-3); }
+/* The chip's menu: Baker's .menu (radius 8, rows 4), rows 28 px with the check in its own 14 px column, wider than a short chip
+   (L6, a named departure). A heading is 24 px: model-menu.js counts the Effort part's room in these two. */
+.chip-menu { z-index: 40; min-width: 220px; max-height: calc(100vh - 8px); overflow-y: auto; overscroll-behavior: contain; }
+.chip-menu button { justify-content: flex-start; align-items: center; gap: 6px; height: 28px; padding: 0 8px; }
+.chip-menu button.two { height: auto; padding-top: 5px; padding-bottom: 5px; align-items: flex-start; }
+.chip-menu button.two .check { margin-top: 2px; }
+.chip-menu .check { flex: none; display: grid; place-items: center; width: 14px; height: 14px; }
+.chip-menu .check .icon { color: var(--accent-text); }
+.chip-menu .words { display: flex; flex-direction: column; align-items: stretch; gap: 0; flex: 1; min-width: 0; }
+.chip-menu .text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-menu .sub { color: var(--text-3); font-size: 11px; line-height: 14px; white-space: nowrap; }
+.chip-menu .note { flex: none; margin-left: auto; padding-left: 16px; color: var(--text-3); font-size: 11px; white-space: nowrap; }
+.chip-menu .group { box-sizing: border-box; height: 24px; padding: 6px 8px 2px; color: var(--text-3); font-size: 11px; line-height: 16px; user-select: none; -webkit-user-select: none; }
+/* A folder's card in the grid shows what it holds (shell-start-empty-folders-spec.md §16; owner, 2026-12-25, item 16): the file
+   card's size and box, its 200 px picture box first, the name and sub line under it (ux's approved drawing), drawn as a folder: a back with a tab, up to three sheets (its latest files' kept
+   pictures, folder-card.js), and a front pocket over them. Plain shapes and small kept pictures only: no blur, filter, gradient or
+   live frame (F8). The folders' grid takes the files' columns, so the rows line up. The list keeps its small icon (.file-row). */
+:root { --folder-back: #dcdcd7; --folder-front: #e9e9e5; }
+@media (prefers-color-scheme: dark) { :root { --folder-back: #2c2c30; --folder-front: #242427; } }
+.folder-grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 20px; }
+/* 12 above the box, 4 under it, 10 under the sub line: 26 in all, as the file card's 16 + 10, so both cards are one height. The ⋯ is
+   on the name line, as on every grid card (W8): 12 + 200 + 4, then (20 − 24) ÷ 2. */
+.folder-grid .file-card.folder { display: flex; flex-direction: column; align-items: stretch; gap: 0; min-height: 68px; padding: 12px 16px 6px; border-radius: 16px; }
+.folder-grid .file-card.folder .name { flex: none; padding-right: 22px; } .folder-grid .file-card.folder .more { top: 214px; right: 10px; }
+.folder-grid .file-card.folder .sub { flex: none; margin: 0 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-card.folder .sub .warn { color: var(--proto); }
+.folder-art { position: relative; flex: none; height: 200px; margin: 0 -8px 4px; pointer-events: none; }
+.folder-art .back, .folder-art .pocket { position: absolute; left: 10%; right: 10%; border-radius: 10px; }
+.folder-art .back { top: 23px; bottom: 6px; background: var(--folder-back); }
+.folder-art .back::before { content: ""; position: absolute; left: 0; top: -13px; width: 38%; height: 23px; border-radius: 8px 8px 0 0; background: var(--folder-back); }
+/* The pocket: 56 % of the picture box's height (112 px), 6 px above its bottom as the back (ux, 2026-12-26), its top edge a 1 px --line. */
+.folder-art .pocket { bottom: 6px; height: 56%; background: var(--folder-front); box-shadow: 0 -1px 0 var(--line); }
+/* A sheet has its first frame's shape (--a, width ÷ height, from pictureSize; 528 × 400 when the picture was kept without it; C25),
+   at most 44 % of the box's height (88 px) and 40 % of its width; where it sits, its size and its turn: folder-card.js sheetPlaces.
+   Turned and set to its side, it stays inside the back with 4 px clear on each side: no wider than (40 % − 4 px) × --k (folder-card.js
+   sheetFit; ux, 2026-12-26). Its middle sits 8 px under the pocket's top edge. */
+.folder-art .sheet { --sw: min(calc(min(40%, 88px * var(--a, 0.55)) * var(--s, 1)), calc((40% - 4px) * var(--k, 1))); position: absolute; width: var(--sw); aspect-ratio: var(--a, 0.55);
+  left: calc(50% + var(--side, 0) * 0.7 * var(--sw)); top: calc(44% - 6px + 8px + var(--back, 0) * 12px);
+  transform: translate(-50%, calc(-50% + var(--up, 0px))) rotate(var(--r, 0deg)); border-radius: 4px; box-shadow: 0 0 0 1px var(--line); background: var(--placeholder); overflow: hidden; }
+.folder-art .sheet img { position: absolute; display: block; max-width: none; opacity: 0; transition: opacity 220ms var(--ease-fade); }
+@media (prefers-color-scheme: dark) { .folder-art .sheet.plain { background: var(--panel); } } /* in dark, a plain sheet reads in front of --folder-back (ux, 2026-12-26) */
+.folder-art .sheet.ready { background: #ffffff; } .folder-art .sheet.ready img { opacity: 1; }
+.folder-art .sheet .bad { position: absolute; right: 4px; top: 4px; width: 12px; height: 12px; border-radius: 50%; background: var(--proto); color: #ffffff; font-size: 9px; line-height: 12px; font-weight: 700; text-align: center; }
+/* A folder that holds only folders: two small folders in place of sheets (ux's drawing, scaled to the 200 px box). */
+.folder-art .mini { position: absolute; width: 77px; height: 53px; transform: translateY(var(--up, 0px)) rotate(var(--r, 0deg)); }
+.folder-art .mini .back, .folder-art .mini .pocket { left: 0; right: 0; border-radius: 8px; }
+.folder-art .mini .back { top: 10px; bottom: 0; } .folder-art .mini .back::before { top: -8px; height: 13px; border-radius: 7px 7px 0 0; }
+.folder-art .mini .pocket { bottom: 0; height: 60%; }
+.folder-art .lock { position: absolute; right: 14%; bottom: 20px; color: var(--text-3); }
+/* Over, keyboard focus or a file dragged over: the pocket 6 px down and the sheets 8 px up, on transform only, 120 ms (F8). The card
+   itself answers as a file card does: its stroke on hover, the 2 px --accent ring on keyboard focus (F2), the drop mark. */
+.folder-art .pocket, .folder-art .sheet, .folder-art .mini { transition: transform 120ms var(--ease-in-out); }
+.file-card.folder:hover .folder-art .pocket, .file-card.folder:focus-visible .folder-art .pocket, .file-card.folder.drop .folder-art .pocket { transform: translateY(6px); }
+.file-card.folder:hover .folder-art, .file-card.folder:focus-visible .folder-art, .file-card.folder.drop .folder-art { --up: -8px; }
+@media (prefers-reduced-motion: reduce) { .file-card.folder .folder-art { --up: 0px !important; } .file-card.folder .folder-art .pocket { transform: none !important; } }
 
 /* The zoom menu’s level, typed (property-canvas-ux-rulings.md B7): the side panel's field, 28 high, at the menu's inner radius (8 − 4, L4), its text on
    the rows' line. Its border is its one ring (F2). */

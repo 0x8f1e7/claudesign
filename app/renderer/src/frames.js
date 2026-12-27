@@ -62,7 +62,8 @@ export const serialize = (screen) => `<!doctype html>\n${screen.doc.documentElem
 function tokenResolver() {
   // ── The panel's names → the longhand the cascade is about (the panel reads the top side / corner, as the probe does).
   const LONG = { "border-color": "border-top-color", "border-width": "border-top-width", "border-radius": "border-top-left-radius", gap: "row-gap" };
-  const INHERITED = new Set(["color", "font-family", "font-size", "font-weight", "font-style", "line-height", "letter-spacing", "word-spacing", "text-align", "text-transform", "text-indent", "white-space", "fill", "stroke", "stroke-width", "visibility", "cursor", "list-style-type"]);
+  const INHERITED = new Set(["color", "font-family", "font-size", "font-weight", "font-style", "line-height", "letter-spacing", "word-spacing", "text-align", "text-transform", "text-indent", "white-space", "fill", "stroke", "stroke-width", "visibility", "cursor", "list-style-type", "text-shadow"]);
+  const TEXTS = new Set(["box-shadow", "text-shadow", "filter"]); // a shadow with a token in it is answered as it is written, so that a change keeps the token
   const SIDES = ["top", "right", "bottom", "left"], CORNERS = ["top-left", "top-right", "bottom-right", "bottom-left"];
   // longhand → [[shorthand, position or null (any component, checked by trial)]], nearest first.
   const SHORT = {};
@@ -234,13 +235,16 @@ function tokenResolver() {
     // The token's value must be one this property takes: an invalid var() falls back to inherit/initial, which can equal
     // the value in force by chance (font-family: var(--size) on a text that inherits the same family).
     const sub = getComputedStyle(el).getPropertyValue(name).trim();
-    if (!sub || !CSS.supports(prop, sub)) return false;
+    return !!sub && CSS.supports(prop, sub) && gives(el, prop, `var(${name})`);
+  }
+  /** Whether a value, set here, gives what is in force. Put back as it was. */
+  function gives(el, prop, value) {
     const now = getComputedStyle(el).getPropertyValue(prop);
     // Put back as written, the attribute's own text: a longhand of a shorthand that uses var() (background: var(--bg)) reads
     // "" and, put back by property, would be taken out, and the layer drawn without it until the frame is built again (2026-12-05).
     // Set before it is removed: Chrome, removing a style it has not written out yet, leaves style="" behind.
     const was = el.getAttribute("style");
-    el.style.setProperty(prop, `var(${name})`, "important");
+    el.style.setProperty(prop, value, "important");
     const then = getComputedStyle(el).getPropertyValue(prop);
     el.setAttribute("style", was ?? ""); if (was === null) el.removeAttribute("style");
     return now === then;
@@ -269,7 +273,9 @@ function tokenResolver() {
       // currentColor (a declaration or an icon's fill="currentColor") is the colour of the element it is drawn on, which is what
       // gets resolved; that it is so is checked first: what does not paint as the text colour there is raw.
       if (kw === "currentcolor" && prop !== "color" && depth < 2) return getComputedStyle(el).getPropertyValue(prop) === getComputedStyle(el).getPropertyValue("color") ? resolve(el, "color", depth + 1) : { raw: true };
-      for (const name of candidates({ ...d, wanted: prop })) if (holds(e, prop, name)) return { names: chain(e, name), from: d.inline ? null : d.sel };
+      // A shadow that is inherited is also tried on the layer itself: an em, or a token set again on the way, is another shadow there.
+      for (const name of candidates({ ...d, wanted: prop })) if (holds(e, prop, name) && (e === el || !TEXTS.has(prop) || holds(el, prop, name))) return { names: chain(e, name), from: d.inline ? null : d.sel };
+      if (TEXTS.has(prop) && /var\(/i.test(d.value) && d.value.length <= 400 && gives(e, prop, d.value) && (e === el || gives(el, prop, d.value))) return { names: [], from: d.inline ? null : d.sel, text: d.value };
       return { raw: true, value: d.value.slice(0, 120) };
     }
     return { raw: true };
@@ -298,7 +304,29 @@ function tokenResolver() {
       }
       return out;
     },
-    /** { property: { names, from } | null } for one element: the chain of custom properties the winning declaration uses. */
+    /** { property: value | null } for one element: what its winning declaration writes, as written (a token stays a token, a %
+     *  stays %), or null when nothing in its sheets or its own style declares it (an auto width is then not written). A longhand
+     *  a shorthand writes gives its part (margin: 0 auto → margin-left auto); one it can’t be told apart in (flex-basis in flex,
+     *  a corner of an elliptical radius) is null, and the shorthand is asked for itself. */
+    written(el, props) {
+      if (!index) index = build();
+      const out = {};
+      for (const p of props) {
+        out[p] = null;
+        try {
+          const d = declared(el, p);
+          if (!d) continue;
+          if (d.via === p) { out[p] = d.value.slice(0, 200); continue; }
+          if (typeof d.pos !== "number" || d.value.includes("/")) continue;
+          const parts = splitTop(d.value, " ").map((x) => x.trim()).filter(Boolean), n = parts.length;
+          const at = n === 1 ? 0 : n === 2 ? d.pos % 2 : n === 3 ? (d.pos === 3 ? 1 : d.pos) : d.pos;
+          if (n <= 4 && parts[at]) out[p] = parts[at].slice(0, 200);
+        } catch {}
+      }
+      return out;
+    },
+    /** { property: { names, from } | null } for one element: the chain of custom properties the winning declaration uses. A shadow
+     *  that isn't one token but has one in it: no names, and its text as written (TEXTS). */
     of(el, props) {
       if (!index) index = build();
       const out = {};
@@ -1320,12 +1348,13 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
       // The box a layer would have set Absolute as the toggle sets it (its static parent relative, left and top where it is), asked
       // once, when the designer turns Absolute on: the write they asked for. Never asked by inspect, which only reads (C8). Tried
       // for a moment and put back exactly, the layer's and the parent's style attributes as they were; measured as inspect's box
-      // is, with its turns off. [w, h, absW, absH, mcW, mcH] (mc: with width max-content too), or null when there is no such element
+      // is, with its turns off. [w, h, absW, absH, mcW, mcH] (mc: with width max-content too; six more where a right or bottom is set,
+      // below), or null when there is no such element
       // or it is Absolute already.
       const el = find(m.id), par = el?.parentElement, cs = el && getComputedStyle(el);
       if (!el || /absolute|fixed/.test(cs.position)) return send({ type: "absbox", seq: m.seq, box: null });
       const was = el.getAttribute("style"), pwas = par ? par.getAttribute("style") : null, lift = !!par && getComputedStyle(par).position === "static";
-      let box = null;
+      let box = null; const wide = [el.style.getPropertyValue("width"), el.style.getPropertyPriority("width")];
       try {
         for (const p of ["rotate", "scale", "transform"]) if (cs.getPropertyValue(p) !== "none") el.style.setProperty(p, "none", "important");
         const o = el.getBoundingClientRect();
@@ -1339,6 +1368,18 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
         el.style.setProperty("width", "max-content", "important");
         const c = el.getBoundingClientRect();
         box = [o.width, o.height, b.width, b.height, c.width, c.height];
+        // A right or bottom it is offset by would hold it from both sides once Absolute, so the toggle makes it auto: which are set (in flow the
+        // value is as written, "auto" where none is), and the same boxes without them, go after. None: six numbers.
+        el.style.setProperty("position", "static", "important");
+        const off = ["right", "bottom"].filter((s) => cs.getPropertyValue(s) !== "auto");
+        if (off.length) {
+          el.style.setProperty("position", "absolute", "important");
+          for (const s of off) el.style.setProperty(s, "auto", "important");
+          const e = el.getBoundingClientRect();
+          el.style.removeProperty("width"); if (wide[0]) el.style.setProperty("width", ...wide);
+          const d = el.getBoundingClientRect();
+          box.push(off.includes("right") ? 1 : 0, off.includes("bottom") ? 1 : 0, d.width, d.height, e.width, e.height);
+        }
       } finally {
         el.setAttribute("style", was ?? ""); if (was === null) el.removeAttribute("style");
         if (lift) { par.setAttribute("style", pwas ?? ""); if (pwas === null) par.removeAttribute("style"); }
@@ -1399,6 +1440,12 @@ function probe(token, parentOrigin, tokens, layoutKit, goOf, guardOf, historyOf,
       const el = find(m.id), unread = tokens.unread();
       if (!el || unread.length) return send({ type: "inherited", seq: m.seq, values: null, need: unread.slice(0, 20) });
       send({ type: "inherited", seq: m.seq, values: tokens.inherited(el, m.props || []), need: [] });
+    } else if (m.type === "written") {
+      // What one layer's own CSS in force writes, as written (tokens.written): “Use on” a labelled placeholder keeps a size as written.
+      if (m.sheets && typeof m.sheets === "object") tokens.load(m.sheets);
+      const el = find(m.id), unread = tokens.unread();
+      if (!el || unread.length) return send({ type: "written", seq: m.seq, values: null, need: unread.slice(0, 20) });
+      send({ type: "written", seq: m.seq, values: tokens.written(el, m.props || []), need: [] });
     } else if (m.type === "preview") {
       // A colour being dragged in the picker, drawn on the live document for the moment; the edit writes it on release.
       for (const [id, prop, value] of m.changes || []) { const el = find(id); if (el && typeof prop === "string" && typeof value === "string") el.style.setProperty(prop, value); }
@@ -2242,7 +2289,8 @@ addEventListener("message", (e) => {
     .map(([family, weight, style]) => [family.trim().replace(/^(["'])(.*)\1$/, "$2"), weight.trim().slice(0, 20), style.trim().slice(0, 20)])); // [family, weight, style], short strings
   else if (m.type === "tokens") w.resolve(cleanTokens(m, w.props || []));
   else if (m.type === "inherited") w.resolve(cleanInherited(m, w.props || []));
-  else if (m.type === "absbox" && Object.keys(m).length === 4 && (m.box === null || (Array.isArray(m.box) && m.box.length === 6 && m.box.every(finite)))) w.resolve(m.box && { w: m.box[0], h: m.box[1], absW: m.box[2], absH: m.box[3], mcW: m.box[4], mcH: m.box[5] }); // { bk, type, seq, box }: send() adds bk
+  else if (m.type === "written") w.resolve(cleanInherited(m, w.props || [])); // the same plain data: a short value each property takes, else null
+  else if (m.type === "absbox" && Object.keys(m).length === 4 && (m.box === null || (Array.isArray(m.box) && (m.box.length === 6 || m.box.length === 12) && m.box.every(finite)))) w.resolve(m.box && { w: m.box[0], h: m.box[1], absW: m.box[2], absH: m.box[3], mcW: m.box[4], mcH: m.box[5], ...(m.box.length === 12 ? { right: m.box[6] === 1, bottom: m.box[7] === 1, free: { absW: m.box[8], absH: m.box[9], mcW: m.box[10], mcH: m.box[11] } } : {}) }); // { bk, type, seq, box }: send() adds bk
   else if (m.type === "landroom" && Object.keys(m).length === 4 && Array.isArray(m.room) && m.room.length === 12 && m.room.every(finite)) w.resolve(Object.fromEntries(ROOM.map((k, i) => [k, m.room[i]]))); // { bk, type, seq, room }: send() adds bk
   else if (m.type === "shown" && Object.keys(m).length === 4 && (m.shown === true || m.shown === false || m.shown === null)) w.resolve(m.shown); // { bk, type, seq, shown }: send() adds bk
   else if (m.type === "room") w.resolve(cleanRoom(m));
@@ -2464,15 +2512,17 @@ export function fontsOf(frame) {
 /** A token's name as it may come from a frame: a custom property, short. A chain has at most 8. */
 const TOKEN_NAME = /^--[A-Za-z0-9_-]{1,100}$/;
 const chainOf = (v) => (Array.isArray(v) && v.length && v.length <= 8 && v.every((n) => typeof n === "string" && TOKEN_NAME.test(n)) ? v.slice() : null);
-/** The frame's answer to "tokens", rebuilt: only the properties asked for, each { names, from } or null; the colours as
- *  [id, property, names]; the sheets it asks for as URLs. */
+const closed = (v) => { let n = 0; for (const x of v) { if (x === "(") n++; else if (x === ")" && --n < 0) return false; } return n === 0; };
+const shadowText = (p, v) => (/^(box-shadow|text-shadow|filter)$/.test(p) && typeof v === "string" && v.length <= 400 && /var\(/i.test(v) && !/[;{}[\]!<>\\"']|\/\*|\*\/|\b(url|src)\(/i.test(v) && closed(v) && CSS.supports(p, v) ? v.trim() : null); // never what would end the declaration, or eat the rest of the style
+/** The frame's answer to "tokens", rebuilt: only the properties asked for, each { names, from } or null, a shadow with a token in it
+ *  { names: [], from, text }; the colours as [id, property, names]; the sheets it asks for as URLs. */
 function cleanTokens(m, props) {
   const need = (Array.isArray(m.need) ? m.need : []).slice(0, 20).filter((u) => typeof u === "string" && u.length < 500);
   if (!m.values || typeof m.values !== "object") return { values: null, colors: [], need };
   const values = {};
   for (const p of props) {
-    const r = m.values[p], names = r && typeof r === "object" ? chainOf(r.names) : null;
-    values[p] = names ? { names, from: typeof r.from === "string" ? r.from.slice(0, 120) : null } : null;
+    const r = m.values[p], names = r && typeof r === "object" ? chainOf(r.names) : null, text = r && typeof r === "object" && !names ? shadowText(p, r.text) : null;
+    values[p] = names || text ? { names: names || [], from: typeof r.from === "string" ? r.from.slice(0, 120) : null, ...(text ? { text } : {}) } : null;
   }
   const colors = (Array.isArray(m.colors) ? m.colors.slice(0, 400) : []).filter((c) => Array.isArray(c) && idOrAddress(c[0]) && COLOR_PROPS.includes(c[1]) && chainOf(c[2])).map((c) => [c[0], c[1], c[2].slice()]);
   return { values, colors, need: [] };
@@ -2535,7 +2585,8 @@ function cleanRoom(m) { // { bk, type, seq, … } and nothing else, finite numbe
   if (Object.keys(m).length !== 10 || !box || !finite(m.tall) || !(m.low === null || finite(m.low)) || !finite(m.top) || typeof m.win !== "boolean" || typeof m.soon !== "boolean" || typeof m.none !== "boolean") return null;
   return { tall: m.tall, main: m.main && { x: m.main[0], y: m.main[1], width: m.main[2], height: m.main[3] }, low: m.low, top: m.top, win: m.win, soon: m.soon, none: m.none };
 }
-/** The box a layer would have set Absolute (see the probe's "absbox"): { w, h, absW, absH, mcW, mcH }, or null when the frame did not
+/** The box a layer would have set Absolute (see the probe's "absbox"): { w, h, absW, absH, mcW, mcH }, with { right, bottom, free: the last four with
+ *  those sides auto } where it has a right or a bottom of its own or a class's; or null when the frame did not
  *  answer within 250 ms, doesn't have it, or it is Absolute already. Asked only by the Absolute toggle, never by inspect (C8). */
 export async function absBoxOf(frame, el) {
   const id = frame.screen.ids.get(el);
@@ -2548,6 +2599,22 @@ export async function inheritedOf(frame, el, props, opts) { // opts: { until }, 
   const id = frame.screen.ids.get(el);
   if (!id) return null;
   const message = { type: "inherited", id, props };
+  if (frame.sheetsFor !== frame.token && frame.sheetUrls?.length) { message.sheets = await sheetsFor(frame.sheetUrls); frame.sheetsFor = frame.token; }
+  let r = await ask(frame, message, 1000, opts);
+  if (r && !r.values && r.need.length && frame.sheetsFor !== frame.token + "|asked") {
+    frame.sheetUrls = r.need;
+    const token = frame.token;
+    r = await ask(frame, { ...message, sheets: await sheetsFor(r.need) }, 1000, opts);
+    frame.sheetsFor = r?.values ? token : token + "|asked";
+  }
+  return r && r.values ? r.values : null;
+}
+/** What a layer's own CSS in force writes, as written: { property: value | null } (null where nothing declares it), or null if
+ *  the frame did not answer. The sheets go as for inheritedOf. */
+export async function writtenOf(frame, el, props, opts) {
+  const id = frame.screen.ids.get(el);
+  if (!id) return null;
+  const message = { type: "written", id, props };
   if (frame.sheetsFor !== frame.token && frame.sheetUrls?.length) { message.sheets = await sheetsFor(frame.sheetUrls); frame.sheetsFor = frame.token; }
   let r = await ask(frame, message, 1000, opts);
   if (r && !r.values && r.need.length && frame.sheetsFor !== frame.token + "|asked") {

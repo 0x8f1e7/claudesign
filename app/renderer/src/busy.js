@@ -23,6 +23,11 @@ export const SECOND_PRESS = 500;
 /** Whether a key or a click is the person's own: a real key, a press, or Enter, Space or a screen reader's press on a button (each a real
  *  click). */
 export const realPress = (e) => e?.isTrusted === true;
+/** Whether a keydown is the chat’s Enter, the one that acts: Enter with no ⇧ that doesn’t end a word being composed. An input method
+ *  (macOS’s Telex, VNI) composes until Space or Enter: the keydown that ends the word comes isComposing and does nothing (Chrome),
+ *  and the Enter given after the word (WebKit: keyCode 229, isComposing false) acts, once. The prompt and the fields that act on Enter
+ *  beside it (the “+” menu’s web and picture fields, the Make card’s) use this one rule (the coordinator, 2026-12-26). */
+export const enterActs = (e) => e?.key === "Enter" && !e.shiftKey && !e.isComposing;
 
 // The bar under the top bar (#busy) is the busy state of what has no button (opening a file, ⌘E). The page sets
 // body[data-busy] while it waits; the bar shows (body[data-busy-shown]) after the same delay, for at least the same time.

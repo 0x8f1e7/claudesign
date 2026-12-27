@@ -165,11 +165,13 @@ export function sideV(ny, how, now, ph, h) {
 
 /** A drag or a nudge of d px along one axis, from where the layer's anchored sides were (base: { start, end, center } in px),
  *  in whole px, its constraint kept: what release or the key writes. The same declarations sideH and sideV write for that
- *  constraint. sides: ["left", "right", "width"] or ["top", "bottom", "height"]. */
+ *  constraint, but for the size: held by both sides, both go by the same d and no size is written. One of its own (px, %, a token's, a
+ *  class's) stays as it is, an auto one comes out as wide as it was, so the far side keeps a fraction the near one lost (2026-12-26: 100px wide between left and right became auto, 380 wide).
+ *  sides: ["left", "right", "width"] or ["top", "bottom", "height"]. */
 export function shift(base, d, how, sides) {
-  const [a, b, size] = sides;
+  const [a, b] = sides;
   if (how === "end") return { [b]: px(Math.round(base.end - d)), [a]: "auto" };
-  if (how === "both") return { [a]: px(Math.round(base.start + d)), [b]: px(Math.round(base.end - d)), [size]: "auto" };
+  if (how === "both") return { [a]: px(Math.round(base.start + d)), [b]: px(r2(base.end + base.start - Math.round(base.start + d))) }; // no size: a move writes none
   if (how === "center") return { [a]: centre(Math.round(base.center + d)), [b]: "" };
   return { [a]: px(Math.round(base.start + d)), [b]: "" };
 }
@@ -315,10 +317,12 @@ export function inRoom(room, p) {
   const kx = room.ow ? room.w / room.ow : 1, ky = room.oh ? room.h / room.oh : 1;
   return { x: (p.x - room.x) / (kx || 1) - room.left + room.sx, y: (p.y - room.y) / (ky || 1) - room.top + room.sy };
 }
-/** The sides a layer dropped at `at` gets in its new parent, in whole px, the constraints it had kept. */
+/** The sides a layer dropped at `at` gets in its new parent, in whole px, the constraints it had kept. Held by both sides there, its size is
+ *  what they leave (auto), as drawn: this is no move, and a size of its own could come to another one in that parent (a %, a class's). */
 export function landAt(at, size, room, how = {}) {
+  const held = (h, s) => (h === "both" ? { [s[2]]: "auto" } : {});
   const base = (a, s, r) => ({ start: a, end: r - a - s, center: a - r / 2 });
-  return { ...shift(base(at.x, size.w, room.pw), 0, how.h || "start", H_SIDES), ...shift(base(at.y, size.h, room.ph), 0, how.v || "start", V_SIDES) };
+  return { ...shift(base(at.x, size.w, room.pw), 0, how.h || "start", H_SIDES), ...held(how.h, H_SIDES), ...shift(base(at.y, size.h, room.ph), 0, how.v || "start", V_SIDES), ...held(how.v, V_SIDES) };
 }
 /** The size a layer dropped into another parent, placed absolutely, needs written to stay as it is drawn: { width?, height? }.
  *  abs: it was placed absolutely already. look: the frame's inspect answer; trial: its "absbox" answer (a layer in flow), or null;

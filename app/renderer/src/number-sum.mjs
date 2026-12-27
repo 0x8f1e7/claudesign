@@ -101,8 +101,40 @@ export const NUMBER_SAYS = {
   token: left(["uses a token here", "use a token here"]),
   // One layer, n of the field's sides or corners with a token; the way out in the words of the row's own button (“Padding: each side”, “Independent corners”), when they aren’t open already.
   among: (n, of, what, open) => `${n === 1 ? `One of these ${what}s uses a token` : `${n < of ? "Some of these" : "These"} ${what}s use tokens`}, so nothing was changed. ${open ? "Change" : `Open ${what === "side" ? "each side" : "independent corners"} to change`} them one by one.`,
+  // One layer whose field shows no chip: a gap on Auto over a token, and Inspect's.
+  typed: (field, token) => `${field} is the token ${token}. Detach it to type a value.`,
+  gone: (field, token) => `${field} isn’t on the token ${token} any more, so nothing was changed.`, // the toast’s Detach, pressed after another change
   tokens: "Each of these layers uses a token here. Detach it on each layer to type a value.",
   auto: left(["is on Auto here", "are on Auto here"]),
   none: left(["has no max here", "have no max here"]),
   frame: (side, typed) => `${side} takes a whole number from 40 to 4000; “${typed}” was not used.`, // a drawn frame's own, as the server takes it
 };
+/** A layer that keeps the token of its size where it is placed freely (made Absolute, dropped in a free parent) takes the token's size: what is
+ *  said when that isn't the size it was drawn at, by more than half a px ("" when none is). layers: for each, its sizes on a token,
+ *  [{ field: "Width" or "Height", token, was, now }] in px; one that wasn't measured (was or now not a number) is not said. */
+export function keptSizeWords(layers) {
+  const changed = layers.map((sizes) => sizes.filter((s) => Number.isFinite(s.was) && Number.isFinite(s.now) && Math.abs(s.now - s.was) > 0.5)).filter((sizes) => sizes.length);
+  if (changed.length > 1) return `${changed.length} layers keep a token for their size and changed size.`;
+  return (changed[0] || []).map((s) => `${s.field} keeps its token ${s.token} and is now ${two(s.now)}.`).join(" ");
+}
+/** A layer placed freely with a token that wasn't in use: on its size (it filled, started from a basis, or was inline), whose drawn size is kept, or
+ *  on a side (a right beside a left, or any side with no offset at all). The token goes. layers: [{ field, token, was, own }] each; own: the
+ *  layer's own token, else a class's, which stays written there, over-ruled. */
+const unused = (what, stay) => (layers) => {
+  const some = layers.filter((list) => list.length);
+  if (some.length > 1) return `${some.length} layers had a token for their ${what} that wasn’t in use. They ${stay} ${some.flat().every((s) => s.own) ? "and the token is gone" : "without it"}.`;
+  return (some[0] || []).map((s) => `${s.field} stays ${two(s.was)}; the token ${s.token}${s.own ? ", which wasn’t in use, is gone." : " wasn’t in use and still isn’t."}`).join(" ");
+};
+/** Such tokens, gone because a size was typed or chosen in their place. tokens: their names, one for each layer; the same one twice is said once. */
+export const goneSizeWords = (tokens) => {
+  const names = [...new Set(tokens)];
+  return names.length > 2 ? `${names.length} tokens that weren’t in use are gone.` : names.length === 2 ? `The tokens ${names[0]} and ${names[1]}, which weren’t in use, are gone.` : `The token ${names[0]}, which wasn’t in use, is gone.`;
+};
+export const unusedSizeWords = unused("size", "keep their size"), unusedPlaceWords = unused("position", "stay in place");
+/** A layer made Absolute whose X or Y was on a token that would draw it elsewhere, or on a right or bottom one: its number is written instead.
+ *  layers: [{ field, token, now }] each. */
+export function placedWords(layers) {
+  const placed = layers.filter((sides) => sides.length);
+  if (placed.length > 1) return `${placed.length} layers had a token for their position. They stay in place, by numbers now.`;
+  return (placed[0] || []).map((s) => `${s.field} stays ${two(s.now)}, now as a number in place of the token ${s.token}.`).join(" ");
+}

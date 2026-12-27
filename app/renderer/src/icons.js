@@ -20,6 +20,8 @@ export const ICONS = {
   // ── Places and files
   recents: '<circle cx="8" cy="8" r="6.25"/><path d="M8 4.5V8l2.5 1.5"/>',
   folder: `<path d="${FOLDER}"/>`,
+  // A folder only viewed (shell-start-empty-folders-spec.md §16, state 9): ux's drawing of 2026-12-26, in Baker's own manner (16 units).
+  lock: '<rect x="3.5" y="7.5" width="9" height="6" rx="1.5"/><path d="M5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2"/>',
   file: '<path d="M4 1.75h5l3.25 3.25v8.25a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2.75a1 1 0 0 1 1-1z"/><path d="M9 1.75V5h3.25"/>',
   trash: '<path d="M2.5 4.25h11M6 4.25V2.75h4v1.5M3.75 4.25l.6 8.6a1 1 0 0 0 1 .9h5.3a1 1 0 0 0 1-.9l.6-8.6M6.5 7v4M9.5 7v4"/>',
   search: '<circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25l3.25 3.25"/>',

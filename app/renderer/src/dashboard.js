@@ -10,8 +10,11 @@ import { reasonLine } from "./save-gate.mjs";
 import { damaged, unchecked } from "./round-check.mjs";
 import { pullEndedWords } from "./pull-ending.mjs";
 import { icon } from "./icons.js";
+import { folderShows, folderLine, sheetPlaces, pictureAddress, sheetShape, sheetFit, PLAIN_RATIO, nearIn } from "./folder-card.js";
 import { REQUEST_MAX, overWords, paintCount } from "./request-limit.js";
 import { viewRect, zoomOf } from "./view-rect.js";
+import { openChipMenu, chip } from "./chip-menu.js";
+import { modelChip } from "./model-menu.js";
 import { start as startModelState, checkNow, readNow, modelState, onModelState, chosen, OFF } from "./model-state.js";
 import { ACTION_TARGET, wordsFor, sayFor } from "./model-words.mjs";
 import { initSettings, keepCut, homePath } from "./settings.js";
@@ -137,8 +140,6 @@ export function initDashboard(root, deps) {
   let importing = null; // { name } of a file's zip while it is imported (Shell S1)
   let shownFolder = null; // the folder the dashboard shows (draw), or null
   let startGate = null; // the new-file page's readiness subscription, while it is shown
-  const PLAN_HINT = "Claudesign plans the screens and their states first and shows you the plan. Nothing is built until you approve it.";
-  const QUICK_HINT = "Claudesign makes the file and starts building at once. It asks you in the chat when it needs to know more, and you refine from there.";
   // What the designer last used, the pointer or the keys: a dialog opened after a press or a drop shows no focus ring until a key is pressed (F2).
   let byPointer = false;
   for (const [type, pointer] of [["pointerdown", true], ["drop", true], ["keydown", false]]) addEventListener(type, () => { byPointer = pointer; }, true);
@@ -311,7 +312,7 @@ export function initDashboard(root, deps) {
     pics.set(thumb, [f.ref, f.editedAt, f.states, f.profile || f.project.profile, now, f.state || ""].join("|")); // drawn when it comes near (draw); a state that changes changes it (refill)
     // The card may be kept across redraws with this one's content (keepCards): its press and drag read the file it shows now.
     const card = h("button", { class: "file-card", "data-ref": f.ref, onpointerdown: (e) => { const x = acts.get(card); if (x.drag) startDrag(e, x.f); }, onclick: () => openFile(acts.get(card).f) },
-      h("span", { class: "name" }, icon("file"), h("span", {}, f.title || f.name)), h("span", { class: "sub" }, ...[mixed && where, ...edited, f.states ? "" : "No screens yet"].filter(Boolean).flatMap((x, i) => (i ? [" · ", x] : [x]))), thumb, moreButton(f.title || f.name));
+      h("span", { class: "name" }, icon("file"), h("span", {}, f.title || f.name)), h("span", { class: "sub" }, ...[mixed && where, ...edited, f.states ? "" : "Nothing designed yet"].filter(Boolean).flatMap((x, i) => (i ? [" · ", x] : [x]))), thumb, moreButton(f.title || f.name));
     acts.set(card, { f, drag: !mixed && !f.project.readOnly });
     return card;
   }
@@ -321,6 +322,7 @@ export function initDashboard(root, deps) {
   // names the one it is in. Files stay where they are on disk, so a file's address never changes.
   const subsOf = (p, parent) => (p.folders || []).filter((x) => (x.parent ?? null) === parent);
   const filesIn = (p, id) => p.cards.filter((c) => (c.folder ?? null) === id);
+  const filesUnder = (p, id) => [...filesIn(p, id), ...subsOf(p, id).flatMap((x) => filesUnder(p, x.id))]; // countIn's files, as a list
   const countIn = (p, id) => filesIn(p, id).length + subsOf(p, id).reduce((n, x) => n + countIn(p, x.id), 0);
   /** The names from the project's top down to a subfolder: ["Drafts", "Old"]. */
   const pathOf = (p, id) => { const out = []; for (let x = (p.folders || []).find((y) => y.id === id); x; x = (p.folders || []).find((y) => y.id === x.parent)) out.unshift(x); return out; };
@@ -348,15 +350,52 @@ export function initDashboard(root, deps) {
     // Location: the place that holds it, in files' own words (its folder and the path to its parent), never its own name.
     const where = [p.name, ...pathOf(p, x.parent ?? null).map((y) => y.name)].join(" / ");
     return dropTarget(h("button", { class: view.layout === "list" ? "file-row folder" : "file-card folder", "data-sub": x.id, "data-project": p.id, onclick: () => show({ folder: p.id, sub: x.id }) },
-      h("span", { class: "name" }, icon("folder"), h("span", {}, x.name)), ...(view.layout === "list" ? [h("span", { class: "where", title: where }, where), h("span", {}, count), h("span", {}, "—"), h("span", {}, "—")] : [h("span", { class: "sub" }, count)]), moreButton(x.name)), p, x.id, x.name);
+      ...(view.layout === "list" ? [h("span", { class: "name" }, icon("folder"), h("span", {}, x.name)), h("span", { class: "where", title: where }, where), h("span", {}, count), h("span", {}, "—"), h("span", {}, "—")]
+        : folderFace(p, h("span", { class: "name" }, icon("folder"), h("span", { title: x.name }, x.name)), filesIn(p, x.id), subsOf(p, x.id), filesUnder(p, x.id), false)), moreButton(x.name)), p, x.id, x.name);
   }
 
   function folderCard(p) {
     const count = `${p.cards.length} ${p.cards.length === 1 ? "file" : "files"}`;
-    const sub = [count, p.readOnly ? "view only" : ""].filter(Boolean).join(" · "); // a folder has no design system of its own
     return h("button", { class: view.layout === "list" ? "file-row folder" : "file-card folder", "data-folder": p.id, onclick: () => show({ folder: p.id }) },
-      h("span", { class: "name" }, icon("folder"), h("span", {}, p.name)), ...(view.layout === "list" ? [h("span", { class: "where", title: "Files" }, "Files"), h("span", {}, count), h("span", {}, "—"), h("span", {}, "—")] : [h("span", { class: "sub" }, sub)]), moreButton(p.name)); // Location: only the top level holds it
+      ...(view.layout === "list" ? [h("span", { class: "name" }, icon("folder"), h("span", {}, p.name)), h("span", { class: "where", title: "Files" }, "Files"), h("span", {}, count), h("span", {}, "—"), h("span", {}, "—")] // Location: only the top level holds it
+        : folderFace(p, h("span", { class: "name" }, icon("folder"), h("span", { title: p.name }, p.name)), filesIn(p, null), subsOf(p, null), p.cards, !!p.readOnly)), moreButton(p.name)); // all its files, as the count before
   }
+
+  // A folder's card in the grid (shell-start-empty-folders-spec.md §16; ux's approved drawing): its picture box first, then its name
+  // and its sub line (folder-card.js: the files counted with its subfolders', as before, its own subfolders; a folder has no design
+  // system of its own). The box: the back, up to three sheets of its own latest files' kept pictures in their frames' shape, or two
+  // small folders when it has no files of its own, the pocket, and a lock when it is only viewed. A sheet's picture is
+  // fetched only when its card comes near the view (sheetNear, 200 px, as the thumbnails); none is drawn here (card-picture.js
+  // draws them after a write in an editor). The box is hidden from screen readers: the card's name and sub line say it (F9).
+  function folderFace(p, name, files, subs, all, readOnly) {
+    const shows = folderShows(files, subs, all), line = folderLine(shows, readOnly);
+    const sub = h("span", { class: "sub" }, ...line.flatMap((x, i) => [...(i ? [" · "] : []), x.warn ? h("span", { class: "warn" }, x.text) : x.text]));
+    const places = sheetPlaces(shows.sheets.length), inOrder = [...shows.sheets].reverse(); // paint order: the latest last, in front
+    const sheets = inOrder.map((x, i) => {
+      const at = places[i], shape = x.picture ? sheetShape(x.size) : null;
+      const k = sheetFit(at, shape ? shape.a : PLAIN_RATIO); // its turned box inside the back, 4 px clear (styles.css --sw)
+      const el = h("div", { class: x.picture ? "sheet" : "sheet plain", style: `--side:${at.side};--r:${at.r}deg;--s:${at.s};--back:${at.back};--k:${k.toFixed(4)}${shape ? `;--a:${shape.a.toFixed(4)}` : ""}` });
+      if (x.picture) {
+        const img = h("img", { alt: "", "data-src": pictureAddress(`${p.id}/${x.name}`, x.picture), decoding: "async", draggable: "false" });
+        Object.assign(img.style, shape.img); // the fitted frame fills the sheet (528 × 400 whole for a picture kept without its size)
+        img.addEventListener("load", () => sheetShown(img), { once: true });
+        img.addEventListener("error", () => { el.classList.add("plain"); img.remove(); }, { once: true }); // gone since the listing: a plain sheet
+        el.append(img);
+      }
+      if (x.cant) el.append(h("span", { class: "bad" }, "!"));
+      return el;
+    });
+    const minis = [{ left: "26%", top: 43, r: -5 }, { left: "48%", top: 33, r: 4 }].slice(0, shows.minis)
+      .map((m) => h("div", { class: "mini", style: `left:${m.left};top:${m.top}px;--r:${m.r}deg` }, h("div", { class: "back" }), h("div", { class: "pocket" })));
+    const lock = readOnly ? icon("lock") : null;
+    lock?.classList.add("lock");
+    const fold = h("div", { class: "folder-art", "aria-hidden": "true", "data-sig": JSON.stringify([shows.sheets, shows.minis, readOnly]) }, h("div", { class: "back" }), ...sheets, ...minis, h("div", { class: "pocket" }), ...(lock ? [lock] : []));
+    return [fold, name, sub]; // the picture box first, then the name and the sub line under it (ux's approved drawing)
+  }
+  /** A sheet's picture has loaded: it fades in (its shape was set when the card was made, from the frame's size: sheetShape). */
+  function sheetShown(img) { img.parentElement?.classList.add("ready"); }
+  let sheetNear = null; // rooted at the main shown (nearIn): made again when a view opened anew brings a new one
+  const sheetSeen = (entries, seen) => { for (const e of entries) if (e.isIntersecting) { seen.unobserve(e.target); e.target.src = e.target.dataset.src; } };
 
   // ── Managing files ──
   const { dialog, post, refusal, notify, withReason, asSentence } = deps;
@@ -1040,13 +1079,23 @@ export function initDashboard(root, deps) {
   // copy (canCopy) that has its files, to an administrator.
   const canCopy = (s) => s.canCopy === true && s.editable === false && hasFiles(s) && !!deps.me().admin;
   const canDelete = (s) => !s.builtIn && !!deps.me().admin;
+  // The unsaved dot beside a system's name, as on its tab, until its changes are saved or discarded (ux, canvas-chat-queue-marker-ux.md
+  // §4.11, 2026-12-26). It is read after the name, so the card's name is “Kit, unsaved”.
+  const unsavedDot = () => h("span", { class: "dot", title: "Unsaved" }, h("span", { class: "sr" }, ", unsaved"));
+  /** Each card's dot as its system is now, put in or taken out in place: the list isn't drawn again, so nothing else moves (L1). */
+  function systemsUnsaved() {
+    for (const card of root.querySelectorAll("button[data-system]")) {
+      const dot = card.querySelector(".name > .dot"), on = !!deps.unsavedSystem?.(card.getAttribute("data-system"));
+      if (on && !dot) card.querySelector(".name").append(unsavedDot()); else if (!on) dot?.remove();
+    }
+  }
   function systemCard(s) {
     const tail = s.builtIn ? "Part of Claudesign" : s.lastChange?.at ? `Changed ${ago(s.lastChange.at)}` : "Added";
     const first = isWaiting(s) ? "Waiting for its Claude artifact" : [s.release && `Release ${s.release}`, tail].filter(Boolean).join(" · ");
     const used = s.usedBy === 1 ? "Used in 1 file" : s.usedBy ? `Used in ${s.usedBy} files` : "Not used in any file";
     const line = (text, cls = "sub") => h("span", { class: cls, title: text }, text); // ends in "…"; the whole line in its tooltip (V2)
     return h("button", { class: "file-card system", "data-system": s.id, onclick: () => deps.openSystem(s.id) },
-      h("span", { class: "name", title: s.name }, icon("component"), h("span", {}, s.name)),
+      h("span", { class: "name", title: s.name }, icon("component"), h("span", {}, s.name), deps.unsavedSystem?.(s.id) && unsavedDot()),
       line(first), line(`${count(s.tokens || 0, "token")} · ${count((s.components || []).length, "component")}`), line(used),
       (s.notes || []).length > 0 && line(count(s.notes.length, "note"), "sub warn"),
       moreButton(s.name));
@@ -1969,7 +2018,9 @@ export function initDashboard(root, deps) {
     // A control busy in it (the more button while its Delete or Duplicate runs) is kept, not replaced: busy holds its press and
     // its focus until it ends (F5, F2).
     const busy = [...old.children].filter((x) => x.getAttribute("aria-busy") === "true"), same = (a, b) => a.className.split(" ")[0] === b.className.split(" ")[0];
-    order(old, [...c.childNodes].map((n) => (n === next && box ? box : (n.nodeType === 1 && busy.find((b) => same(b, n))) || n)));
+    // A folder's picture box that shows the same sheets is kept, with its pictures: a redraw never blanks them (L1).
+    const fold = old.querySelector(":scope > .folder-art"), nextFold = c.querySelector(":scope > .folder-art"), keepFold = !!fold && !!nextFold && fold.dataset.sig === nextFold.dataset.sig;
+    order(old, [...c.childNodes].map((n) => (n === next && box ? box : n === nextFold && keepFold ? fold : (n.nodeType === 1 && busy.find((b) => same(b, n))) || n)));
   }
   /** Make `want` the children of `parent`, moving as few of those already there as can be: a node taken out of the page and put
    *  back plays its entry again and loads its frames again. The longest run already in order stays; the rest is put around it.
@@ -2167,45 +2218,51 @@ export function initDashboard(root, deps) {
     layGhosts();
     for (const box of [...drawn.keys()]) if (!box.isConnected) unpicture(box); // a card no longer shown: its thumbnail goes
     for (const box of root.querySelectorAll(".dash-main .file-card .thumb:not(.none)")) if (drawn.get(box)?.want !== pics.get(box) && asked.get(box) !== pics.get(box)) near.observe(box);
+    const shownMain = root.querySelector(":scope > .dash-main");
+    if (shownMain) sheetNear = nearIn(shownMain, sheetNear, (o) => new IntersectionObserver(sheetSeen, o));
+    for (const img of shownMain ? shownMain.querySelectorAll(".folder-art img[data-src]:not([src])") : []) sheetNear.observe(img); // a folder's sheets, near the view
   }
 
-  // The new-file page: say what to design, attach what to work from, and choose where the file is kept, the design system
-  // it is built from, its screen size, the model and effort, and how to start (Quick, or Plan first). Every "new file"
-  // control opens it. What is typed stays while the page is redrawn.
-  const start = { text: "", files: [], system: "", size: "", error: "", folder: null, making: false };
+  // The new-file page: one box to say what to design,
+  // with the “+” to attach what to work from, the design system chip and the model and effort chip; under it, where the file is
+  // kept and Go to canvas. Every "new file" control opens it. What is typed stays while the page is redrawn.
+  const start = { text: "", files: [], system: "", error: "", folder: null, making: false };
+  let startChip = null; // the page's model and effort chip while it is shown: painted again when the models are read (modelsRead)
   function startBox() {
-    const list = deps.projects().filter((p) => !p.readOnly);
+    const list = deps.projects().filter((p) => !p.readOnly); // a view-only folder is not offered
     // No maxlength: a paste is kept whole, and the count says when it is over what Baker can send (ux, 2026-12-23).
     const box = h("textarea", { id: "start-text", rows: "2", "aria-label": "What to design", title: "Enter starts it, Shift+Enter starts a new line", placeholder: "Describe a screen or a flow" });
     box.value = start.text;
-    // Files' own folders are offered as "Files / name" (their value is "<Files' id>:<folder id>"), then any folder kept the older way.
-    const top = list.find((p) => p.root), inFiles = (parent, trail) => top ? subsOf(top, parent).flatMap((x) => [h("option", { value: `${top.id}:${x.id}` }, [...trail, x.name].join(" / ")), ...inFiles(x.id, [...trail, x.name])]) : [];
-    const where = h("select", { id: "start-folder", "aria-label": "Folder", title: "Where the file is kept. Files is the top level, outside any folder." }, h("option", { value: "" }, "Files"), ...inFiles(null, ["Files"]), ...list.filter((p) => !p.root).map((p) => h("option", { value: p.id }, p.name)));
-    // Inside a folder: that folder. Otherwise the one last chosen, on this computer; no design system is preferred over another.
-    // Started from home: the top level. Started inside a folder: that folder. Either can be changed here.
-    where.value = list.some((p) => !p.root && p.id === view.creating?.folder) ? view.creating.folder : top && view.creating?.folder === top.id && view.folder === top.id && view.sub ? `${top.id}:${view.sub}` : "";
+    const menuDeps = { h, icon };
+    // Where the file is kept: Files, a folder of Files as "Files / name" (its place "<Files' id>:<folder id>"), or a folder kept the
+    // older way, by its name. Started from home, Recents or the Trash: Files. Started inside a folder: that folder (Q3).
+    const top = list.find((p) => p.root), inFiles = (parent, trail) => (top ? subsOf(top, parent).flatMap((x) => [{ place: `${top.id}:${x.id}`, text: [...trail, x.name].join(" / ") }, ...inFiles(x.id, [...trail, x.name])]) : []);
+    const places = [{ place: "", text: "Files" }, ...inFiles(null, ["Files"]), ...list.filter((p) => !p.root).map((p) => ({ place: p.id, text: p.name }))];
+    let where = list.some((p) => !p.root && p.id === view.creating?.folder) ? view.creating.folder : top && view.creating?.folder === top.id && view.folder === top.id && view.sub ? `${top.id}:${view.sub}` : "";
     // A folder inside Files is where the dashboard stands while the file is made: the new file is filed there when it is made.
-    where.addEventListener("change", () => { const [id, sub] = where.value.split(":"); view.folder = sub ? id : null; view.sub = sub || null; if (view.creating) view.creating.folder = id || null; });
-    // The design system the chosen folder builds from, said beside it: several may be in use.
-    // The design system is the file's own, chosen here: the one used last, on this computer. Then the screen size, one of that system's.
-    const systems = deps.systems(), keptSystem = (() => { try { return localStorage.getItem("baker.system") || ""; } catch { return ""; } })();
-    const system = h("select", { id: "start-system", "aria-label": "Design system", title: "The design system this file is built from. The file keeps it wherever it is moved." }, ...systems.map((p) => h("option", { value: p.id }, p.name)));
-    system.value = (systems.find((p) => p.id === start.system) || systems.find((p) => p.id === keptSystem) || systems.find((p) => p.id !== "plain") || systems[0] || {}).id || "";
-    const size = h("select", { id: "start-size", "aria-label": "Screen size", title: "The screen size the file is designed for" });
-    const sizes = async () => {
-      const id = system.value; start.system = id;
-      const p = id ? await deps.loadProfile(id).catch(() => null) : null;
-      if (!p || system.value !== id) return;
-      const keep = start.size; // none chosen: the system's first size
-      size.replaceChildren(...p.devices.map((d) => h("option", { value: d.id }, `${d.name} · ${d.width} × ${d.height}`)));
-      if (p.devices.some((d) => d.id === keep)) size.value = keep;
-    };
-    system.addEventListener("change", () => { try { localStorage.setItem("baker.system", system.value); } catch {} sizes(); });
-    size.addEventListener("change", () => { start.size = size.value; });
-    sizes();
+    const toPlace = (to) => { where = to; const [id, sub] = to.split(":"); view.folder = sub ? id : null; view.sub = sub || null; if (view.creating) view.creating.folder = id || null; sayWhere(); };
+    const folderChip = chip(menuDeps, { id: "start-folder", title: "Where the file is kept. Files is the top level, outside any folder.",
+      onOpen: (el) => openChipMenu(menuDeps, el, { label: "Folder", rows: () => places.map((p) => ({ key: p.place || "files", text: p.text, checked: p.place === where, act: () => toPlace(p.place) })) }) });
+    const sayWhere = () => { const t = places.find((p) => p.place === where)?.text || "Files"; folderChip.say(`In ${t}`, `Folder: ${t}`); };
+    sayWhere();
+    // The design system: Freestyle at each open, none chosen for the designer (Q1; owner, 2026-12-26). The file keeps the one
+    // chosen wherever it is moved. Its size is the system's first, said on Go to canvas (Q4); it is changed in the file.
+    const systems = deps.systems(), others = systems.filter((p) => p.id !== "plain");
+    const systemNow = () => (systems.some((p) => p.id === start.system) ? start.system : "plain");
+    const systemChip = chip(menuDeps, { id: "start-system", title: "The design system this file is built from. The file keeps it wherever it is moved.",
+      onOpen: (el) => openChipMenu(menuDeps, el, { label: "Design system", rows: () => [
+        { key: "plain", text: "Freestyle", sub: "Plain HTML, no design system", checked: systemNow() === "plain", act: () => toSystem("plain") },
+        ...(others.length ? [{ divider: true }, { heading: "Design systems" }] : []),
+        ...others.map((p) => ({ key: p.id, text: p.name, checked: systemNow() === p.id, act: () => toSystem(p.id) }))] }) });
+    const saySystem = () => { const id = systemNow(), name = id === "plain" ? "Freestyle" : systems.find((p) => p.id === id)?.name || id; systemChip.say(name, `Design system: ${name}`); };
+    let size = null; // the chosen system's first size, once read: { id, name, width, height }
+    const sizeOf = async (id) => (await deps.loadProfile(id).catch(() => null))?.devices?.[0] || null;
+    const readSize = async () => { const id = systemNow(), d = await sizeOf(id); if (systemNow() === id) { size = d; paintGate(); } };
+    const toSystem = (id) => { start.system = id; size = null; saySystem(); readSize(); };
+    saySystem();
     // Where the file goes, by id: the folder chosen, or the top level (made the first time a file is kept there).
-    const place = async () => where.value.split(":")[0] || (await deps.rootFolder());
-    const leave = () => { start.folder = where.value.split(":")[0] || null; start.text = ""; start.error = ""; start.size = ""; box.value = ""; view.creating = null; };
+    const place = async () => where.split(":")[0] || (await deps.rootFolder());
+    const leave = () => { start.folder = where.split(":")[0] || null; start.text = ""; start.error = ""; start.system = ""; box.value = ""; view.creating = null; };
     // Once the file is made, what was sent is let go: the text only if the box still holds it, and only the files sent. What was
     // typed or added while the file was made stays for the next new file (Shell, 2026-12-23).
     const letGo = (sent, files) => {
@@ -2220,109 +2277,103 @@ export function initDashboard(root, deps) {
       let done; start.making = { by, label, done: new Promise((r) => { done = r; }) };
       try { return await fn(); } finally { start.making = false; done(); paintGate(); }
     };
-    // Two ways to start: Quick makes the file at once and talks it through there; Plan first writes a brief to approve. The choice is kept on this computer.
-    const way = () => { try { return localStorage.getItem("baker.start") === "plan" ? "plan" : "quick"; } catch { return "quick"; } };
-    const go = h("button", { type: "submit", id: "start-send" }, icon("send"), h("span", { class: "sr" }));
+    const go = h("button", { type: "submit", id: "start-send" }, icon("send"), h("span", { class: "sr" }, "Build it now"));
     const hint = h("p", { class: "hint", id: "start-hint" });
     // The request's count, from 200 under what Baker can send, in the row's free space after its spacer, so nothing moves when it
     // shows (L1); a screen reader hears once when it goes over (request-limit.js).
     const count = h("span", { class: "count", id: "start-count", "aria-hidden": "true", hidden: true }), overHeard = h("span", { class: "sr", id: "start-over", "aria-live": "polite" });
-    // The hand start: two equal starts under the box. The request
-    // start sends what the round Send sends; with no model ready the empty start is the filled one, and the request start, Send
-    // and Enter are off, with Model's reason. Readiness is the chosen model's (deps.model: the page's state.model), read live;
-    // before the first answer it is "checking", which turns nothing off. The picker's change repaints it.
-    const picker = deps.modelPicker?.() || null;
+    // Readiness is the chosen model's (deps.model: the page's state.model), read live; before the first answer it is "checking",
+    // which turns nothing off. With no model ready, Send and Enter are off with Model's reason, and Go to canvas is the filled
+    // button (4b.1, owner 2026-12-15).
     const on = () => chosen(deps.model?.().id);
     const off = () => OFF.includes(on().status);
     const why = () => sayFor(on().reason, { name: deps.model?.().name });
     // How far the request is over what Baker can send (request-limit.js); 0 when it isn't. The count paints it (paintGate).
     const overBy = () => Math.max(0, box.value.trim().length - REQUEST_MAX);
     let overLine = false; // Enter over the limit has said so in the hint, until the request is short enough again
-    const blocked = () => !box.value.trim() || off() || overBy() > 0; // one rule for Send, the request start and Enter (C5, F7)
-    const readyAtOpen = !off(); // the ideas are drawn only with a model ready at open: each fills the box with a request to send
-    const goStart = h("button", { type: "button", id: "start-go", onclick: () => send(goStart) });
-    const emptyStart = h("button", { type: "button", id: "start-empty", title: "One empty screen at the chosen size, named by what you typed, or Untitled",
-      onclick: (e) => (busyNow() ? undefined : whileBusy(e.currentTarget, () => making("empty", "Creating…", async () => { const name = box.value.trim(), project = await place(); if (!project) return; const o = { name, project, profile: system.value, device: size.value, unique: true }; if (await deps.startEmpty(o)) letGo(name, []); }), "Creating…")) }, "Start with an empty screen");
-    const busyNow = () => start.making || go.getAttribute("aria-busy") === "true" || goStart.getAttribute("aria-busy") === "true";
-    // The hint: the way's text with a model ready; Model's reason and its action with none. Drawn again only when it changes,
-    // so a focused action keeps the keyboard.
+    const blocked = () => !box.value.trim() || off() || overBy() > 0; // one rule for Send and Enter (C5, F7)
+    // The one model and effort menu (model-menu.js), for the whole file: what a new file's first request runs on.
+    const modelOf = modelChip({ h, icon, id: "start-model", names: deps.modelNames, read: () => deps.modelNow(), choose: (c) => { deps.chooseModel(c); paintGate(); }, add: () => openAction("open-models") });
+    startChip = modelOf;
+    // Go to canvas: the file made by hand, Untitled, with nothing on its canvas (item 3). Words typed are never its name: they go
+    // whole and unsent into its composer, the files as chips; the box is let go only once
+    // the file is made, and a refusal leaves it as it was. With nothing typed or attached, the file is just made.
+    const toCanvas = h("button", { type: "button", id: "start-empty",
+      onclick: (e) => (busyNow() ? undefined : whileBusy(e.currentTarget, () => making("empty", "Creating…", async () => {
+        const words = box.value.trim(), files = [...start.files], profile = systemNow(), device = (size || (await sizeOf(profile)))?.id, project = await place();
+        if (!project) return;
+        const made = words || files.length ? await deps.startQuick({ request: words, project, profile, device, files, send: false }) : await deps.startEmpty({ name: "", project, profile, device, unique: true });
+        if (made) letGo(words, files);
+      }), "Creating…")) }, "Go to canvas");
+    const busyNow = () => start.making || go.getAttribute("aria-busy") === "true";
+    // The hint: Model's reason and its action with no model ready; how far over the limit after Enter. Drawn again only when it
+    // changes, so a focused action keeps the keyboard.
     let hintKey = "";
     const paintHint = () => {
-      const w = way(), o = off() ? wordsFor(on().reason, { name: deps.model?.().name }) : null, text = overLine && overBy() ? overWords(overBy()) : o ? why() : w === "plan" ? PLAN_HINT : QUICK_HINT;
+      const o = off() ? wordsFor(on().reason, { name: deps.model?.().name }) : null, text = overLine && overBy() ? overWords(overBy()) : o ? why() : "";
       const key = `${text}|${o?.label || ""}`;
       if (key === hintKey) return;
       hintKey = key;
       hint.replaceChildren(text, ...(o?.label ? [" ", h("button", { type: "button", class: "quiet", id: "start-action", onclick: (e) => (ACTION_TARGET[o.action] === "here" ? whileBusy(e.currentTarget, () => checkNow({ network: true })).then((s) => { if (s?.refused) notify(s.refused); }) /* a refused check: why, in a toast (F6) */ : openAction(o.action)) }, o.label)] : []));
     };
-    /** Readiness as it is now: which start is filled, what is off and why. Only colours change, never a size or a place (L1). */
+    /** Readiness as it is now: which button is filled, what is off and why. Only colours change, never a size or a place (L1). */
     const paintGate = () => {
       const isOff = off(), stop = blocked(), over = paintCount(count, overHeard, box.value.trim().length);
       if (!over) overLine = false;
-      emptyStart.classList.toggle("primary", isOff); goStart.classList.toggle("primary", !isOff);
-      if (!busyNow()) { go.disabled = stop; goStart.disabled = stop; }
-      // Disabled always says why (F7): over the limit, by how much; Model's reason when off; with a model ready and nothing typed,
-      // what to do first.
-      if (over) { go.title = goStart.title = overWords(over); } else if (isOff) { go.title = goStart.title = why(); } else { go.title = way() === "plan" ? "Plan the screens (Enter)" : "Build it now (Enter)"; if (stop) goStart.title = "Type what to design first"; else goStart.removeAttribute("title"); }
+      toCanvas.classList.toggle("primary", isOff);
+      if (!busyNow()) go.disabled = stop;
+      // Disabled always says why (F7): over the limit, by how much; Model's reason when off; with nothing typed, what to do first.
+      go.title = over ? overWords(over) : isOff ? why() : stop ? "Type what to design first" : "Build it now (Enter)";
+      toCanvas.title = size ? `Make the file and open its empty canvas. Its size is ${size.name} · ${size.width} × ${size.height}, the design system’s first; change it in the file.` : "Make the file and open its empty canvas";
+      modelOf.paint();
       paintHint();
     };
-    const ways = h("div", { class: "ways", id: "start-way", role: "radiogroup", "aria-label": "How to start" },
-      ...[["quick", "Quick", "Make the file now and build in its chat. Claudesign asks you as it goes."], ["plan", "Plan first", "Claudesign writes a plan of the screens and their states for you to approve before anything is built."]].map(([id, label, title]) =>
-        h("button", { type: "button", role: "radio", "data-way": id, title, onclick: () => { try { localStorage.setItem("baker.start", id); } catch {} sayWay(); } }, label)));
-    const sayWay = () => { const w = way(); for (const b of ways.children) b.setAttribute("aria-checked", String(b.dataset.way === w));
-      go.querySelector(".sr").textContent = goStart.textContent = w === "plan" ? "Plan the screens" : "Build it now";
-      paintGate(); };
-    sayWay();
     // Drawn while a new file is being made: the button pressed is drawn busy until the mark clears, then the buttons are painted
     // for what the box holds then (F5, F7; Shell, 2026-12-23). After the page is in place, so its width is held as drawn.
-    if (start.making) { const m = start.making, b = { go, start: goStart, empty: emptyStart }[m.by]; queueMicrotask(() => whileBusy(b, () => m.done, m.label).then(paintGate, paintGate)); }
+    if (start.making) { const m = start.making, b = { go, empty: toCanvas }[m.by]; if (b) queueMicrotask(() => whileBusy(b, () => m.done, m.label).then(paintGate, paintGate)); }
     const files = h("div", { class: "files", id: "start-files" });
     const paint = () => { paintGate();
       files.replaceChildren(...start.files.map((a, i) => h("span", { class: "file" }, a.kind === "image" ? h("img", { src: `data:${a.type};base64,${a.data}`, alt: "" }) : icon("doc"), h("span", { class: "name" }, a.name),
         h("button", { type: "button", "aria-label": `Remove ${a.name}`, title: "Remove", onclick: () => { start.files.splice(i, 1); paint(); } }, icon("close", { size: 12 }))))); };
     const take = async (list) => { await deps.takeFiles(list, start.files); paint(); };
     const pick = h("input", { type: "file", hidden: true, multiple: true, id: "start-file", onchange: (e) => { take([...e.target.files]); e.target.value = ""; } });
-    // Send, the request start and Enter: nothing with the model off, the hint says why. The button pressed is the one busy (F5).
-    const send = async (button = go) => {
+    // The “+”: the file chat's control and words, with the one row that works before the file exists (F11). Reading a page,
+    // searching the web and making a picture wait for the file, so their rows are not drawn (F7).
+    const plus = h("button", { type: "button", class: "tool", id: "start-attach", "aria-haspopup": "menu", "aria-expanded": "false", title: "Attach files", "aria-label": "Attach files",
+      onclick: () => openChipMenu(menuDeps, plus, { label: "Attach files", rows: () => [{ key: "attach", text: "Attach files…", act: () => pick.click() }] }) }, icon("plus"));
+    // Send and Enter: nothing with the model off, the hint says why. The file is made at once and the request is the first
+    // message of its chat (Plan first left this page, Q2: a request that needs planning is asked about in the file's chat).
+    const send = async () => {
       const request = box.value.trim();
       // Enter over the limit: nothing is sent, and the hint says why, once (ux, 2026-12-23).
       if (overBy() && !overLine) { overLine = true; paintHint(); }
-      if (blocked() || !system.value || busyNow()) return;
-      return making(button === go ? "go" : "start", button === go ? "Asking…" : "", async () => {
-        const project = await whileBusy(button, place, button === go ? "Asking…" : ""); // the folder it goes in is found or made first: the button is busy meanwhile. Send is an icon: "Asking…" is its name then (F9), as the chat's Send
+      if (blocked() || busyNow()) return;
+      return making("go", "Asking…", async () => {
+        const project = await whileBusy(go, place, "Asking…"); // the folder it goes in is found or made first: Send is busy meanwhile, "Asking…" its name (F9)
         if (!project) return;
-        const plan = way() === "plan", o = { request, project, profile: system.value, device: size.value, files: plan ? start.files.splice(0) : [...start.files] };
-        // The plan's requests ask readiness again before each post (§8): a model turned off meanwhile sends nothing. A refused
-        // plan comes back here with its request and files (backToNew).
-        if (plan) { letGo(request, o.files); render(); deps.startFlow({ ...o, gate: () => (off() ? why() : "") }); return; } // home again under the plan's dialog; what was typed meanwhile stays
-        // A quick start lets go of the request and its files only once the file is made, as “Start with an empty screen” does: a
-        // refusal leaves them here, said (Shell, 2026-12-23). The file opens over this page.
-        const made = await whileBusy(button, () => deps.startQuick(o), button === go ? "Asking…" : "");
+        const profile = systemNow(), device = (size || (await sizeOf(profile)))?.id, o = { request, project, profile, device, files: [...start.files] };
+        // The request and its files are let go only once the file is made: a refusal leaves them here, said (Shell, 2026-12-23).
+        const made = await whileBusy(go, () => deps.startQuick(o), "Asking…");
         if (made) letGo(request, o.files);
       });
     };
     box.addEventListener("input", () => { start.text = box.value; paintGate(); box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 200) + "px"; });
     box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
     box.addEventListener("paste", (e) => { const got = [...(e.clipboardData?.files || [])]; if (got.length) { e.preventDefault(); take(got); } });
-    const idea = (label, text) => h("button", { type: "button", class: "starter", onclick: () => { box.value = start.text = text; box.dispatchEvent(new Event("input")); box.focus(); } }, label);
-    paint();
+    paint(); readSize();
     // Readiness while the page is shown: a change repaints the gate in place. Dropped when the page is left (Back, Esc, a start,
     // or the page drawn again), and by itself once its form is no longer in the page.
     startGate?.();
-    const listening = new AbortController(), stopModel = onModelState(() => (form.isConnected ? paintGate() : drop()));
-    const drop = () => { stopModel(); listening.abort(); if (startGate === drop) startGate = null; };
+    const stopModel = onModelState(() => (form.isConnected ? paintGate() : drop()));
+    const drop = () => { stopModel(); if (startChip === modelOf) startChip = null; if (startGate === drop) startGate = null; };
     startGate = drop;
-    picker?.addEventListener("change", () => (form.isConnected ? paintGate() : drop()), { signal: listening.signal }); // another model chosen
     const form = h("form", { class: "start", id: "start", autocomplete: "off", onsubmit: (e) => { e.preventDefault(); send(); }, onkeydown: (e) => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); view.creating = null; render(); } } }, // handled: no beep in the Mac app
       h("p", { class: "start-top" }, h("button", { type: "button", class: "quiet", id: "start-back", title: "Back to your files (Esc)", onclick: () => { view.creating = null; render(); } }, "← Back")),
       h("h2", {}, "What do you want to design?"),
       start.error ? h("p", { class: "error", id: "start-error" }, start.error) : null,
-      h("div", { class: "bar" }, files, box, h("div", { class: "under" },
-        h("button", { type: "button", class: "tool", id: "start-attach", title: "Attach a screenshot or notes to work from", "aria-label": "Attach a screenshot or notes", onclick: () => pick.click() }, icon("attach")), pick,
-        where, system, size, h("span", { class: "spacer" })),
-        h("div", { class: "under", id: "start-run" }, h("span", { class: "start-model", id: "start-model" }, picker), h("span", { class: "spacer" }), count, overHeard, ways, go)),
-      h("div", { class: "start-row", id: "start-row" }, emptyStart, goStart),
-      !readyAtOpen ? null : h("div", { class: "starters" }, idea("A new flow, every state", "Resetting a password: enter the email, confirm, and the result. Include the empty, loading and error states."),
-        idea("Recreate a screenshot", "Recreate the attached screenshot with our components and tokens. Keep its content; fix what breaks our rules."), idea("One screen", "A screen that shows a profile: photo, name, recent activity, and a way to edit it.")),
+      h("div", { class: "bar" }, files, box, h("div", { class: "under", id: "start-run" },
+        plus, pick, systemChip.el, h("span", { class: "spacer" }), count, overHeard, modelOf.el, go)),
+      h("div", { class: "start-row", id: "start-row" }, folderChip.el, h("span", { class: "spacer" }), toCanvas),
       hint);
     return form;
   }
@@ -2390,5 +2441,7 @@ export function initDashboard(root, deps) {
     rename({ kind: "file", ref, place: c.folder ?? null, title: c.title || c.name, project });
   }
   return { typed: () => !!start.text.trim() || start.files.length > 0, // the new-file page's request or its files: what a reload would lose (Shell, 2026-12-23)
+    systemsUnsaved, // a design system became unsaved, or was saved or discarded: its card's dot (app.js)
+    modelsRead: () => startChip?.paint(), // the models were read again: the start page's model chip says what is chosen now
     openAction, show, resume, startAt, render, renameFile, folder: () => view.folder, sub: () => (view.recents || view.trash || view.systems || view.query.trim() ? null : view.sub), systemDetails };
 }

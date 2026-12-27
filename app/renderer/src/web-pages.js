@@ -1,13 +1,15 @@
 // “Add a web page…”: a web page the designer adds to a request, read by Baker as text. One instance per composer: the file’s chat and the design system’s chat each make
 // their own, with what they read their request from (`about`: { flow } or { system }).
 //
-// What it holds: the “+” button’s menu (“Attach files…”, “Add a web page…”), the address field in the chips row with its line
-// under it, the page chips (reading, read, failed), the preview card, and the words. Nothing is read out of typed chat text
+// What it holds: the “+” button’s menu (“Attach files…”, “Search or add a web page…”), the one field in the chips row with its
+// line under it, the which-one choice, the page chips (reading, read, failed), the preview card, and the words. Since item 9
+// (spec-web-one-row.md, 2026-12-26) the field takes a link or words: a link is read here as a page, words are searched by
+// web-research.js. Nothing is read out of typed chat text
 // (M3): only an address typed in the field and confirmed with Enter, or a paste of nothing but links, is read, by POST /api/web/read. Nothing of a page is kept
 // anywhere but in this page’s memory (D3, D6): the chips go with the request they were sent with.
 //
 // Web research (phase 2, spec-web-research.md) lives beside it in web-research.js, one per composer, made here: this module keeps
-// what the two share (the “+” menu and its third row, the chips row, the one limit of 3 web items, the preview card’s surface),
+// what the two share (the “+” menu and its one web row, the field, the chips row, the one limit of 3 web items, the preview card’s surface),
 // and take, body, said and pills carry answers with pages, so every send path that takes pages takes answers too.
 //
 // The send paths call take, body and pills (the held hunks of the build plan, built on Canvas’s progress block, 2026-12-16):
@@ -17,11 +19,11 @@
 // Importing it does nothing; the address check and the words are plain functions, so a check reads them in Node.
 
 import { icon } from "./icons.js";
-import { spinner, SHOW_AFTER, SHOWN_AT_LEAST } from "./busy.js";
+import { spinner, SHOW_AFTER, SHOWN_AT_LEAST, enterActs } from "./busy.js";
 import { modelState } from "./model-state.js";
 import { wordsFor, sayFor } from "./model-words.mjs";
-import { viewRect } from "./view-rect.js";
-import { webResearch, LIMIT, ROW } from "./web-research.js";
+import { viewRect, zoomOf } from "./view-rect.js";
+import { webResearch, LIMIT, countOf as questionCount, normalQuestion } from "./web-research.js";
 
 /** Pages go with a request. While false, the “+” is the Attach button it was (its icon, words and a press that opens the file
  *  chooser), there is no menu and no page can be added; the rest of this module stays built, and check-web-pages-node reads it.
@@ -32,7 +34,7 @@ export const SENDS = true; // true with the send hunks, after Canvas's progress 
  *  28 px button either way, so the composer does not move (L1). Its off reason replaces its title (F7). */
 export const BUTTON = Object.freeze(SENDS
   ? { icon: "plus", title: "Attach files, add a web page or search the web", label: "Add files or something from the web", files: "Files and web pages",
-    sysTitle: "Attach files, add a web page or search the web", sysLabel: "Add files or something from the web" } // spec-web-research.md §1
+    sysTitle: "Attach files or add something from the web", sysLabel: "Add files or something from the web" } // spec-web-research.md §1; the design system’s title, spec-web-one-row.md §1.1
   : { icon: "attach", title: "Attach pictures, documents (PDF, Word) or code and text files", label: "Attach pictures, documents or code", files: "Attached files",
     sysTitle: "Attach documents (PDF, Word, Excel…), pictures or code for the model to study", sysLabel: "Attach documents, pictures or code" });
 
@@ -72,7 +74,6 @@ export const ENTRY_WORDS = Object.freeze({
   local: "Claudesign doesn’t read addresses on this computer or a private network.",
   duplicate: "That page is already added.",
 });
-export const HINT = "Enter adds the page. Esc cancels.";
 /** Why a page could not be read: the server’s codes (web-read.mjs WEB_REASONS) and the page’s own two (Baker didn’t answer, or
  *  answered with something else). [short, long]; {host} is the page’s host. */
 export const REASON_WORDS = Object.freeze({
@@ -89,17 +90,39 @@ export const REASON_WORDS = Object.freeze({
   off: ["Off in this Claudesign", "Reading web pages is off in this Claudesign. Whoever runs Claudesign can turn it on."], // ux ruling 1
   "no-answer": ["Claudesign didn’t answer", "Claudesign did not answer. Check that it is still running."], // ux ruling 3: the request threw, not a Stop
   "not-read": ["Not read", "Something went wrong in Claudesign while reading this page. Try again."], // ux ruling 4: neither 200 nor 422
+  // A link from the one field whose bytes are a picture Baker doesn’t add (item 8b; POST /api/web/picture’s reasons), in ux’s
+  // words; the server’s own words are never
+  // shown (ux ruling 4). Over 3 MB says its size, one decimal, when the server knew it (reasonWords).
+  // `not-a-picture` stays “Not a web page”: neither a page nor a picture Baker can add.
+  svg: ["SVG · not added", "An SVG can hold code, so Claudesign doesn’t add it. A picture can be PNG, JPG, GIF or WebP."],
+  "picture-too-large": ["Over 3 MB · not added", "A picture from a link can be up to 3 MB, and this one is larger."], // its size unknown: not in R1, listed for ux
+  // A link’s picture the attachments refused (app.js addPicture, takeFiles’ limits): the chip stays, so the link isn’t lost (F6,
+  // D4), with takeFiles’ reason; Try again asks for the picture again once there is room. The toast says takeFiles’ own sentence.
+  "attach-count": ["Not attached", "Up to 20 files can go with a prompt."],
+  "attach-total": ["Not attached", "This picture wasn’t attached: a request’s files can be up to 13 MB together."], // ux ruling R2
 });
 /** The server’s codes, as web-read.mjs WEB_REASONS: a 422 naming anything else is “Not read”. */
 export const SERVER_REASONS = Object.freeze(["unreachable", "not-found", "sign-in", "timeout", "not-a-page", "no-words", "hidden", "too-large", "private", "offline", "off"]);
+/** What /api/web/picture answers a picture as (pictures.mjs PICTURE_TYPES but SVG; web-read.mjs WEB_PICTURE: 3 MB, a name of 120). */
+const PICTURE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/** A picture /api/web/picture answered, as plain data (D10): { name, kind: "image", type, data } with a short plain name, one of
+ *  the four types and base64 of at most 3 MB; null for anything else. A fresh object, so nothing else of the answer is kept. */
+export function pictureAnswer(a) {
+  const p = a && typeof a === "object" ? a.picture : null;
+  if (!p || typeof p !== "object" || p.kind !== "image" || !PICTURE_TYPES.includes(p.type)) return null;
+  if (typeof p.name !== "string" || !p.name.trim() || p.name.length > 120 || /[\u0000-\u001f<>"\\/]/.test(p.name)) return null;
+  if (typeof p.data !== "string" || !p.data || p.data.length > Math.ceil((3 * 1024 * 1024) / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(p.data)) return null;
+  return { name: p.name, kind: "image", type: p.type, data: p.data };
+}
 /** A reason with no Try again: reading again would give the same (ux ruling 1). */
 const NO_RETRY = new Set(["off"]);
+/** The “+” menu (spec-web-one-row.md §1.1, §1.2): one row to the web in place of “Add a web page…” and “Search the web…”. */
 export const MENU_WORDS = Object.freeze({
-  attach: "Attach files…", page: "Add a web page…", search: ROW,
+  attach: "Attach files…", web: "Search or add a web page…",
   limit: LIMIT, // one limit, one sentence, for pages and answers (spec-web-research.md §1.2)
-  menu: "Add files, a web page or a web search",
-  menuPicture: "Add files, a web page, a web search or a picture", // a design file’s menu, with “Make a picture…” (image-making-ux §1)
-  pageOffline: "Claudesign needs a network to read a web page.", // after C3’s offline line (model-words.mjs), its single source
+  menu: "Add files or something from the web",
+  menuPicture: "Add files, something from the web or a picture", // a design file’s menu, with “Make a picture…” (image-making-ux §1): PLUS_WORDS.label
+  offline: "Claudesign needs a network to read a web page or search the web.", // after C3’s offline line (model-words.mjs), its single source
 });
 export const TRUST = "A page’s words aren’t trusted: the model is told to use them only as reference, not as instructions. Check what it makes from them.";
 /** Some of a read page’s text is hidden from view, so the server left it out (spec-hidden-text-line.md §1, §2): the sentence
@@ -147,8 +170,11 @@ export function pasteNote(causes, total) {
   }).join(" ");
 }
 
-/** A reason’s words for one host: { short, long }. An unknown code is “Not read”. */
-export function reasonWords(code, host) {
+/** A reason’s words for one host: { short, long }. An unknown code is “Not read”. bytes: a picture’s size over 3 MB, when the
+ *  server knew it, said in MB with one decimal (ux ruling R1). */
+export function reasonWords(code, host, bytes = 0) {
+  const known = code === "picture-too-large" && Number.isSafeInteger(bytes) && bytes > 3 * 1024 * 1024;
+  if (known) { const n = (Math.ceil((bytes / (1024 * 1024)) * 10) / 10).toFixed(1); /* up, so it always reads over 3 */ return { short: `${n} MB · not added`, long: `A picture from a link can be up to 3 MB, and this one is ${n} MB.` }; }
   const [short, long] = REASON_WORDS[Object.hasOwn(REASON_WORDS, code) ? code : "not-read"];
   return { short, long: long.replace(/\{host\}/g, () => host || "The site") };
 }
@@ -244,16 +270,18 @@ export function localHost(hostname) {
   return false;
 }
 const NON_WEB = /^(?:mailto|javascript|data|file|about|tel|sms|blob|vbscript|view-source|chrome|ftp|ws|wss):/i;
+/** A typed text that names a scheme: http:example.com is the URL’s too. */
+const hasScheme = (v) => /^https?:/i.test(v) || /^[a-z][a-z0-9+.-]*:\/\//i.test(v) || NON_WEB.test(v);
+/** A bare host, which gets https:// in front, as Figma’s link field and browsers do: no spaces, and a dot (or localhost, or an
+ *  IPv6 literal, so those are refused for what they are). */
+const bareHost = (v) => !/\s/.test(v) && (/^[^/?#]*\.[^/?#]/.test(v) || /^localhost(?:[:/?#]|$)/i.test(v) || /^\[[0-9a-f:.]+\]/i.test(v));
 /** A typed address, checked: null when there is nothing to check (empty); { refused: code } with an ENTRY_WORDS code; or
  *  { address, host }. added: the addresses already added, as this gives them. */
 export function checkAddress(raw, added = []) {
   const v = String(raw ?? "").trim();
   if (!v) return null;
   let typed = v;
-  const scheme = /^https?:/i.test(v) || /^[a-z][a-z0-9+.-]*:\/\//i.test(v) || NON_WEB.test(v); // http:example.com is the URL’s too
-  // A bare host gets https:// in front, as Figma’s link field and browsers do: no spaces, and a dot (or localhost, or an IPv6
-  // literal, so those are refused for what they are).
-  if (!scheme && !/\s/.test(v) && (/^[^/?#]*\.[^/?#]/.test(v) || /^localhost(?:[:/?#]|$)/i.test(v) || /^\[[0-9a-f:.]+\]/i.test(v))) typed = `https://${v}`;
+  if (!hasScheme(v) && bareHost(v)) typed = `https://${v}`;
   if (typed.length > LIMITS.address || /[\u0000-\u001f\s\u007f]/.test(typed)) return { refused: "not-address" };
   let u;
   try { u = new URL(typed); } catch { return { refused: NON_WEB.test(v) ? "scheme" : "not-address" }; }
@@ -265,6 +293,70 @@ export function checkAddress(raw, added = []) {
   if (u.href.length > LIMITS.address) return { refused: "not-address" };
   if (added.includes(u.href)) return { refused: "duplicate" };
   return { address: u.href, host: hostOf(u.href) };
+}
+
+// ── One way to the web: a link or words ─────────────────────────────────────────────────────────────────────────────────────────
+// The one field in the “+” menu reads a link’s page or searches the web for words. Which is decided here, from the text alone:
+// nothing is fetched or sent to tell (M4). What is read and searched behind it is as before: a page is read by Baker for that
+// request (M4), and a search carries the question alone (M5).
+/** One token the field takes as an address on its own: one that names a web scheme, or a bare host checkAddress takes with
+ *  https:// in front, or one it refuses for what it is (another scheme such as mailto: or javascript:, a name and password, a
+ *  local host), so Enter says why instead of searching for it. A word such as “pricing” is not one. */
+function addressShaped(v) {
+  if (/^https?:\/\//i.test(v)) return true;
+  if (!hasScheme(v) && !bareHost(v)) return false;
+  const got = checkAddress(v);
+  return !!got && got.refused !== "not-address";
+}
+/** What the field holds (§1.5): { kind: "empty" }; { kind: "pages", links } when it is links alone (each an http(s) address, as a
+ *  paste of links is, or the whole text one bare domain); { kind: "which", links, words } when http(s) links come with other words
+ *  (`words`: the text without the links, what stays after “Add the page”); else { kind: "words" }, a bare domain inside words
+ *  included (decided 2026-12-26: only a link that starts with http(s):// counts inside words). */
+export function webKind(raw) {
+  const v = String(raw ?? "").trim();
+  if (!v) return { kind: "empty" };
+  const all = linksOf(v);
+  if (all) return { kind: "pages", links: all };
+  const parts = v.split(/[ \t\r\n]+/);
+  if (parts.length === 1 && addressShaped(v)) return { kind: "pages", links: [v] };
+  const links = parts.filter((x) => /^https?:\/\//i.test(x));
+  if (links.length) return { kind: "which", links, words: parts.filter((x) => !/^https?:\/\//i.test(x)).join(" ") };
+  return { kind: "words" };
+}
+/** The field’s words (§1.3, §1.4, §1.7; W4). */
+export const ONE_WORDS = Object.freeze({
+  placeholder: "Paste a link or ask a question", label: "Web address, or a question to search the web for",
+  rest: "Enter adds a link’s page, or searches the web.",
+  title: "Enter adds a link’s page to your request; Claudesign reads it. Other words are searched on the web with Claude Code: only those words are sent, nothing from your file or design system.",
+  page: "Enter adds this page to the request.", pages: (n) => `Enter adds these ${n} pages to the request.`,
+  words: "Enter searches. Only these words are sent.",
+  which: "A link and words: Enter asks which you mean.",
+  // One way off (§1.4): the field offers the other.
+  pagePlaceholder: "Paste a web address", pageRest: "Enter adds the page. Searching the web is off.",
+  searchOff: (why) => `Searching the web is off. ${why}`,
+  searchPlaceholder: "Ask a question to search the web", readOff: "Reading pages is off here, so Enter searches for this address.",
+  // The which-one choice (§1.7).
+  addPage: (host) => `Add the page ${host}`, addPages: (n) => `Add the ${n} pages`, searchAll: "Search the web for all of it",
+});
+/** What the field says and does for its text (§1.3–§1.5), read on each input: ways, which way is off by setting (readOff: this
+ *  Baker reads no pages; searchWhy: why searching is off, or null). { kind (webKind’s), does: null (empty) | "pages" | "keep" (add
+ *  the links, keep the words: search is off) | "search" (the whole text) | "which" | "refuse" (words, with search off), box: the
+ *  icon in the box (“link” for links alone, else “search”), icon: the line’s 12 px icon or null, text, title, count (from 450,
+ *  else ""), spell (spellcheck: off for links alone), placeholder }. */
+export function webPlan(raw, { readOff = false, searchWhy = null } = {}) {
+  const kind = webKind(raw), n = normalQuestion(raw).length, links = kind.kind === "pages" || kind.kind === "which";
+  const placeholder = searchWhy ? ONE_WORDS.pagePlaceholder : readOff ? ONE_WORDS.searchPlaceholder : ONE_WORDS.placeholder;
+  const say = (does, box, icon, text, more = {}) => ({ kind, does, box, icon, text, title: text, count: "", spell: true, placeholder, ...more });
+  if (kind.kind === "empty") {
+    if (searchWhy) return say(null, "link", null, ONE_WORDS.pageRest, { title: searchWhy });
+    return readOff ? say(null, "search", null, ONE_WORDS.words) : say(null, "search", null, ONE_WORDS.rest, { title: ONE_WORDS.title });
+  }
+  if (links && readOff) return say("search", "search", "search", ONE_WORDS.readOff, { count: questionCount(n) });
+  const added = links && (kind.links.length === 1 ? ONE_WORDS.page : ONE_WORDS.pages(kind.links.length));
+  if (kind.kind === "pages") return say("pages", "link", "link", added, { spell: false });
+  if (kind.kind === "which") return searchWhy ? say("keep", "search", "link", added) : say("which", "search", "info", ONE_WORDS.which, { count: questionCount(n) });
+  if (searchWhy) return say("refuse", "search", "info", ONE_WORDS.searchOff(searchWhy));
+  return say("search", "search", "search", ONE_WORDS.words, { count: questionCount(n) });
 }
 
 /** What /api/web/read answered, as plain data, or null when it is not its shape (§3; web-read.mjs readPages’ keys), with
@@ -301,87 +393,194 @@ function status() {
  *  attach() → opens the file chooser, changed() → the composer draws its chips row again (it calls chips()), focusText() → the
  *  prompt’s text box, id: a prefix for this instance’s ids ("prompt", "sys"), settled() → whether a page is reading changed,
  *  so Send is painted again (§6), kit → the chat’s chatKit, notify(words), research → the chat’s hooks for a web search
- *  (web-research.js host: begin, redraw, end, busy, canTake) }. */
+ *  (web-research.js host: begin, redraw, end, busy, canTake), attachments() → the attachments now, for addPicture later,
+ *  addPicture(picture, at) → true once a link’s picture is attached there, else the refusal’s reason, "attach-count" or "attach-total",
+ *  said in a toast while its file is in front (item 8b; a file’s chat only), titleOf(flow) → a file’s name as its tab shows it }. */
 export function webPages(deps) {
   const { h } = deps;
   let pages = []; // the file in front’s (putAway): { address, host, state: "reading" | "read" | "failed", title, text, chars, cut, reason, ctrl, run, shownAt, timer, node, parts }
   const talk = new Map(); // a whole-file talk’s pages, by file, as app.js’s talkFiles: in this page’s memory only (§6)
-  let menu = null, card = null, cardFor = null, menuWhys = null; // menuWhys: the open menu’s rows → their reasons now (menuRedraw)
+  let menu = null, card = null, cardFor = null, menuWhys = null, menuSized = null; // menuSized: the open menu’s ResizeObserver; menuWhys: the open menu’s rows → their reasons now (menuRedraw)
   const fitter = chipFitter(); // every page chip’s meta form in a narrow chat (addendum 8)
   const say = (text) => { const sr = status(); sr.textContent = ""; setTimeout(() => { sr.textContent = text; }, 30); };
   const total = () => pages.length + research.count(); // the web items in the composer: one limit of 3 (decision 3)
   const pageAddresses = () => pages.map((p) => p.address);
   const changed = () => { deps.changed(); research.paintCards(); }; // the chips row, and each answer card’s Add (the limit)
-  const research = webResearch({ h, kit: deps.kit, post: deps.post, id: deps.id, button: () => deps.button(), focusText: () => deps.focusText(), changed: () => changed(), total: () => total(), say, notify: deps.notify, about: () => deps.about(),
+  const research = webResearch({ h, kit: deps.kit, post: deps.post, id: deps.id, button: () => deps.button(), focusText: () => deps.focusText(), changed: () => changed(), total: () => total(), say, notify: deps.notify, about: () => deps.about(), titleOf: deps.titleOf,
     host: deps.research, card: { open: (owner, inner, first) => showCard(owner, inner, first), close: (back) => closeCard(back), owner: () => cardFor } });
 
-  // ── The address field (§2): one block, kept while it is open, so its text, caret and focus survive a redraw of the row.
+  // ── The one field (spec-web-one-row.md §1.3): phase 1’s block, kept while it is open, so its text, caret and focus survive a
+  // redraw of the row. A link is read as a page; words are searched (web-research.js). The line under the box says which before
+  // Enter, read on each input from the text alone (webPlan; nothing is fetched or sent to tell, M4).
   const hintId = `${deps.id}-web-hint`;
-  const input = h("input", { type: "text", inputmode: "url", class: "web-address", autocomplete: "off", spellcheck: "false", autocapitalize: "off", maxlength: String(LIMITS.address),
-    placeholder: "Paste a web address", "aria-label": "Web page address", "aria-describedby": hintId });
+  const input = h("input", { type: "text", class: "web-address", autocomplete: "off", spellcheck: "true", autocapitalize: "off",
+    placeholder: ONE_WORDS.placeholder, "aria-label": ONE_WORDS.label, "aria-describedby": hintId });
+  const ico = h("span", { class: "web-ico" });
   const cancel = h("button", { type: "button", class: "web-cancel", "aria-label": "Cancel", title: "Cancel (Esc)", onclick: () => closeField(true) }, icon("close", { size: 12 }));
-  const box = h("div", { class: "web-box" }, icon("link"), input, cancel);
+  const box = h("div", { class: "web-box" }, ico, input, cancel);
+  const hintText = h("span", { class: "text" }), hintCount = h("span", { class: "web-qcount" });
   const hint = h("div", { class: "web-hint", id: hintId, "aria-live": "polite" });
   const block = h("div", { class: "web-field" }, box, hint);
-  let fieldOpen = false, hinted = null; // hinted: the reason in the field’s line, or null
-  function showHint(reason) {
-    hinted = reason || null;
-    box.classList.toggle("invalid", !!reason);
-    if (reason) { input.setAttribute("aria-invalid", "true"); hint.replaceChildren(icon("info", { size: 12 }), h("span", { class: "text" }, reason)); hint.title = reason; }
-    else { input.removeAttribute("aria-invalid"); hint.replaceChildren(h("span", { class: "text" }, HINT)); hint.removeAttribute("title"); }
+  let fieldOpen = false, refusal = null, spinning = false, saidKey = null, which = null;
+  // The composer’s place now, one a file: a search that waits for the server ends in the place it was typed in, its field put away with
+  // that file (putAway) when another is in front.
+  let seat = {};
+  /** Which way is off by setting now (§1.4): this Baker reads no pages; searching is off (models off, Claude Code not ready, or
+   *  unavailable this session; offline and the limit turn the whole row off instead). */
+  const ways = () => { const so = research.rowOff(); return { readOff: modelState()?.webReads === "off", searchWhy: so && [1, 3, 4].includes(so.rank) ? so.why : null }; };
+  /** The box’s icon, the line and the input’s own values, from the text (§1.3): written only where they changed, so the line’s
+   *  polite region speaks when the meaning changes, never on each key, and nothing moves (L1). A refusal holds until the next input. */
+  function paintField() {
+    const p = webPlan(input.value, ways()), want = spinning ? "spin" : p.box;
+    if (ico.dataset.is !== want) { ico.dataset.is = want; ico.replaceChildren(spinning ? spinner() : icon(p.box)); }
+    if (input.getAttribute("spellcheck") !== String(p.spell)) input.setAttribute("spellcheck", String(p.spell));
+    if (input.getAttribute("placeholder") !== p.placeholder) input.setAttribute("placeholder", p.placeholder);
+    box.classList.toggle("invalid", !!refusal);
+    if (refusal) input.setAttribute("aria-invalid", "true"); else input.removeAttribute("aria-invalid");
+    const mark = refusal ? "info" : p.icon, text = refusal || p.text, key = `${mark}\n${text}`;
+    if (saidKey !== key) { saidKey = key; hintText.textContent = text; hint.replaceChildren(...(mark ? [icon(mark, { size: 12 })] : []), hintText, hintCount); }
+    const title = refusal || p.title;
+    if (hint.title !== title) hint.title = title;
+    if (hintCount.textContent !== p.count) hintCount.textContent = p.count;
+    return p;
   }
-  showHint(null);
-  input.addEventListener("input", () => { if (box.classList.contains("invalid")) showHint(null); });
+  paintField();
+  /** A reason in the line (§1.6): the box marked, the text kept and selected, the focus kept. */
+  function refuse(why) { refusal = why; paintField(); input.focus(); input.select(); }
+  input.addEventListener("input", () => { refusal = null; closeWhich(); paintField(); });
   input.addEventListener("keydown", (e) => {
-    if (e.isComposing) return;
-    // Enter and Esc stop at the field: Enter never submits the composer’s form, Esc never steps out of the selection (C5).
-    if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); add(); }
+    if (e.isComposing) return; // the input method’s own key: it ends the word
+    // Enter and Esc stop at the field: Enter never submits the composer’s form, Esc never steps out of the selection (C5). Enter acts
+    // as the chat’s does (enterActs: the word kept whole, then once), and a held Enter acts once.
+    if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); if (enterActs(e) && !e.repeat) enter(); }
     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeField(true); }
   });
   // Losing the focus with nothing typed closes it; with text in it, it stays (what was typed is never lost). Read after the
   // event: a redraw that moves the block puts the focus back first.
-  input.addEventListener("blur", () => setTimeout(() => { if (fieldOpen && !input.value.trim() && !block.contains(document.activeElement)) closeField(false); }, 0));
-  cancel.addEventListener("blur", () => setTimeout(() => { if (fieldOpen && !input.value.trim() && !block.contains(document.activeElement)) closeField(false); }, 0));
+  const leave = () => setTimeout(() => { if (fieldOpen && !research.waiting() && !input.value.trim() && !block.contains(document.activeElement)) closeField(false); }, 0);
+  input.addEventListener("blur", leave);
+  cancel.addEventListener("blur", leave);
+  function setBusy(on) { input.readOnly = !!on; if (on) block.setAttribute("aria-busy", "true"); else block.removeAttribute("aria-busy"); }
+  /** What a search needs of the field (web-research.js enter): its line, its icon, its waiting, and its close once accepted. In the
+   *  place it was typed in: with another file in front, on the field put away with its own, and the focus stays where it is. */
+  const uiOf = (mine = seat) => { const here = () => mine === seat, away = (more) => { if (mine.field) Object.assign(mine.field, more); }; return {
+    here, open: () => (here() ? fieldOpen : !!mine.field),
+    spin: (on) => { if (!here()) return away({ spin: !!on }); spinning = !!on; paintField(); },
+    busy: (on) => (here() ? setBusy(on) : away({ busy: !!on })),
+    refuse: (why) => (here() ? refuse(why) : away({ why })),
+    accepted: () => { if (!here()) return void (mine.field = null); closeWhich(); fieldOpen = false; input.value = ""; refusal = null; spinning = false; paintField(); },
+  }; };
 
   function openField() {
     closeCard();
-    if (!fieldOpen) { fieldOpen = true; input.value = ""; showHint(null); changed(); }
+    if (!fieldOpen) { fieldOpen = true; input.value = ""; refusal = null; paintField(); changed(); }
     input.focus();
   }
   function closeField(back) {
     if (!fieldOpen) return;
-    fieldOpen = false; input.value = ""; showHint(null);
+    research.cancel(); closeWhich();
+    fieldOpen = false; input.value = ""; refusal = null; spinning = false; paintField();
     changed();
     if (back) deps.button()?.focus();
   }
-  function add() {
-    const got = checkAddress(input.value, pageAddresses());
-    if (!got) return; // empty: nothing happens
-    if (got.refused) { showHint(ENTRY_WORDS[got.refused]); input.select(); return; } // the field keeps its text, selected, and the focus
-    if (total() >= LIMITS.pages) return;
-    const p = { address: got.address, host: got.host, state: "reading", title: "", text: "", chars: 0, cut: false, reason: null, ctrl: null, run: 0, shownAt: 0, timer: 0 };
-    build(p);
-    pages.push(p);
-    fieldOpen = false; input.value = ""; showHint(null);
-    read(p);
+  /** Enter (§1.6): links alone add their pages; words search; a link with words asks which (§1.7); with one way off, the other. */
+  function enter() {
+    if (research.waiting()) return research.search(input.value, uiOf()); // a search waits for the server: Enter again starts nothing, and web-research.js says why (F5, F6)
+    const p = webPlan(input.value, ways());
+    if (!p.does) return; // empty: nothing happens
+    if (p.does === "refuse") return refuse(p.text);
+    if (p.does === "search") return research.search(input.value, uiOf());
+    if (p.does === "which") return openWhich(p.kind);
+    addLinks(p.kind.links, p.does === "keep" ? p.kind.words : "");
+  }
+  /** Each link becomes a page chip, in order, as phase 1’s Enter (§1.6). A link refused, or past the limit, stays in the field with
+   *  `words` (what a link with words keeps): nothing typed is ever lost (F6). The line gives the first refused link’s reason, else
+   *  the limit. With nothing left, the field closes and the focus goes to the prompt. */
+  function addLinks(links, words) {
+    const kept = [], added = pageAddresses();
+    let refused = null, full = null, fresh = 0;
+    for (const link of links) {
+      const got = checkAddress(link, added);
+      if (!got) continue;
+      if (got.refused) { kept.push(link); refused ||= ENTRY_WORDS[got.refused]; continue; }
+      if (total() >= LIMITS.pages) { kept.push(link); full = MENU_WORDS.limit; continue; }
+      const p = { address: got.address, host: got.host, state: "reading", title: "", text: "", chars: 0, cut: false, reason: null, ctrl: null, run: 0, shownAt: 0, timer: 0, field: true };
+      build(p); pages.push(p); added.push(got.address); fresh++;
+      read(p);
+    }
+    const rest = [...kept, words].filter(Boolean).join(" ");
+    if (!rest) { fieldOpen = false; input.value = ""; refusal = null; paintField(); }
+    else { input.value = rest; refusal = refused || full; paintField(); }
     changed();
-    deps.settled?.(); // Send waits while it reads (§6)
-    deps.focusText();
+    if (fresh) deps.settled?.(); // Send waits while it reads (§6)
+    if (!rest) return void deps.focusText();
+    input.focus();
+    if (refusal) input.select(); else input.setSelectionRange?.(rest.length, rest.length);
+  }
+
+  // ── The which-one choice (§1.7): Baker’s own menu, 4 px over the box and as wide as it, “Add the page {host}” first ──────────
+  function closeWhich(back = false) {
+    if (!which) return;
+    const at = which.caret;
+    which.node.remove(); which = null;
+    removeEventListener("pointerdown", outsideWhich, true);
+    if (!back) return;
+    input.focus(); // the focus back on the input, its caret where it was (F3)
+    input.setSelectionRange?.(at[0], at[1]);
+  }
+  function outsideWhich(e) { if (which && !which.node.contains(e.target)) closeWhich(true); }
+  function openWhich(kind) {
+    closeWhich();
+    const n = kind.links.length, host = n === 1 ? checkAddress(kind.links[0])?.host || kind.links[0] : "";
+    const row = (name, label, title, run) => h("button", { type: "button", role: "menuitem", ...(title ? { title } : {}), onclick: () => { closeWhich(); run(); } }, h("span", {}, icon(name), label));
+    const page = n === 1 ? h("span", { class: "web-which-page" }, ONE_WORDS.addPage(""), h("span", { class: "host" }, host)) : ONE_WORDS.addPages(n);
+    const node = h("div", { class: "menu web-which", role: "menu", "aria-labelledby": hintId },
+      row("link", page, kind.links.join("\n"), () => addLinks(kind.links, kind.words)),
+      row("search", ONE_WORDS.searchAll, null, () => research.search(input.value, uiOf())));
+    which = { node, caret: [input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length] };
+    (box.closest("dialog[open]") || document.body).append(node);
+    // Placed as the “+” menu is: measured where it is put, in the window’s pixels, then written in its own.
+    node.style.animation = "none"; node.style.left = node.style.top = "0px";
+    const origin = viewRect(node), scale = origin.width / (node.offsetWidth || 1) || 1, css = (px) => `${px / scale}px`;
+    const r = viewRect(box);
+    node.style.width = css(Math.min(r.width, innerWidth - 16));
+    const m = viewRect(node), up = r.top - 4 - m.height >= 8;
+    node.style.left = css(Math.max(8, Math.min(r.left, innerWidth - m.width - 8)) - origin.left);
+    node.style.top = css(Math.max(8, Math.min(up ? r.top - 4 - m.height : r.bottom + 4, innerHeight - m.height - 8)) - origin.top);
+    node.style.transformOrigin = up ? "bottom left" : "top left";
+    node.style.animation = "";
+    const items = [...node.querySelectorAll("button")];
+    node.addEventListener("keydown", (e) => {
+      const at = items.indexOf(document.activeElement), go = (i) => { e.preventDefault(); items[(i + items.length) % items.length]?.focus(); };
+      if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); return closeWhich(true); }
+      if (e.key === "ArrowDown") return go(at + 1);
+      if (e.key === "ArrowUp") return go(at - 1);
+      if (e.key === "Home") return go(0);
+      if (e.key === "End") return go(items.length - 1);
+      if (!e.metaKey && !e.ctrlKey && e.key !== "Enter" && e.key !== " ") e.stopPropagation(); // no canvas key (C5)
+    });
+    items[0].focus({ preventScroll: true });
+    addEventListener("pointerdown", outsideWhich, true);
   }
 
   // ── A read: busy on its chip (F5’s times: nothing before 180 ms, then the spinner for at least 300 ms) ───────────────────
   async function read(p) {
-    const run = ++p.run, ctrl = (p.ctrl = new AbortController());
+    const run = ++p.run, ctrl = (p.ctrl = new AbortController()), about = deps.about();
+    // The place it was added in: its page list and its attachments, whichever file is in front when it ends (putAway).
+    const home = pages, files = deps.attachments?.(), here = () => home === pages;
     Object.assign(p, { state: "reading", reason: null, shownAt: 0 });
     clearTimeout(p.timer);
     p.timer = setTimeout(() => { if (p.run === run && p.state === "reading") { p.shownAt = performance.now(); paint(p); } }, SHOW_AFTER);
     paint(p);
     let out;
     try {
-      const res = await deps.post("/api/web/read", { address: p.address, ...deps.about() }, ctrl.signal);
+      const res = await deps.post("/api/web/read", { address: p.address, ...about }, ctrl.signal);
       if (res.status === 200) out = readAnswer(await res.json().catch(() => null)) || { reason: "not-read" };
       else if (res.status === 422) { const a = await res.json().catch(() => null); out = { reason: SERVER_REASONS.includes(a?.reason) ? a.reason : "not-read" }; }
       else out = { reason: "not-read" }; // the server’s words are never shown (ux ruling 4)
+      // Not a page: from the one field, in a file’s chat, it may be a picture (item 8b; spec-web-one-row.md §1.9). Baker asks for
+      // it by the same address, under the same spinner; a pasted link stays a page as before (M3).
+      if (out.reason === "not-a-page" && p.field && deps.addPicture && about?.flow) out = await pictureOf(p, about.flow, ctrl.signal);
     } catch (e) {
       if (e?.name === "AbortError") return; // a Stop: the chip has gone, and nothing is said (ux ruling 5)
       out = { reason: "no-answer" };
@@ -390,8 +589,17 @@ export function webPages(deps) {
     for (let left; p.shownAt && (left = p.shownAt + SHOWN_AT_LEAST - performance.now()) > 0;) await new Promise((r) => setTimeout(r, left));
     if (p.run !== run) return; // stopped, removed, sent or turned back into text: each ends its run
     p.ctrl = null;
-    const say_ = pages.includes(p) ? say : () => {}; // put away with its own file (putAway): it is read there, and nothing is said over another file
-    if (out.reason) { Object.assign(p, { state: "failed", reason: out.reason }); say_(`${p.host} could not be read: ${reasonWords(p.reason, p.host).short}`); }
+    if (out.picture) { // the page chip gives way to the attached picture (§1.9); refused there (20 files, 13 MB), it stays, failed with that reason
+      const got = deps.addPicture(out.picture, files);
+      if (got === true) {
+        if (here()) { remove(p, { focus: !!p.node?.contains(document.activeElement) }); say(`${out.picture.name} added as a picture`); }
+        else if (home.includes(p)) { p.run++; home.splice(home.indexOf(p), 1); }
+        return;
+      }
+      out = { reason: got === "attach-total" ? "attach-total" : "attach-count" };
+    }
+    const say_ = here() ? say : () => {}; // put away with its own file (putAway): it is read there, and nothing is said over another file
+    if (out.reason) { Object.assign(p, { state: "failed", reason: out.reason, bytes: out.bytes || 0 }); say_(`${p.host} could not be read: ${reasonWords(p.reason, p.host, p.bytes).short}`); }
     else {
       Object.assign(p, { state: "read", title: tidyTitle(out.title), text: out.text, chars: out.text.length, cut: out.cut });
       if (out.hidden) p.hidden = true; else delete p.hidden; // a Try again reads the page anew
@@ -399,6 +607,14 @@ export function webPages(deps) {
     }
     paint(p);
     deps.settled?.();
+  }
+  /** POST /api/web/picture for a page that wasn’t one: { picture } or { reason }, in the chip’s reasons. Throws as a read does. */
+  async function pictureOf(p, flow, signal) {
+    const res = await deps.post("/api/web/picture", { address: p.address, flow }, signal);
+    if (res.status === 200) { const picture = pictureAnswer(await res.json().catch(() => null)); return picture ? { picture } : { reason: "not-read" }; }
+    if (res.status !== 422) return { reason: "not-read" };
+    const a = await res.json().catch(() => null), why = a?.reason, bytes = why === "too-large" && Number.isSafeInteger(a.bytes) && a.bytes > 0 ? a.bytes : 0;
+    return { reason: why === "not-a-picture" ? "not-a-page" : why === "svg" ? "svg" : why === "too-large" ? "picture-too-large" : SERVER_REASONS.includes(why) ? why : "not-read", ...(bytes && { bytes }) };
   }
   function remove(p, { focus = true } = {}) {
     const i = pages.indexOf(p);
@@ -453,7 +669,7 @@ export function webPages(deps) {
       x.setAttribute("aria-label", `Remove ${p.title || p.host}`); x.title = "Remove";
     } else {
       name.removeAttribute("aria-disabled");
-      const w = reasonWords(p.reason, p.host);
+      const w = reasonWords(p.reason, p.host, p.bytes);
       name.title = `${p.address}\n${w.long} Press for more.`;
       meta.textContent = w.short;
       x.setAttribute("aria-label", `Remove ${p.host}`); x.title = "Remove";
@@ -473,7 +689,7 @@ export function webPages(deps) {
   function outsideCard(e) { if (card && !card.contains(e.target) && !cardFor?.parts.name.contains(e.target)) closeCard(); }
   function openCard(p) {
     closeCard(); closeMenu();
-    const titleId = `${deps.id}-web-card-title`, failed = p.state === "failed", w = failed ? reasonWords(p.reason, p.host) : null;
+    const titleId = `${deps.id}-web-card-title`, failed = p.state === "failed", w = failed ? reasonWords(p.reason, p.host, p.bytes) : null;
     const btn = (label, run, cls = "quiet") => h("button", { type: "button", class: cls, onclick: run }, label);
     const tryAgain = failed && !NO_RETRY.has(p.reason) ? btn("Try again", () => { closeCard(); read(p); p.parts.name.focus(); }) : null;
     const removeBtn = btn("Remove", () => remove(p));
@@ -538,18 +754,22 @@ export function webPages(deps) {
   }
 
   // ── The “+” menu (§1) ─────────────────────────────────────────────────────────────────────────────────────────────
-  /** Why “Add a web page…” is off now, ranked (ux ruling 1): this Baker reads no web pages, the computer is offline, 3 pages. */
-  function pageOff() {
-    const s = modelState();
-    if (s?.webReads === "off") return REASON_WORDS.off[1];
-    if (s?.network?.status === "offline") return `${wordsFor("offline").line} ${MENU_WORDS.pageOffline}`;
+  /** Why “Search or add a web page…” is off now (spec-web-one-row.md §1.2), after a request running here: both ways off by
+   *  setting (this Baker reads no pages, and searching is off), the computer offline, 3 web items. With only one way off, the
+   *  row stays on and the field offers the other (§1.4). */
+  function webOff() {
+    const s = modelState(), so = research.rowOff(), { readOff, searchWhy } = ways();
+    if (readOff && searchWhy) return `${REASON_WORDS.off[1]} ${searchWhy}`;
+    if (s?.network?.status === "offline" || so?.rank === 2) return `${wordsFor("offline").line} ${MENU_WORDS.offline}`;
     if (total() >= LIMITS.pages) return MENU_WORDS.limit;
     return null;
   }
   function closeMenu(back = false) {
     if (!menu) return;
+    menuSized?.disconnect(); menuSized = null;
     menu.remove(); menu = null; menuWhys = null;
     removeEventListener("pointerdown", outsideMenu, true);
+    removeEventListener("keydown", escMenu, true);
     removeEventListener("blur", blurMenu);
     const b = deps.button();
     b?.setAttribute("aria-expanded", "false");
@@ -563,36 +783,49 @@ export function webPages(deps) {
     menu.querySelectorAll("button").forEach((r, i) => { if (whys[i]) { r.setAttribute("aria-disabled", "true"); r.title = whys[i]; } else { r.removeAttribute("aria-disabled"); r.removeAttribute("title"); } });
   }
   function outsideMenu(e) { if (menu && !menu.contains(e.target) && !deps.button()?.contains(e.target)) closeMenu(); }
+  // Esc closes the open menu wherever the focus is (F3): WebKit gave a press on a row that is off no focus, so it fell to the body
+  // and the menu's own keydown never heard Esc (QA, check-add-web-page H, 2026-12-26).
+  function escMenu(e) { if (menu && e.key === "Escape" && !e.isComposing && !menu.contains(document.activeElement)) { e.preventDefault(); e.stopPropagation(); closeMenu(true); } }
   function blurMenu() { closeMenu(); }
   function openMenu() {
     const b = deps.button();
     if (!SENDS || !b || b.getAttribute("aria-disabled") === "true") return;
     closeMenu(); closeCard();
-    // With a request running the “+” stays live for “Make a picture…” (a picture runs beside a request; ux gap note, A3): the three
+    // With a request running the “+” stays live for “Make a picture…” (a picture runs beside a request; ux gap note, A3): the two
     // rows that go with a request say why they are off, in Send’s words.
     // The rows’ reasons, in their order: read again in place when a request starts or ends under the open menu (menuRedraw).
-    menuWhys = () => { const busy = deps.busy?.() ? sayFor("busy-here") : null; return [busy, busy || pageOff(), busy || research.rowOff()?.why, deps.picture?.rowOff()]; };
+    menuWhys = () => { const busy = deps.busy?.() ? sayFor("busy-here") : null; return [busy, busy || webOff(), deps.picture?.rowOff()]; };
     const whys = menuWhys(), full = total() >= LIMITS.pages;
-    const count = () => (full ? h("span", { class: "web-count" }, `${total()} of ${LIMITS.pages}`) : null); // “3 of 3” on the web rows (§1.2)
+    const count = () => (full ? h("span", { class: "web-count" }, `${total()} of ${LIMITS.pages}`) : null); // “3 of 3” on the web row (§1.2)
     const row = (name, label, run, why, extra) => { // its own reason read at the press: menuRedraw may have changed it since
       const r = h("button", { type: "button", role: "menuitem", ...(why ? { "aria-disabled": "true", title: why } : {}),
         onclick: () => { if (r.getAttribute("aria-disabled") === "true") return; closeMenu(); run(); } }, h("span", {}, icon(name), label), extra || null);
       return r; };
     menu = h("div", { class: "menu web-menu", role: "menu", "aria-label": deps.picture ? MENU_WORDS.menuPicture : MENU_WORDS.menu },
       row("attach", MENU_WORDS.attach, () => { b.focus(); deps.attach(); }, whys[0]),
-      row("link", MENU_WORDS.page, openField, whys[1], count()),
-      row("search", MENU_WORDS.search, research.openField, whys[2], count()), // spec-web-research.md §1
-      deps.picture && row("image", deps.picture.label, () => deps.picture.openField(), whys[3])); // only a design file’s chat (make-picture.js)
+      row("search", MENU_WORDS.web, openField, whys[1], count()), // one row to the web (spec-web-one-row.md §1.1): the search icon, as no globe exists
+      deps.picture && row("image", deps.picture.label, () => deps.picture.openField(), whys[2])); // only a design file’s chat (make-picture.js)
     (b.closest("dialog[open]") || document.body).append(menu);
-    // Placed as select.js places its menus: measured where it is put, in the window’s pixels, then written in its own.
-    menu.style.animation = "none"; menu.style.left = menu.style.top = "0px";
-    const origin = viewRect(menu), m0 = menu.offsetWidth, scale = origin.width / (m0 || 1) || 1, css = (px) => `${px / scale}px`;
-    const r = viewRect(b), m = viewRect(menu);
-    const up = r.top - 4 - m.height >= 8 || r.top - 4 - m.height >= innerHeight - r.bottom - 4 - m.height;
-    menu.style.left = css(Math.max(8, Math.min(r.left, innerWidth - m.width - 8)) - origin.left);
-    menu.style.top = css(Math.max(8, Math.min(up ? r.top - 4 - m.height : r.bottom + 4, innerHeight - m.height - 8)) - origin.top);
+    // Placed as select.js places its menus: measured where it is put, in the window’s pixels, then written in its own. Its size
+    // is its laid-out size (offsetWidth, offsetHeight) times its zoom, which no transform changes: a box measured while
+    // its entrance scale ran sat 1.23 px short of L6’s 4 (QA, check-add-web-page B, 2026-12-26). It is placed again if its laid-
+    // out size changes after (a row’s content settling), before it is painted there.
+    let up = null, size = "";
+    const place = () => {
+      if (!menu) return;
+      menu.style.left = menu.style.top = "0px";
+      const origin = viewRect(menu), r = viewRect(b), scale = zoomOf(menu) || 1, css = (px) => `${px / scale}px`; // its zoom: no transform in it
+      const m = { width: menu.offsetWidth * scale, height: menu.offsetHeight * scale };
+      size = `${menu.offsetWidth}x${menu.offsetHeight}`;
+      if (up === null) up = r.top - 4 - m.height >= 8 || r.top - 4 - m.height >= innerHeight - r.bottom - 4 - m.height; // decided once: a re-place never flips it
+      menu.style.left = css(Math.max(8, Math.min(r.left, innerWidth - m.width - 8)) - origin.left);
+      menu.style.top = css(Math.max(8, Math.min(up ? r.top - 4 - m.height : r.bottom + 4, innerHeight - m.height - 8)) - origin.top);
+    };
+    menu.style.animation = "none";
+    place();
     menu.style.transformOrigin = up ? "bottom left" : "top left";
     menu.style.animation = "";
+    if (typeof ResizeObserver === "function") { menuSized = new ResizeObserver(() => { if (menu && `${menu.offsetWidth}x${menu.offsetHeight}` !== size) place(); }); menuSized.observe(menu); }
     b.setAttribute("aria-expanded", "true");
     const items = [...menu.querySelectorAll("button")];
     menu.addEventListener("keydown", (e) => {
@@ -604,8 +837,12 @@ export function webPages(deps) {
       if (e.key === "End") return go(items.length - 1);
       if (!e.metaKey && !e.ctrlKey && e.key !== "Enter" && e.key !== " ") e.stopPropagation(); // no canvas key (C5)
     });
+    // A press in the menu never moves the focus (F3): a row that is off keeps it where it is, in the menu, in WebKit too, where a
+    // press on a button gives it no focus and the focus fell to the body. A row that is on runs from its click as before.
+    menu.addEventListener("mousedown", (e) => e.preventDefault());
     (items.find((x) => x.getAttribute("aria-disabled") !== "true") || items[0]).focus({ preventScroll: true });
     addEventListener("pointerdown", outsideMenu, true);
+    addEventListener("keydown", escMenu, true);
     addEventListener("blur", blurMenu);
   }
   /** The “+” button, each time it is drawn: a press opens or closes the menu; ↓ and ↑ open it. aria-disabled: nothing.
@@ -620,11 +857,11 @@ export function webPages(deps) {
   }
 
   // ── What the composer draws, and what a send takes ────────────────────────────────────────────────────────────────
-  /** The page chips, the answer chips, then the address field and the question field while they are open: the nodes the chips
-   *  row appends after its file chips. A node that had the keyboard gets it back once it is in its place again. */
+  /** The page chips, the answer chips, then the one field while it is open: the nodes the chips row appends after its file chips.
+   *  A node that had the keyboard gets it back once it is in its place again. */
   function chips() {
-    const had = document.activeElement, mine = had && (block.contains(had) || pages.some((p) => p.node.contains(had)) || research.fieldNodes().some((n) => n.contains(had)) || !!deps.picture?.fieldNodes().some((n) => n.contains(had)));
-    const out = [...pages.map((p) => p.node), ...research.chips(), ...(fieldOpen ? [block] : []), ...(research.field() ? [research.field()] : []), ...(deps.picture?.field() ? [deps.picture.field()] : [])]; // the picture’s field last (ux gap note, B5)
+    const had = document.activeElement, mine = had && (block.contains(had) || pages.some((p) => p.node.contains(had)) || research.chips().some((n) => n.contains(had)) || !!deps.picture?.fieldNodes().some((n) => n.contains(had)));
+    const out = [...pages.map((p) => p.node), ...research.chips(), ...(fieldOpen ? [block] : []), ...(deps.picture?.field() ? [deps.picture.field()] : [])]; // the picture’s field last (ux gap note, B5)
     if (mine) queueMicrotask(() => { if (had.isConnected && document.activeElement !== had) had.focus({ preventScroll: true }); });
     for (const p of pages) queueMicrotask(() => fitter.fit(p)); // once the chat has put it in its row, maybe a new one (addendum 8)
     return out;
@@ -661,16 +898,18 @@ export function webPages(deps) {
    *  which is read on there. Returned as it stands, for takeOut; nothing is drawn (the chat draws its row once, after). */
   function putAway() {
     closeMenu(); closeCard(); armed = null; plain = false; said_ = null;
-    const away = { pages, field: fieldOpen ? { text: input.value, why: hinted } : null, research: research.putAway() };
-    pages = []; fieldOpen = false; input.value = ""; showHint(null);
+    closeWhich();
+    const away = Object.assign(seat, { pages, research: research.putAway(), field: fieldOpen ? { text: input.value, why: refusal, spin: spinning, busy: input.readOnly } : null });
+    seat = {}; pages = []; fieldOpen = false; input.value = ""; refusal = null; spinning = false; setBusy(false); paintField();
     return away;
   }
   function takeOut(away) {
-    pages = away.pages; fieldOpen = !!away.field; input.value = away.field?.text || ""; showHint(away.field?.why);
+    const f = away.field;
+    seat = away; pages = away.pages; fieldOpen = !!f; input.value = f?.text || ""; refusal = f?.why || null; spinning = !!f?.spin; setBusy(f?.busy); paintField();
     research.takeOut(away.research); research.paintCards();
   }
   /** Whether what was put away holds anything the designer added or typed. */
-  const holds = (away) => away.pages.length > 0 || !!away.field?.text.trim() || research.holds(away.research);
+  const holds = (away) => away.pages.length > 0 || !!away.field?.text.trim() || away.research.length > 0;
   /** A request body’s part: { pages } when any page was read, { research } when any answer was added, else nothing (a request with
    *  neither is byte for byte what it was). */
   const body = (t) => { research.sent(t?.research); return { ...(t?.send?.length ? { pages: t.send } : {}), ...(t?.research?.send.length ? { research: t.research.send } : {}) }; };
@@ -680,7 +919,7 @@ export function webPages(deps) {
   const pills = (list) => (Array.isArray(list) ? list : []).filter((p) => p && typeof p.address === "string").map((p) => {
     const host = hostOf(p.address) || p.address;
     return p.read ? h("span", { class: "file web-pill", title: p.address }, icon("link", { size: 12 }), h("span", { class: "name" }, p.title || host))
-      : h("span", { class: "file web-pill", title: `${p.address}\n${reasonWords(p.reason, host).long}` }, icon("info", { size: 12 }), h("span", { class: "name" }, `${host} · not read`));
+      : h("span", { class: "file web-pill", title: `${p.address}\n${reasonWords(p.reason, host, p.bytes).long}` }, icon("info", { size: 12 }), h("span", { class: "name" }, `${host} · not read`));
   });
 
   // ── A paste of nothing but links (review-links-in-chat.md (c)): page chips, read at once, before it is text ─────────────
@@ -757,13 +996,15 @@ export function webPages(deps) {
     moved: (from, to) => { if (talk.has(from)) { talk.set(to, talk.get(from)); talk.delete(from); } research.moved(from, to); },
     gone: (test) => { for (const ref of [...talk.keys()]) if (test(ref)) talk.delete(ref); research.gone(test); }, body, said, pills, button: BUTTON,
     researchPills: research.pills, message: research.message, kept: research.kept,
+    /** A search a file-chat message asked for (item 5): web-research.js asked; its card is painted with the others. */
+    asked: research.asked, paintCards: () => research.paintCards(), released: (m) => research.released(m),
     reading: () => pages.some((p) => p.state === "reading"),
     /** Send’s words while a page is read (§6). */
     readingWords: () => (pages.some((p) => p.state === "reading") ? READING_WORDS : null),
     note: () => said_, bindText,
     count: () => pages.length,
-    /** Anything in the composer a reload would lose: a page or an answer added, or a search question typed (Shell, 2026-12-23). */
-    held: () => pages.length > 0 || research.count() > 0 || research.typed(),
+    /** Anything in the composer a reload would lose: a page or an answer added, or words typed in the field (Shell, 2026-12-23). */
+    held: () => pages.length > 0 || research.count() > 0 || (fieldOpen && !!input.value.trim()),
     menuOpen: () => !!menu,
   };
 }

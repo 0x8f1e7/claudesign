@@ -1,4 +1,4 @@
-// “Search the web…”: a question the designer types, answered by one search Claude Code runs with WebSearch and nothing else,
+// A web search: a question the designer types, answered by one search Claude Code runs with WebSearch and nothing else,
 // holding nothing from the file. The server’s side is /api/web/search and app/web-research.mjs.
 //
 // Why a module of its own beside web-pages.js, not more of it: a page is read by Baker and lives in the composer only; an answer
@@ -7,7 +7,10 @@
 // web-pages.js keeps those and makes one of these per composer (webPages → webResearch), so both chats, and every send path
 // that already takes webPages.take()/body(), carry answers with no wiring of their own.
 //
-// What it holds: the menu row’s off reasons, the question field (phase 1’s address field, with its count and refusals), the run
+// Since item 9 (spec-web-one-row.md, 2026-12-26) the question is typed in the “+” menu’s one field, “Search or add a web page…”,
+// which web-pages.js keeps: words there are searched here, a link is read as a page there. This module no longer has a field.
+//
+// What it holds: the search’s off reasons, the checks before a call (the question’s length and code, in the field’s line), the run
 // (one progress block in the chat, Canvas’s chat-kit), the research card (Add to request, Dismiss, its kept form), the answer
 // chips and their preview, the pills of a sent message, and what a chat keeps (never the answer, D7). Nothing of an answer is
 // kept anywhere but in this page’s memory (decision 4). Every word of the answer and its sources is drawn as text, never as
@@ -18,7 +21,7 @@
 // Importing it does nothing; the checks and the words are plain functions, so a check reads them in Node.
 
 import { icon } from "./icons.js";
-import { spinner, SHOW_AFTER, SHOWN_AT_LEAST } from "./busy.js";
+import { SHOW_AFTER, SHOWN_AT_LEAST } from "./busy.js";
 import { modelState } from "./model-state.js";
 import { wordsFor, sayFor, MODEL_WORDS } from "./model-words.mjs";
 import { heldByText } from "./strip-code.mjs";
@@ -33,26 +36,21 @@ export const LIMITS = Object.freeze({ question: 500, countFrom: 450, items: 3, a
 // ── The words (spec §1.1, §2, §3, §4, §5, §6, §8; W1, W4) ─────────────────────────────────────────────────────────────────
 /** The one limit’s sentence (§1.1 row 5, §1.2, §4.3): on both menu rows and on Add to request. */
 export const LIMIT = "Up to 3 web pages and answers can go with a request. Remove one to add another.";
-export const ROW = "Search the web…";
 export const ROW_WORDS = Object.freeze({
   offline: "Claudesign needs a network to search the web.", // after C3’s offline line (model-words.mjs), its single source
   claude: "Searching the web uses Claude Code.", // before Claude Code’s own reason (sayFor)
-  unavailable: "Web search isn’t available on this Claude account. If you know the page, add it with Add a web page.",
-});
-export const FIELD_WORDS = Object.freeze({
-  label: "Question to search the web for", placeholder: "Ask a question to search the web",
-  hint: "Enter searches. Only this question is sent.",
-  hintTitle: "Enter searches the web with Claude Code. Only this question is sent: nothing from your file or design system.",
+  unavailable: "Web search isn’t available on this Claude account. If you know the page, paste its address instead.", // spec-web-one-row.md §1.4: “Add a web page” is gone
 });
 /** Refused before any call, in the field’s line (§2.3, §5.1). {n}: the question’s length. */
 export const REFUSED_WORDS = Object.freeze({
   "too-long": "A question can be up to 500 characters. This one has {n}.",
   code: "A question can’t hold code. Ask it in plain words.",
   offline: "This computer is offline. Claudesign needs a network to search the web.",
+  waiting: "This search is already running. Wait for its answer, or press Esc to stop it.", // Enter again while it waits (F6)
 });
 /** After it started, in the block’s prose (§5.2). Claude Code’s own reasons are model-words.mjs’s (failedWords). */
 export const FAILED_WORDS = Object.freeze({
-  unavailable: "Web search isn’t available on this Claude account, so nothing was searched. If you know the page, add it with Add a web page.",
+  unavailable: "Web search isn’t available on this Claude account, so nothing was searched. If you know the page, paste its address from “+”.", // spec-web-one-row.md §1.4
   budget: "The search reached Claudesign’s limit for one search before it was done. Ask a narrower question.",
   timeout: "The search took longer than 2½ minutes, so Claudesign stopped it. Try again, or ask a narrower question.",
   "no-sources": "The search found no sources Claudesign could show, so there’s no answer. Try other words.",
@@ -70,6 +68,15 @@ export const CARD_WORDS = Object.freeze({
   dismissed: "Dismissed. The answer isn’t kept.", reloaded: "The answer isn’t kept after Claudesign reloads. Search again to see it.",
   copy: "Copy address", copied: "Copied.", notCopied: "It could not be copied here: select the text and press ⌘C.",
   removedSaid: "Answer removed",
+});
+/** The card of a search a file-chat message asked for (item 5, pick A; spec-web-one-row.md §3.2): no Add to request, since the
+ *  request goes on with the answer by itself; its Dismiss is “Go on without it” (F11), working until the plan comes back. */
+export const ASKED_WORDS = Object.freeze({
+  without: "Go on without it",
+  going: "Going on with this answer.", goingWithout: "Going on without it.",
+  used: "The design already uses this answer. Undo its changes, then send the request again to leave it out.",
+  ended: "This request has ended. To leave the answer out, send the request again.", // ux ruling R3, 2026-12-26
+  full: "Not sent: this request already had 3 web pages and answers. Add this answer to your next request.", // the lead, 2026-12-26: the card becomes an ordinary one when the request ends
 });
 /** Why a source was left out (§4.2.6), one line per cause, in this order (LEFT_OUT’s): [one, many]. `limit` (past the 8 kept)
  *  is last (§14.2). */
@@ -117,7 +124,7 @@ export function claudeCodeOff(state) {
   if (from && ["not-installed", "signed-out", "not-set-up", "update-needed"].includes(from.status) && reason) return { reason };
   return null;
 }
-/** Why “Search the web…” is off now, ranked; only the first that holds (§1.1): models off, offline, Claude Code not ready, web
+/** Why searching the web is off now, ranked; only the first that holds (§1.1): models off, offline, Claude Code not ready, web
  *  search refused for this account in this session, 3 web items. { why, rank } or null. total: the web items in the composer. */
 export function searchOff({ state = modelState(), unavailable = false, total = 0 } = {}) {
   const cc = claudeCodeOff(state);
@@ -128,6 +135,9 @@ export function searchOff({ state = modelState(), unavailable = false, total = 0
   if (total >= LIMITS.items) return { rank: 5, why: LIMIT };
   return null;
 }
+/** Enter on words while a search waits for the server in another file (Model’s ux, 2026-12-26): each file has its own field, one search
+ *  at a time. name: that file’s, as its tab shows it, or empty. */
+export const elsewhereWords = (name) => `A search is already running in ${name ? `“${name}”` : "another file"}. Wait for its answer, or stop it there.`;
 /** A refusal before any call, in the field’s line (§5.1): the server’s code, as words. */
 export function refusedWords(reason, count) {
   if (reason === "too-long") return Number.isInteger(count) ? REFUSED_WORDS["too-long"].replace("{n}", String(count)) : REFUSED_WORDS["too-long"].replace(/ This one has \{n\}\.$/, ""); // W3: no empty count
@@ -194,110 +204,79 @@ let unavailable = false;
 /** deps: { h, kit (the chat’s chatKit), post(url, body, signal, onProgress) → Response, id, button() → the “+”, focusText(),
  *  changed() → the chips row is drawn again, total() → the web items in the composer (pages and answers), say(words) → the shared
  *  live region, notify(words), card: { open(owner, inner, first), close(back), owner() } → web-pages.js’s preview surface,
+ *  titleOf(flow) → a file’s name as its tab shows it (a file’s chat only),
  *  host: { begin(m) → the message as stored in the chat, redraw(m), end(m), busy() → a request holds the composer,
  *  canTake() → why the composer can’t take a chip, or null } }. */
+/** The field’s part a message’s search has none of (asked): nothing to show or close. */
+const QUIET = Object.freeze({ here: () => false, open: () => false, spin() {}, busy() {}, refuse() {}, accepted() {} });
 export function webResearch(deps) {
   const { h } = deps, host = deps.host || {};
   let items = []; // the answer chips, the file in front’s (putAway): { m, question, answer, sources, node, parts }
   const talk = new Map(); // a whole-file talk’s answers, by file, as the pages’ talk (web-pages.js)
   const cards = new Map(); // m → its card, for this session’s answers: painted in place, so its buttons keep the keyboard across a redraw
-  let fieldOpen = false, wait = null, runs = 0, idN = 0;
-  // The composer’s place now, one a file: a question that waits for the server ends in the place it was typed in, its field put away
-  // with that file (putAway) when another is in front.
-  let seat = {};
-  const waiting = () => wait?.seat === seat;
+  const askedOf = new WeakMap(); // a search a message asked for → what its request gives it (asked)
+  let wait = null, runs = 0, idN = 0;
 
-  // ── The question field (§2): phase 1’s block, kept while it is open ────────────────────────────────────────────────────
-  const hintId = `${deps.id}-research-hint`;
-  const input = h("input", { type: "text", class: "web-question", autocomplete: "off", spellcheck: "true", autocapitalize: "sentences",
-    placeholder: FIELD_WORDS.placeholder, "aria-label": FIELD_WORDS.label, "aria-describedby": hintId });
-  const ico = h("span", { class: "web-ico" }, icon("search"));
-  const cancel = h("button", { type: "button", class: "web-cancel", "aria-label": "Cancel", title: "Cancel (Esc)", onclick: () => closeField(true) }, icon("close", { size: 12 }));
-  const box = h("div", { class: "web-box" }, ico, input, cancel);
-  const hintText = h("span", { class: "text" }), count = h("span", { class: "web-qcount" });
-  const hint = h("div", { class: "web-hint", id: hintId, "aria-live": "polite" });
-  const block = h("div", { class: "web-field research" }, box, hint);
-  let invalid = false, hinted = null;
-  function showHint(reason) {
-    invalid = !!reason; hinted = reason || null;
-    box.classList.toggle("invalid", invalid);
-    if (reason) { input.setAttribute("aria-invalid", "true"); hintText.textContent = reason; hint.title = reason; hint.replaceChildren(icon("info", { size: 12 }), hintText, count); }
-    else { input.removeAttribute("aria-invalid"); hintText.textContent = FIELD_WORDS.hint; hint.title = FIELD_WORDS.hintTitle; hint.replaceChildren(hintText, count); }
-    paintCount();
-  }
-  function paintCount() { const t = countOf(normalQuestion(input.value).length); if (count.textContent !== t) count.textContent = t; }
-  showHint(null);
-  input.addEventListener("input", () => { if (invalid) showHint(null); else paintCount(); });
-  input.addEventListener("keydown", (e) => {
-    if (e.isComposing) return;
-    // Enter and Esc stop at the field: Enter never submits the composer’s form, Esc never steps out of the selection (C5).
-    if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); enter(); }
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeField(true); }
-  });
-  const leave = () => setTimeout(() => { if (fieldOpen && !waiting() && !input.value.trim() && !block.contains(globalThis.document?.activeElement)) closeField(false); }, 0);
-  input.addEventListener("blur", leave);
-  cancel.addEventListener("blur", leave);
-
-  function openField() {
-    deps.card?.close();
-    if (!fieldOpen) { fieldOpen = true; input.value = ""; showHint(null); deps.changed(); }
-    input.focus();
-  }
-  /** Esc, Cancel, or the field left empty: closed with nothing sent. While it waits for the server, the post is given up. */
-  function closeField(back) {
-    if (!fieldOpen) return;
-    if (waiting()) { wait.ctrl.abort(); endWait(); }
-    fieldOpen = false; input.value = ""; showHint(null);
-    deps.changed();
-    if (back) deps.button()?.focus();
-  }
-  function enter() {
-    if (waiting()) return; // waiting for the server: Enter again does nothing (F5)
-    const got = checkQuestion(input.value);
+  // ── The one field (spec-web-one-row.md §1): web-pages.js’s, which reads a link’s page or searches for words. A search is
+  // started from it with `ui`, what this needs of it, in the file it was typed in, whichever is in front by then: { here() → that file is
+  // in front, open() → it is still open, spin(on) → the spinner in its icon’s place,
+  // busy(on) → read-only and aria-busy while it waits, refuse(words) → the reason in its line, its text kept and selected,
+  // accepted() → it closes, its text taken }.
+  /** Enter on words (§1.6): the question checked and the reasons that hold now, in the field’s line, before any call. */
+  function enter(raw, ui) {
+    // Waiting for the server: Enter again starts nothing and says why (F5, F6). Typed in another file, Esc here wouldn’t stop it: its own words.
+    if (wait) return ui.refuse(waiting() ? REFUSED_WORDS.waiting : elsewhereWords(deps.titleOf?.(wait.where?.flow) || ""));
+    const got = checkQuestion(raw);
     if (!got) return; // empty: nothing happens
     const off = got.refused ? null : searchOff({ unavailable });
-    const why = got.refused ? refusedWords(got.refused, got.count) : off && off.rank <= 4 ? off.why : wait || host.busy?.() ? sayFor("busy-here") : null; // wait: another file’s question waits for the server; a reason that came on since the menu opened; a request running here, said before asking (F6), as the server’s 409 busy
-    if (why) { showHint(why); input.select(); return; } // the field keeps its text, selected, and the focus
-    search(got.question, deps.about?.());
+    const why = got.refused ? refusedWords(got.refused, got.count) : off && off.rank <= 4 ? off.why : host.busy?.() ? sayFor("busy-here") : null; // a reason that came on since the menu opened; a request running here, said before asking (F6), as the server’s 409 busy
+    if (why) return ui.refuse(why); // the field keeps its text, selected, and the focus
+    search(got.question, deps.about?.(), ui);
   }
+  /** A search a file-chat message asked for (item 5, pick A): today’s run and block, with no field. The request that asked holds the
+   *  composer, so nothing here asks whether a request runs; own: { host: { begin(m), redraw(m), end(m) } for its block, stopped()
+   *  when its Stop is pressed (the composer’s Stop finds the block’s `stop`), withoutOff(m) → why “Go on without it” is off, or
+   *  null, without(m) on its press, status(m) → its status line }. Resolves once, however it ends: { m (its message, or null when
+   *  it was refused before it began), answer (as a request sends it, or null), reason (why there is none) }. */
+  function asked(question, where, own = {}) {
+    return new Promise((done) => { search(question, where, QUIET, { ...own, done }); });
+  }
+  /** Whether the search waiting for the server is the one typed in the file in front. */
+  const waiting = () => !!wait && wait.ui.here();
+  /** Esc, Cancel, or the field closed while it waits for the server: the post is given up. Another file’s waits on. */
+  function cancel() { if (waiting()) { wait.ctrl.abort(); endWait(); } }
   // ── Busy on the field (F5): nothing before 180 ms, then the spinner in the icon’s place for at least 300 ms ───────────────
-  function startWait(ctrl) {
-    wait = { ctrl, seat, shownAt: 0, timer: setTimeout(() => { if (wait?.ctrl === ctrl) { wait.shownAt = performance.now(); paintWait(); } }, SHOW_AFTER) };
-    paintWait();
-  }
-  /** The field as it stands: busy while the question waiting is the one in it. */
-  function paintWait() {
-    const on = waiting(), spin = on && !!wait.shownAt;
-    input.readOnly = on;
-    if (on) block.setAttribute("aria-busy", "true"); else block.removeAttribute("aria-busy");
-    if (spin !== (ico.dataset.is === "spin")) { ico.dataset.is = spin ? "spin" : "search"; ico.replaceChildren(spin ? spinner() : icon("search")); }
+  function startWait(ctrl, ui, where) {
+    wait = { ctrl, ui, where, shownAt: 0, timer: setTimeout(() => { if (wait?.ctrl === ctrl) { wait.shownAt = performance.now(); ui.spin(true); } }, SHOW_AFTER) };
+    ui.busy(true);
   }
   async function waitShown() { for (let left; wait?.shownAt && (left = wait.shownAt + SHOWN_AT_LEAST - performance.now()) > 0;) await new Promise((r) => setTimeout(r, left)); }
-  function endWait() { if (!wait) return; clearTimeout(wait.timer); wait = null; paintWait(); }
+  function endWait() { if (!wait) return; const { ui } = wait; clearTimeout(wait.timer); wait = null; ui.busy(false); ui.spin(false); }
 
   // ── The run (§2.2, §3): one progress block in the chat (F12, F15, F16) ───────────────────────────────────────────────────
   /** where: the chat the question was typed in (deps.about() at Enter): its block starts there, whichever file is open when
    *  the server accepts (§2.2). */
-  async function search(question, where) {
-    const run = ++runs, ctrl = new AbortController(), mine = seat; // mine: the place it was typed in, whichever file is in front by then
-    startWait(ctrl);
-    const refuse = (why) => { if (mine !== seat) return void (mine.why = why); showHint(why); input.focus(); input.select(); };
+  async function search(question, where, ui, own = null) {
+    const run = own ? 0 : ++runs, ctrl = new AbortController(), host2 = own?.host || host;
+    if (!own) startWait(ctrl, ui, where);
+    own?.signal?.addEventListener?.("abort", () => ctrl.abort(), { once: true }); // the request’s Stop, before its block began
     let m = null, accepting = null;
-    const draft = { role: "model", kind: "research", text: "", question, steps: [], pending: true, since: Date.now(), stop: () => ctrl.abort() };
+    const draft = { role: "model", kind: "research", text: "", question, steps: [], pending: true, since: Date.now(), stop: () => { ctrl.abort(); own?.stopped?.(); }, ...(own && { asked: true }) };
     const cur = () => m || draft;
     // Accepted: the server’s { accepted } line, or failing it the first search or phase. The field closes once its spinner has
     // shown its 300 ms, the block starts in the chat it was typed in, and the focus goes to the prompt’s text.
     const accept = () => accepting ||= (async () => {
       await waitShown();
-      if (run !== runs || ctrl.signal.aborted) return;
-      if (host.busy?.()) { ctrl.abort(); endWait(); refuse(sayFor("busy-here")); return; } // a request started meanwhile: one pending message a chat (F15)
-      endWait();
-      const here = mine === seat;
-      if (here) { fieldOpen = false; input.value = ""; showHint(null); } else Object.assign(mine, { open: false, text: "", why: null });
+      if ((!own && run !== runs) || ctrl.signal.aborted) return;
+      if (!own && host.busy?.()) { ctrl.abort(); endWait(); ui.refuse(sayFor("busy-here")); return; } // a request started meanwhile: one pending message a chat (F15)
+      if (!own) endWait();
+      const here = ui.here();
+      ui.accepted();
       draft.since = Date.now();
-      m = host.begin ? host.begin(draft, where) || draft : draft;
+      m = host2.begin ? host2.begin(draft, where) || draft : draft;
+      if (own) askedOf.set(m, own);
       deps.changed();
-      if (here) deps.focusText();
+      if (here) deps.focusText(); // the field closed; a message’s search, or one typed in another file, moves nothing (C6)
     })();
     const progress = (p) => {
       if (!p || typeof p !== "object") return;
@@ -318,7 +297,7 @@ export function webResearch(deps) {
         t.phase = BLOCK_WORDS.writing;
       } else return;
       accept();
-      if (m) host.redraw?.(m);
+      if (m) host2.redraw?.(m);
     };
     let res = null, thrown = null;
     try { res = await deps.post("/api/web/search", { question }, ctrl.signal, progress); } catch (e) { thrown = e; }
@@ -326,15 +305,25 @@ export function webResearch(deps) {
     if (thrown) reason = thrown.name === "AbortError" ? "stopped" : "no-answer";
     else if (res.status === 200) { out = answerOf(await res.json().catch(() => null)); if (!out) reason = "form"; }
     else { const a = await res.json().catch(() => null); reason = typeof a?.reason === "string" ? a.reason : "no-answer"; said = a; }
+    if (own && !m && !accepting && !out) { // a message’s search refused before it began: its request says why and goes on (F6)
+      if (reason === "unavailable") unavailable = true;
+      return own.done({ m: null, answer: null, reason, said });
+    }
     if (!m && !accepting && !out) { // refused before it started: in the field’s line, where the designer is looking (§2.2, F6); no block
       if (reason === "stopped") return endWait();
       await waitShown(); endWait();
       if (reason === "unavailable") unavailable = true;
-      if (mine !== seat || fieldOpen) refuse(refusedWords(reason, said?.count));
+      if (ui.open()) ui.refuse(refusedWords(reason, said?.count));
       return;
     }
-    if (!m) { await accept(); if (!m) return; } // a 200 before any line: it was accepted
+    if (!m) { await accept(); if (!m) return own?.done({ m: null, answer: null, reason: reason || "stopped", said }); } // a 200 before any line: it was accepted
     if (reason === "tools") m.steps = []; // stopped before any search: no rows, so no header (§14.1)
+    if (reason === "stopped" && own?.dropped?.()) { // “Go on without it” ended it during the search: not used, not stopped (§2.10.4); its request goes on
+      for (const s of m.steps) if (s.status === "active") s.status = "waiting";
+      Object.assign(m, { pending: false, stop: null, stopping: false, worked: Date.now() - m.since, searches: m.steps.length, phase: undefined, ended: "unused" });
+      host2.end?.(m);
+      return own.done({ m, answer: null, reason });
+    }
     for (const s of m.steps) if (s.status === "active") s.status = reason === "stopped" ? "waiting" : reason ? "failed" : "done";
     if (reason === "stopped") for (const s of m.steps) if (s.status === "waiting" && !s.reason) s.reason = BLOCK_WORDS.stoppedRow;
     if (reason === "unavailable") unavailable = true;
@@ -345,7 +334,8 @@ export function webResearch(deps) {
       const leftOut = reason === "no-sources" && said?.leftOut && typeof said.leftOut === "object" ? said.leftOut : null;
       Object.assign(m, { ended: reason === "stopped" ? "stopped" : "failed", reason, error: failedWords(reason), ...(leftOut && { leftOut }) });
     }
-    host.end?.(m);
+    host2.end?.(m);
+    own?.done({ m, answer: out ? sendOf([out])[0] : null, reason });
   }
 
   // ── The research card (§4) ────────────────────────────────────────────────────────────────────────────────────────────
@@ -372,7 +362,10 @@ export function webResearch(deps) {
   function cardParts(m, qid) {
     const head = [h("div", { class: "rc-kicker" }, icon("search", { size: 12 }), h("span", {}, CARD_WORDS.kicker)), h("p", { class: "rc-question", id: qid, title: m.question }, m.question)];
     if (!m.card) return { nodes: [...head, sourcesList(m.sources || [], true), line("rc-kept", m.dismissed ? CARD_WORDS.dismissed : CARD_WORDS.reloaded)].filter(Boolean), parts: null };
-    const c = m.card, parts = {
+    const c = m.card, own = askedOf.get(m), parts = own ? {
+      status: h("p", { class: "fix-status", "aria-live": "polite" }),
+      without: h("button", { type: "button", class: "quiet fix-all rc-without", onclick: () => goWithout(m) }, ASKED_WORDS.without),
+    } : {
       status: h("p", { class: "fix-status", "aria-live": "polite" }),
       dismiss: h("button", { type: "button", class: "quiet fix-all rc-dismiss", onclick: () => dismiss(m) }, CARD_WORDS.dismiss),
       add: h("button", { type: "button", class: "quiet fix-all rc-add", onclick: () => addToRequest(m) }, CARD_WORDS.add),
@@ -381,7 +374,7 @@ export function webResearch(deps) {
       line("rc-trust web-trust", CARD_WORDS.trust),
       ...leftOutLines(c.leftOut).map((t) => line("rc-left", t)),
       c.sources.length ? sourcesList(c.sources, false) : line("rc-left rc-nosource", CARD_WORDS.noSource),
-      h("div", { class: "fix-bar rc-acts" }, parts.status, parts.dismiss, parts.add)].filter(Boolean) };
+      own ? h("div", { class: "fix-bar rc-acts" }, parts.status, parts.without) : h("div", { class: "fix-bar rc-acts" }, parts.status, parts.dismiss, parts.add)].filter(Boolean) };
   }
   /** The card of a message, made once for this session’s answer and painted in place after (its buttons keep the keyboard
    *  across the chat’s redraw); the kept form is made each time, as it has nothing to keep. */
@@ -403,6 +396,13 @@ export function webResearch(deps) {
   function paintCard(m) {
     const c = cards.get(m);
     if (!c?.parts) return;
+    const own = askedOf.get(m);
+    if (own) { // a message’s search (§3.2): “Go on without it”, aria-disabled with its reason (F7), and the request’s status line
+      const why = own.withoutOff?.(m) || null, words = own.status?.(m) || "", { without, status } = c.parts;
+      if (why) { without.setAttribute("aria-disabled", "true"); without.title = why; } else { without.removeAttribute("aria-disabled"); without.removeAttribute("title"); }
+      if (status.textContent !== words) { status.textContent = words; status.title = words; }
+      return;
+    }
     const why = addOff(m), { add, status } = c.parts;
     if (why) { add.setAttribute("aria-disabled", "true"); add.title = why; } else { add.removeAttribute("aria-disabled"); add.removeAttribute("title"); }
     const words = items.some((it) => it.m === m) ? CARD_WORDS.added : m.sentWith ? CARD_WORDS.sent : "";
@@ -415,6 +415,24 @@ export function webResearch(deps) {
     m.sentWith = false;
     deps.changed(); // the chips row; every card’s Add (the limit) with it, and its status line, which says it (polite): said once
     // The button keeps the focus (F5’s rule for a pressed control), now aria-disabled with its reason.
+  }
+  /** “Go on without it” (§3.2): the request plans again without the answer; the button keeps the focus, now off with its reason. */
+  function goWithout(m) {
+    const own = askedOf.get(m), b = cards.get(m)?.parts?.without;
+    if (!own || !b || b.getAttribute("aria-disabled") === "true") return;
+    own.without?.(m);
+    paintCard(m);
+  }
+  /** A message’s search whose request gave back what it took (app.js givesBack): its card becomes an ordinary one, in place, so its
+   *  answer can be added to the retry (Add to request) and is never searched for and paid twice. */
+  function released(m) {
+    if (!askedOf.has(m)) return;
+    askedOf.delete(m);
+    const c = cards.get(m);
+    if (!c?.parts) return;
+    const { nodes, parts } = cardParts(m, c.qid);
+    c.node.replaceChildren(...nodes); c.parts = parts; // no motion (§10)
+    paintCard(m);
   }
   function dismiss(m) {
     const it = items.find((x) => x.m === m);
@@ -480,19 +498,18 @@ export function webResearch(deps) {
     if (fresh.length) deps.changed();
     return { send: sendOf(list), shown: shownOf(list), back: fresh, list };
   }
-  /** The composer’s answers and its field leave with their file (web-pages.js putAway), and come back with it. */
-  function putAway() {
-    const away = Object.assign(seat, { items, open: fieldOpen, text: input.value, why: hinted });
-    seat = {}; items = []; fieldOpen = false; input.value = ""; showHint(null); paintWait();
-    return away;
-  }
-  function takeOut(away) {
-    seat = away; items = away.items; fieldOpen = away.open; input.value = away.text; showHint(away.why); paintWait();
-  }
-  const holds = (away) => away.items.length > 0 || (away.open && !!away.text.trim());
+  /** The composer’s answers leave with their file (web-pages.js putAway, which has the field), and come back with it. */
+  function putAway() { const away = items; items = []; return away; }
+  function takeOut(away) { items = away; }
   /** A file has another address, or went to the Trash: its open question’s answers go with it (as app.js’s ask.open). */
-  function moved(from, to) { if (talk.has(from)) { talk.set(to, talk.get(from)); talk.delete(from); } }
-  function gone(test) { for (const ref of [...talk.keys()]) if (test(ref)) talk.delete(ref); }
+  function moved(from, to) {
+    if (talk.has(from)) { talk.set(to, talk.get(from)); talk.delete(from); }
+    if (wait?.where?.flow === from) wait.where.flow = to; // a search still waiting for the server starts its block in the file at its new address
+  }
+  function gone(test) {
+    for (const ref of [...talk.keys()]) if (test(ref)) talk.delete(ref);
+    if (wait?.where?.flow && test(wait.where.flow)) cancel(); // a search still waiting in a file put in the Trash: given up, so another file’s search isn’t kept off until the server answers
+  }
   /** The answers a request’s body carries: each card says “Sent with a request.” (§4.3). Not at take(): a quick start takes the
    *  composer’s answers and sends none of them. */
   function sent(t) {
@@ -526,9 +543,8 @@ export function webResearch(deps) {
   }
 
   return {
-    openField, closeField, chips: () => items.map((it) => it.node), field: () => (fieldOpen ? block : null), fieldNodes: () => [block, ...items.map((it) => it.node)],
-    rowOff: () => searchOff({ unavailable, total: deps.total() }), count: () => items.length, waiting, putAway, takeOut, holds,
-    typed: () => fieldOpen && !!input.value.trim(), // a question typed and not yet searched
-    take, moved, gone, sent, restore, pills, message, kept: keptOf, paintCards, cards: () => cards.size,
+    search: enter, asked, cancel, chips: () => items.map((it) => it.node),
+    rowOff: () => searchOff({ unavailable, total: deps.total() }), count: () => items.length, waiting, putAway, takeOut,
+    take, moved, gone, sent, restore, pills, message, kept: keptOf, paintCards, released, cards: () => cards.size,
   };
 }

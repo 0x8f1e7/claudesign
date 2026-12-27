@@ -15,7 +15,7 @@
 // Importing it does nothing; the checks and the words are plain functions, so a check reads them in Node.
 
 import { icon } from "./icons.js";
-import { spinner, whileBusy, SHOW_AFTER, SHOWN_AT_LEAST } from "./busy.js";
+import { spinner, whileBusy, SHOW_AFTER, SHOWN_AT_LEAST, enterActs, realPress } from "./busy.js";
 import { viewRect } from "./view-rect.js";
 import { modelState } from "./model-state.js";
 import { wordsFor, sayFor } from "./model-words.mjs";
@@ -30,7 +30,7 @@ export const RISE_MS = 200;
 // ── The words (§1, §2, §4, §5, §6; W1, W4) ──────────────────────────────────────────────────────────────────────────────────
 export const ROW = "Make a picture…";
 /** The “+” menu and button of a design file’s chat, which has the picture row (§1; ux gap note, C). */
-export const MENU_LABEL = "Add files, a web page, a web search or a picture";
+export const MENU_LABEL = "Add files, something from the web or a picture"; // spec-web-one-row.md §1.1: one row to the web, PLUS_WORDS.label
 export const PLUS_WORDS = Object.freeze({ title: "Attach files, add something from the web or make a picture", label: "Add files, something from the web or a picture" });
 export const LEAD = "Making a picture uses ChatGPT through Codex.";
 const cutAt = (v, n) => { const ch = [...String(v ?? "")]; return ch.length > n ? `${ch.slice(0, n - 1).join("")}…` : ch.join(""); };
@@ -268,9 +268,10 @@ export function makePicture(deps) {
   showHint();
   input.addEventListener("input", () => { if (invalid || noteKept) showHint(); else paintCount(); });
   input.addEventListener("keydown", (e) => {
-    if (e.isComposing) return;
-    // Enter stops at the field: it never submits the composer’s form, and no canvas key fires (C5).
-    if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); enter(); }
+    if (e.isComposing) return; // the input method’s own key: it ends the word
+    // Enter stops at the field: it never submits the composer’s form, and no canvas key fires (C5). It acts as the chat’s does
+    // (enterActs: the word kept whole, then once), and a held Enter acts once.
+    if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); if (enterActs(e) && !e.repeat && realPress(e)) enter(); } // a picture spends the ChatGPT plan: a person’s key only, as the chat’s Enter
   });
   block.addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); e.stopPropagation(); closeField(true); } });
   input.addEventListener("paste", (e) => {
@@ -396,22 +397,26 @@ export function makePicture(deps) {
   function busyNow() { if (busyHold && Date.now() >= busyHold.until) busyHold = null; return busyHold?.why || null; }
 
   // ── The run (§4): one block in the chat it was typed in, beside any request (F15 narrowed) ─────────────────────────────────
-  async function make(words, reference, where, target) {
+  // ui: a Make card’s press (item 5, spec-web-one-row.md §2), in place of the field: { begun(ctrl) (Not now gives up the start with
+  // it), accepted(), refused(why), cancelled(), note(words) }. Its busy is the card’s own button’s; the block has no bubble of its
+  // own, since the words are already in the chat (m.offered).
+  async function make(words, reference, where, target, ui = null) {
     const run = ++runs, ctrl = new AbortController(), mine = seat; // mine: the place the words were typed in, whichever file is in front by then
-    startWait(ctrl);
+    if (ui) ui.begun?.(ctrl); else startWait(ctrl);
     let begun = false, accepting = null, finish = null, checking = false;
-    const m = { role: "model", kind: "picture", text: "", words, ...(reference && { reference: reference.name, refThumb: reference.thumb }),
+    const m = { role: "model", kind: "picture", text: "", words, ...(ui && { offered: true }), ...(reference && { reference: reference.name, refThumb: reference.thumb }),
       ...(target && { target: { file: target.file, layer: target.layer }, targetName: target.name || "" }),
       ref: reference, steps: [], pending: true, since: Date.now(), keptBy: "none", done: new Promise((r) => { finish = r; }) };
     // Its own Stop, never `stop` (Send’s): Send stays Send, and the prompt’s Stop never ends a picture (A4, §4).
+    if (ui?.labelId) ids.set(m, ui.labelId); // its card is named by the Make card’s words, as by a bubble’s
     m.pictureStop = (why = "stopped") => { if (!m.pending) return; m.stopping = true; m.stopWhy = why; ctrl.abort(); if (begun) host.redraw?.(m); };
     running = m;
     const accept = () => accepting ||= (async () => {
       await waitShown();
       if (run !== runs || ctrl.signal.aborted) return;
       endWait();
-      const here = mine === seat;
-      if (here) { fieldOpen = false; input.value = ""; ref = null; lostRef = false; showHint(); } else Object.assign(mine, { open: false, text: "", ref: null, lostRef: false, why: null });
+      const here = !ui && mine === seat;
+      if (ui) ui.accepted?.(); else if (here) { fieldOpen = false; input.value = ""; ref = null; lostRef = false; showHint(); } else Object.assign(mine, { open: false, text: "", ref: null, lostRef: false, why: null });
       m.since = Date.now();
       m.steps = [{ kind: "picture", label: BLOCK_WORDS.making, status: "active" }];
       host.begin?.(m, where);
@@ -429,7 +434,7 @@ export function makePicture(deps) {
     };
     const progress = (p) => {
       if (!p || typeof p !== "object") return;
-      if (p.step === "checking-codex") { if (!accepting && mine === seat && fieldOpen) showHint(null, FIELD_WORDS.checking); return; } // in the field, before the block (§11)
+      if (p.step === "checking-codex") { if (!accepting && ui) ui.note?.(FIELD_WORDS.checking); else if (!accepting && mine === seat && fieldOpen) showHint(null, FIELD_WORDS.checking); return; } // in the field, or the Make card’s status line, before the block (§11)
       if (p.accepted === true && typeof p.card === "string" && CARD_ID.test(p.card) && !m.id) { m.id = p.card; m.keptBy = "server"; } // the run’s card, written by the server from now on (§12.2): a chat reread holds it as this block, and the page never writes it (A5, F15)
       if (p.accepted === true || p.step === "making") { unbegun ||= { m, flow: where?.flow }; return void accept().catch(() => {}); } // a quit asks about it from here (§12.1); a fault is taken below
       if (p.step === "checking") { checking = true; accept().catch(() => {}).then(() => { if (begun && m.pending && checkingRow()) host.redraw?.(m); }); }
@@ -444,10 +449,11 @@ export function makePicture(deps) {
     else { reason = "text"; said = (await res.text().catch(() => "")).trim().slice(0, 300) || null; } // a 404 (the file not there any more) or a 413, in the server’s words
     if (!accepting && !out) { // refused before it started: in the field’s line, where the designer is looking (§2.1, F6); no block
       running = null; finish();
-      if (reason === "stopped") return void endWait();
+      if (reason === "stopped") { endWait(); return void ui?.cancelled?.(); }
       await waitShown(); endWait();
       let why = said || (reason === "no-answer" ? FIELD_WORDS.noAnswer : BLOCK_WORDS.failed);
       if (reason === "picture-busy") { why = busyWords(busy); busyHold = { until: Date.now() + PICTURE.busyHold, why }; }
+      if (ui) return void ui.refused?.(why); // in the Make card’s status line, where the designer pressed (F6)
       if (mine !== seat) mine.why = why;
       else if (fieldOpen) { showHint(why); input.focus(); input.select(); }
       return;
@@ -661,9 +667,11 @@ export function makePicture(deps) {
     addEventListener("pointerdown", outsideCardMenu, true);
     addEventListener("blur", blurCardMenu);
   }
-  function useOn(m) {
-    const r = canvas.use?.(m);
-    if (r?.why) say(m, r.why); else if (r?.said) say(m, r.said, r.step || null);
+  async function useOn(m) { // a labelled placeholder is measured first (R5): busy on Use on while it is, as Add is
+    await whileBusy(cards.get(m)?.parts.use, async () => {
+      const r = await canvas.use?.(m);
+      if (r?.why) say(m, r.why); else if (r?.said) say(m, r.said, r.step || null);
+    });
   }
   async function addLayer(m, from = cards.get(m)?.parts.more) { // busy on what was pressed: the primary, or More for its menu’s row
     await whileBusy(from, async () => {
@@ -787,7 +795,7 @@ export function makePicture(deps) {
       bad && h("div", { class: "picture-fail" }, h("p", { class: "said" }, m.error || BLOCK_WORDS.failed), (TRY_AGAIN.has(m.reason) || m.reason === "unfinished") && retryButton(m)),
       ended === "done" && m.picture && cardOf(m),
       ended === "done" && m.worked >= 1000 && h("div", { class: "foot" }, h("p", { class: "meta" }, CARD_WORDS.took(deps.duration(m.worked)))));
-    return h("div", { class: "msg-pair picture-pair" }, bubble(m), answer);
+    return h("div", { class: "msg-pair picture-pair" }, !m.offered && bubble(m), answer); // started from a Make card: its words are in the chat already (§2.2)
   }
 
   /** The field leaves with its file, and comes back with it (web-pages.js putAway): its words, its reference and the reason in its line. */
@@ -803,6 +811,9 @@ export function makePicture(deps) {
   return {
     putAway, takeOut, holds: (away) => away.open && (!!away.text.trim() || !!away.ref),
     label: ROW, openField, closeField, field: () => (fieldOpen ? block : null), fieldNodes: () => [block],
+    /** A Make card’s press (item 5): today’s run, its own block and Stop, with no bubble. o: { words, reference ({ name, base64, thumb }
+     *  or null), where ({ flow }), target ({ file, layer, name } or null), ui (make’s) }. Nothing starts but from that press. */
+    offer: (o) => make(o.words, o.reference || null, o.where, targetOk(o.target) ? o.target : null, o.ui),
     /** The menu row’s reason now (§1), or null. A busy refusal older than 30 s is forgotten at this open. */
     rowOff: () => pictureOff(modelState(), { mine: !!running, busy: busyNow() })?.why || null,
     /** The selected layer changed: the offer in row 2 follows it while the field is open. */

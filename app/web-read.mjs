@@ -229,7 +229,7 @@ export async function readPicture(address, opts = {}) {
     const got = await Promise.race([fetchPicture(address, lookup, opts.connected, gate), deadline]);
     return { address, host, picture: { name: pictureNameOf(address, got.kind), kind: "image", type: PICTURE_TYPES[got.kind], data: got.bytes.toString("base64") }, ms: Date.now() - started };
   } catch (e) {
-    return { address, host, reason: PICTURE_REASONS.includes(e?.webReason) ? e.webReason : "unreachable", ms: Date.now() - started };
+    return { address, host, reason: PICTURE_REASONS.includes(e?.webReason) ? e.webReason : "unreachable", ...(e?.webReason === "too-large" && Number.isSafeInteger(e.bytes) && e.bytes > 0 && { bytes: e.bytes }), ms: Date.now() - started };
   } finally {
     gate.over = true;
     clearTimeout(timer);
@@ -241,7 +241,9 @@ async function fetchPicture(address, lookup, connected, gate) {
   const type = String(res.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
   if (type === "image/svg+xml") { res.destroy(); throw fail("svg"); }
   if (type && !type.startsWith("image/") && type !== "application/octet-stream" && type !== "binary/octet-stream") { res.destroy(); throw fail("not-a-picture"); }
-  if (Number(res.headers["content-length"]) > WEB_PICTURE.bytes) { res.destroy(); throw fail("too-large"); }
+  // Over 3 MB said in its header: its size goes with the reason, for the chip’s “{n} MB · not added” (ux ruling R1, 2026-12-26).
+  // Not said (a chunked body cut at 3 MB): its size isn’t known, and none goes.
+  if (Number(res.headers["content-length"]) > WEB_PICTURE.bytes) { res.destroy(); throw Object.assign(fail("too-large"), { bytes: Number(res.headers["content-length"]) }); }
   const { bytes, cutBytes } = await readBody(res, WEB_PICTURE.bytes);
   if (cutBytes) throw fail("too-large");
   const checked = checkPicture(bytes); // by the bytes, never the type the server said

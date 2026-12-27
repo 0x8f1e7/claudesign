@@ -329,3 +329,31 @@ export function pictureMessage(m, { screenFile, layerId }) {
   if (m.removed === true && out.picture) out.removed = true; // Remove took the picture out of the file (ux §5.4): the card says so
   return out;
 }
+
+/** A Make card (item 5: a file-chat message that asked for a picture; spec-web-one-row.md §2.3; the coordinator, 2026-12-26: it
+ *  stays live after a reload). Kept in this form and nothing else, on every read and every write, whoever wrote it:
+ *  { role: "model", kind: "picture-offer", text: "", words, state, reference?: { name }, target?: { file, layer, label, screen }, at? }.
+ *  words: the card’s field as last saved, 1 to OFFER_WORDS characters (a request’s own limit: over the picture’s 1,000 the card
+ *  says why Make is off). state: offered, started or declined. reference: its name only, never its bytes (it isn’t kept after a
+ *  reload, and the card says so). target: the one labelled placeholder Baker found, by its screen and its layer id, with the
+ *  label and the screen’s name the card shows. A field there that isn’t this form leaves the whole card out. */
+export const OFFER_STATES = Object.freeze(["offered", "started", "declined"]);
+export const OFFER_WORDS = 4000;
+const shortText = (v, n) => typeof v === "string" && v.trim() !== "" && v.length <= n && !/[\u0000-\u001f\u007f]/.test(v);
+export function pictureOfferMessage(m, { screenFile, layerId }) {
+  if (!m || typeof m !== "object" || m.role !== "model" || m.kind !== "picture-offer") return null;
+  if (typeof m.words !== "string" || !m.words.trim() || m.words.length > OFFER_WORDS || !OFFER_STATES.includes(m.state)) return null;
+  const out = { role: "model", kind: "picture-offer", text: "", words: m.words.trim(), state: m.state };
+  if (m.reference !== undefined) {
+    const r = m.reference;
+    if (!r || typeof r !== "object" || !shortText(r.name, 200)) return null;
+    out.reference = { name: shownName(r.name).slice(0, 120) };
+  }
+  if (m.target !== undefined) {
+    const t = m.target;
+    if (!t || typeof t !== "object" || typeof t.file !== "string" || !screenFile(t.file) || typeof t.layer !== "string" || !layerId(t.layer) || !shortText(t.label, 200) || !shortText(t.screen, 200)) return null;
+    out.target = { file: t.file, layer: t.layer, label: t.label, screen: t.screen };
+  }
+  if (typeof m.at === "string" && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(m.at)) out.at = m.at;
+  return out;
+}

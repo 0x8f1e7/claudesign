@@ -77,6 +77,7 @@ button:focus-visible, select:focus-visible, summary:focus-visible, input[type="c
 /* A layer pointed at on the canvas: its row looks pointed at too. */
 .item.hovered:not(:active):not([aria-selected="true"]) { background: var(--tint-hover); }
 .menu button:disabled:hover { background: none; }
+.menu-chip:hover:not(:disabled, [aria-busy="true"]) { background: var(--tint-hover); } .menu-chip:active:not(:disabled, [aria-busy="true"]) { background: var(--tint-pressed); } /* the start page’s chips (chip-menu.js) */
 
 .pair button:active:not([aria-busy="true"]), .classes code button:active:not([aria-busy="true"]) { background: var(--tint-pressed); }
 .dash-main h1 button:active { opacity: 0.7; }
@@ -116,7 +117,9 @@ dialog .buttons button.primary:disabled, .dash-main header > button.primary:disa
 
 /* ── Fields: a border on hover says "you can type here" before the focus border says "you are" ── */
 .row input[type="text"]:hover:not(:focus), #design input[type="text"]:hover:not(:focus), .pair input:hover:not(:focus),
-dialog textarea:hover:not(:focus), dialog input[type="text"]:hover:not(:focus), .dash-side input:hover:not(:focus), #prompt .bar:hover:not(:focus-within) { border-color: var(--line); }
+dialog textarea:hover:not(:focus), dialog input[type="text"]:hover:not(:focus), #prompt .bar:hover:not(:focus-within) { border-color: var(--line); }
+/* The dashboard's search rests on var(--line) (styles.css, “Home”), so its hover is its own (coordinator, 2026-12-26; F1, F8). */
+.dash-side input:hover:not(:focus) { border-color: var(--text-3); }
 #design input[type="color"]:hover { border-color: var(--text-3); }
 
 /* ── Cards ── */
@@ -146,10 +149,10 @@ dialog textarea:hover:not(:focus), dialog input[type="text"]:hover:not(:focus), 
 #right .row select:hover:not(:disabled, [aria-busy="true"]) { background-color: var(--field-hover); }
 #right .row select:active:not(:disabled, [aria-busy="true"]) { background-color: var(--field-pressed); }
 /* The new-file page's two starts (4b.1): the secondary on the field colours, the filled on the accent's. */
-.start .start-row button:not(.primary):hover:not(:disabled, [aria-busy="true"]) { background: var(--field-hover); }
-.start .start-row button:not(.primary):active:not(:disabled, [aria-busy="true"]) { background: var(--field-pressed); }
-.start .start-row button.primary:hover:not(:disabled, [aria-busy="true"]) { background: var(--accent-fill-hover); }
-.start .start-row button.primary:active:not(:disabled, [aria-busy="true"]) { background: var(--accent-fill-pressed); }
+.start #start-empty:not(.primary):hover:not(:disabled, [aria-busy="true"]) { background: var(--field-hover); }
+.start #start-empty:not(.primary):active:not(:disabled, [aria-busy="true"]) { background: var(--field-pressed); }
+.start #start-empty.primary:hover:not(:disabled, [aria-busy="true"]) { background: var(--accent-fill-hover); }
+.start #start-empty.primary:active:not(:disabled, [aria-busy="true"]) { background: var(--accent-fill-pressed); }
 /* Filled controls on the system page. */
 .add-row:active:not(:disabled, [aria-busy="true"]) { background: var(--field-pressed); }
 .sys .add-row.primary:hover:not(:disabled, [aria-busy="true"]) { background: var(--accent-fill-hover); }

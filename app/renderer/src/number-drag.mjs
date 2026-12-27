@@ -61,7 +61,7 @@ export function styleSteps(from, to) {
 const leftWords = (left, of) => ["token", "auto", "none"].map((why) => [why, left.filter((w) => w === why).length]).filter(([, n]) => n).map(([why, n]) => NUMBER_SAYS[why](n, of)).join(" ");
 
 /** The hand on the panel. A field that can be dragged has, beside its name and its read (numberFields), drag: { step, now, parts, token,
- *  tokens(), value(name), commit, at: [screen, el] }; over several layers, twins(): the same field of each.
+ *  tokens(), value(name), back (its tokens go from the biggest: a right or bottom side), alone (its token is the only one it lists), commit, at: [screen, el] }; over several layers, twins(): the same field of each.
  *  host: field(input); place() what is selected; ready() the panel shows what is written; mark() the step the file is at; stepped;
  *  trying(run) what run would write, [[screen, el, changes]], nothing written; styled(el, changes) the declarations a layer would then
  *  have; there(screen, el) the layer is still in it; draw(screen, el, steps) them on its frames; live(screens), before the first; drawnBack(screens), those a write left out are
@@ -77,7 +77,7 @@ export function numberDrag(panel, host, win = window) {
   const kindOf = (field) => {
     const input = inputOf(field), d = dragOf(field);
     if (!d || input.disabled || input.readOnly || field.classList.contains("off")) return null;
-    if (chipOf(field)) return hasOrder(d.value(d.token)) ? "token" : null;
+    if (chipOf(field)) return d.alone || hasOrder(d.value(d.token)) ? "token" : null; // alone: no other token is offered there, whatever its value, and a drag says so
     const text = input.classList.contains("mixed") ? "Mixed" : d.now;
     return /^mixed$/i.test(text) ? "mixed" : /^auto$/i.test(text) ? "auto" : typedNumber(text) ? "number" : null;
   };
@@ -87,7 +87,7 @@ export function numberDrag(panel, host, win = window) {
     const dress = (node, field) => {
       const kind = field && kindOf(field), on = !!kind && kind !== "auto";
       node.classList.toggle("drag", on); node.classList.toggle("still", kind === "auto");
-      if (kind === "auto") node.title = DRAG_SAYS.auto;
+      if (kind === "auto" && !field.dataset.under) node.title = DRAG_SAYS.auto; // over a token a number isn't taken: the field's own tooltip says so
     };
     for (const field of panel.querySelectorAll(".fld")) { const lead = field.querySelector(".lead"); if (lead) dress(lead, field); }
     for (const label of panel.querySelectorAll(".lbl[data-of]")) dress(label, byName(label.dataset.of, label.closest("section") || panel));
@@ -102,7 +102,7 @@ export function numberDrag(panel, host, win = window) {
   function planOf(field, kind) {
     const f = host.field(inputOf(field)), fields = (f.twins?.() || [f]).filter((x) => x?.drag);
     if (kind === "token") {
-      const items = fields.map((x) => ({ d: x.drag, ...tokenSteps(x.drag.tokens(), x.drag.value, x.drag.token) }));
+      const items = fields.map((x) => { const t = tokenSteps(x.drag.tokens(), x.drag.value, x.drag.token); return { d: x.drag, ...(x.drag.back ? { names: t.names.reverse(), at: t.names.length - 1 - t.at } : t) }; });
       if (items.some((t) => t.names.length < 2)) return void host.say(DRAG_SAYS.alone(f.name, short(f.drag.token)));
       return { items: items.map((t) => ({ d: t.d, list: t.names, at: t.at, base: t.names[t.at], text: t.names[t.at] })), left: [], of: fields.length };
     }
@@ -236,7 +236,7 @@ export function numberDrag(panel, host, win = window) {
     if (!field) return;
     e.preventDefault(); e.stopPropagation();
     const f = host.field(inputOf(field)), d = field.classList.contains("color") ? null : f?.drag;
-    if (!d || !hasOrder(d.value(d.token))) return void host.say(DRAG_SAYS.unordered(field.dataset.field.replace(/^(Selection colour) .*|^(Effect \d+) value$/, "$1$2"), chip.dataset.name));
+    if (!d || !(d.alone || hasOrder(d.value(d.token)))) return void host.say(DRAG_SAYS.unordered(field.dataset.field.replace(/^(Selection colour) .*|^(Effect \d+) value$/, "$1$2"), chip.dataset.name));
     if (!host.ready()) return; // the last step is still being drawn
     const plan = planOf(field, "token"), by = e.key === "ArrowUp" ? 1 : -1;
     if (!plan) return;

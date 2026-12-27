@@ -46,15 +46,34 @@ function words(text) {
   }
   return cur ? [...out, cur] : out;
 }
-/** What the layer's own style sets on each side, in the order top, right, bottom, left: its margin, or its stroke's width ("border").
- *  null where it sets nothing there; "" where a stroke is set by a word or a token (var(--a) solid var(--b)): which one is its width,
- *  the frame says. list: the declarations in their order; the last one wins. */
-export function sidesSet(list = [], what = "margin") {
-  const own = [null, null, null, null], each = [0, 1, 2, 3], part = what === "border" ? "-width" : "";
+/** The sides a logical name stands for ("inline", "block-start"), as places in SIDES, the start's first; c: the layer's direction and
+ *  writing-mode in force. null for any other name. */
+function logicalSides(name, c) {
+  const [, axis, end] = /^(inline|block)(-start|-end)?$/.exec(name) || [], mode = c["writing-mode"] || "", down = /^(vertical|sideways)/.test(mode);
+  if (!axis) return null;
+  const pair = axis === "block" ? (down ? (/-lr$/.test(mode) ? [3, 1] : [1, 3]) : [0, 2]) : (c.direction === "rtl") !== (mode === "sideways-lr") ? (down ? [2, 0] : [1, 3]) : down ? [0, 2] : [3, 1];
+  return end ? [pair[end === "-start" ? 0 : 1]] : pair;
+}
+const IMPORTANT = /\s*!\s*important\s*$/i, WIDE = /^(inherit|initial|unset|revert|revert-layer)$/i;
+/** A length as it reads, however it is written: 0, 0px and 0.0px alike, .5rem and 0.5rem, var( --a ) and var(--a). */
+const reads = (v) => {
+  const t = String(v).trim().replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")"), m = /^([+-]?(?:\d+\.?\d*|\.\d+))([a-z%]*)$/i.exec(t);
+  return m ? (Number(m[1]) ? `${Number(m[1])}${m[2].toLowerCase()}` : "0") : t;
+};
+export const sameLength = (a, b) => reads(a) === reads(b);
+/** What the layer's own style sets on each side, in the order top, right, bottom, left: its margin, its padding, or its stroke's width
+ *  ("border"). null where it sets nothing there; "" where a stroke is set by a word or a token (var(--a) solid var(--b)): which one is its
+ *  width, the frame says. list: the declarations in their order; the last one wins. c, given (Padding), it is read as the cascade does: its
+ *  logical ones count too (padding-inline), an !important one wins over a later one, and a word such as inherit is no value: null. */
+export function sidesSet(list = [], what = "margin", c = null) {
+  const own = [null, null, null, null], strong = [false, false, false, false], each = [0, 1, 2, 3], part = what === "border" ? "-width" : "";
   for (const [p, raw] of list) {
-    const v = String(raw).replace(/\s*!important\s*$/i, "").trim(), i = SIDES.findIndex((s) => p.startsWith(`${what}-${s}`));
-    if (p === what + part) { const w = words(v); for (const k of each) own[k] = w[k] ?? (k === 3 ? w[1] : null) ?? w[0] ?? null; }
-    else if (i >= 0 && p === `${what}-${SIDES[i]}${part}`) own[i] = v;
+    const v = String(raw).replace(IMPORTANT, "").trim(), hard = !!c && IMPORTANT.test(raw), i = SIDES.findIndex((s) => p.startsWith(`${what}-${s}`));
+    const put = (k, x) => { if (strong[k] && !hard) return; strong[k] = hard; own[k] = c && WIDE.test(v) ? null : x; };
+    const flow = c && p.startsWith(`${what}-`) ? logicalSides(p.slice(what.length + 1), c) : null;
+    if (flow) { const w = words(v); flow.forEach((k, n) => put(k, w[n] ?? w[0])); }
+    else if (p === what + part) { const w = words(v); for (const k of each) put(k, w[k] ?? (k === 3 ? w[1] : null) ?? w[0] ?? null); }
+    else if (i >= 0 && p === `${what}-${SIDES[i]}${part}`) put(i, v);
     else if (part && (p === what || (i >= 0 && p === `${what}-${SIDES[i]}`))) for (const k of p === what ? each : [i]) own[k] = words(v).find((w) => /^\d*\.?\d+[a-z]*$/i.test(w)) || "";
   }
   return own;
@@ -68,6 +87,32 @@ export function marginWrites(list = [], at = [], values = []) {
   if (!list.some(([p]) => p === "margin")) return Object.fromEntries(at.map((i) => [`margin-${SIDES[i]}`, next[i] ?? ""]));
   if (next.every((v) => v != null)) return { margin: four(next) };
   return { margin: "", ...Object.fromEntries(SIDES.flatMap((s, i) => (next[i] == null ? [] : [[`margin-${s}`, next[i]]]))) };
+}
+
+/** A layer's padding with some sides changed: at, their places in SIDES; next, all four as they will be; c, its direction and writing-mode
+ *  in force. One shorthand, as long as that is all the layer says of it. Else only what changes is written, side by side:
+ *  - a side a logical declaration is in force on is changed in that one, so it stays in force in whatever order an instance's changes are put
+ *    back on its component's style (instances.js putStyle keeps the component's order);
+ *  - a side of its own takes !important when another declaration would win over it without;
+ *  - one written over by a later shorthand can't be brought back in its place: the four are written as one. */
+export function paddingWrites(list = [], at = [], next = [], c = {}) {
+  const said = list.flatMap(([p, raw]) => {
+    const i = SIDES.findIndex((s) => p === `padding-${s}`), on = p === "padding" ? [0, 1, 2, 3] : i >= 0 ? [i] : p.startsWith("padding-") ? logicalSides(p.slice(8), c) : null;
+    return on ? [{ p, on, v: String(raw).replace(IMPORTANT, "").trim(), hard: IMPORTANT.test(raw) }] : [];
+  });
+  if (said.length && !at.length) return {};
+  if (at.length > 3 || !said.some((d) => d.p !== "padding" || WIDE.test(d.v))) return { padding: four(next) };
+  const out = {}, flows = new Map();
+  for (const i of at) {
+    const p = `padding-${SIDES[i]}`, here = said.filter((d) => d.on.includes(i)), win = here.reduce((w, d) => (w?.hard && !d.hard ? w : d), null), own = here.findIndex((d) => d.p === p);
+    if (win && win.p !== p && win.p !== "padding" && !WIDE.test(win.v)) {
+      const w = words(win.v), to = flows.get(win) || flows.set(win, win.on.map((_, n) => w[n] ?? w[0])).get(win);
+      to[win.on.indexOf(i)] = next[i];
+    } else if (own >= 0 && win.p !== p) return { padding: four(next) };
+    else out[p] = next[i] + (here.some((d) => d.p !== p && d.hard) || (own >= 0 && own < here.length - 1) ? " !important" : "");
+  }
+  for (const [d, to] of flows) out[d.p] = [...new Set(to)].join(" ") + (d.hard ? " !important" : "");
+  return out;
 }
 
 /** A layer's own border declarations (inline), radius left out: what − takes away when the layer has any. */

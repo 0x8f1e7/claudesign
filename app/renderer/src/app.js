@@ -2,7 +2,7 @@
 // Edits live in memory (with undo); nothing is written to disk yet.
 
 import { Canvas, HEADING_H } from "./canvas.js";
-import { DEVICE, useProfile, parseScreen, serialize, createFrame, destroyFrame, play, tapFrame, linkBoxes, linkOf, linkMap, frameCurrent, renderFrame, snapshot, restoreElement, whyNotDrawn, hitTest, hitUnder, landRoomOf, landSizeOf, rectOf, rectsOf, roomIn, stylesOf, inspectOf, inheritedOf, shownOf, absBoxOf, fontsOf, tokensOf, preview, measure, editText, caretText, stopText, finishText, pressPending, holdTap, pressDone, typeText, giveKeyboard, onStrayKeys, onFinishing, onCopied, watchLayout, layoutRunsWith, layoutSettled, drawnOf, onFrameDrawn, onFrameBlocked, onFrameUnloaded, onFileDrag } from "./frames.js";
+import { DEVICE, useProfile, parseScreen, serialize, createFrame, destroyFrame, play, tapFrame, linkBoxes, linkOf, linkMap, frameCurrent, renderFrame, snapshot, restoreElement, whyNotDrawn, hitTest, hitUnder, landRoomOf, landSizeOf, rectOf, rectsOf, roomIn, stylesOf, inspectOf, inheritedOf, writtenOf, shownOf, absBoxOf, fontsOf, tokensOf, preview, measure, editText, caretText, stopText, finishText, pressPending, holdTap, pressDone, typeText, giveKeyboard, onStrayKeys, onFinishing, onCopied, watchLayout, layoutRunsWith, layoutSettled, drawnOf, onFrameDrawn, onFrameBlocked, onFrameUnloaded, onFileDrag } from "./frames.js";
 import { screenNames, readable } from "./names.mjs";
 import { assetPaths } from "./picture-path.mjs"; // a file's own picture named relative, as the canvas draws it
 import { cut28, nameList, pictureShown, pictureEntry } from "./missing-words.mjs"; // the list rule and words Shell's zip and Duplicate lines share
@@ -14,7 +14,7 @@ import { Engine } from "./props/engine.mjs";
 import { initNewFlow } from "./newflow.js";
 import { initDashboard } from "./dashboard.js";
 import { initSystemEditor } from "./system-editor.js";
-import { webPages as makeWebPages, BUTTON as WEB_ADD, droppedOf as droppedWeb } from "./web-pages.js"; // “Add a web page…”: the “+” menu, the field, the page chips and their preview (spec-add-a-page.md)
+import { webPages as makeWebPages, BUTTON as WEB_ADD, droppedOf as droppedWeb } from "./web-pages.js"; // “Search or add a web page…”: the “+” menu, the one field, the page chips and their preview (spec-add-a-page.md, spec-web-one-row.md)
 import { makePicture, PLUS_WORDS, CARD_WORDS as PICTURE_CARD, BLOCK_WORDS as PICTURE_BLOCK, assetSrc, altOf } from "./make-picture.js"; // “Make a picture…”: its row in the “+” menu, its field, its block and card (image-making-ux-2026-12-22.md §11)
 // A design file’s “+” also makes a picture: its name and title say so (ux gap note, C). A design system’s composer keeps web-pages.js’s own.
 const ADD = { ...WEB_ADD, title: PLUS_WORDS.title, label: PLUS_WORDS.label };
@@ -35,14 +35,16 @@ import { colorPicker, parseColor, cssColor } from "./color-picker.js";
 import { imageCard, pictureLooks, pictureAddress, pictureMode, srcOf, cssPicture, IMAGE_WORDS } from "./image-card.js"; // a picture's Fill
 import { tokenPicker } from "./token-picker.js";
 import { fitName } from "./token-name.js";
-import { typedNumber, readNumber, sumOf, NUMBER_SAYS } from "./number-sum.mjs"; // a number or a sum typed in a field (property-canvas-ux-rulings.md B1)
+import { typedNumber, readNumber, sumOf, NUMBER_SAYS, keptSizeWords, unusedSizeWords, goneSizeWords, placedWords, unusedPlaceWords } from "./number-sum.mjs"; // a number or a sum typed in a field (property-canvas-ux-rulings.md B1)
 import { numberFields, leftDimmed, watchNumbers } from "./number-field.js"; // and the field under the hand
 import { numberDrag } from "./number-drag.mjs"; // a drag on a field's icon or label changes its number (B4)
 import { aroundLayer, nextOf, typedZoom } from "./getting-around.mjs"; // ⌥’s distances, N and ⇧N, a typed zoom (B7)
 import { roomHatch, roomBoxes, ROOM_CSS, KID_CSS } from "./room-hatch.mjs"; // the room of a padding, margin or gap, shown on the canvas (B4)
-import { whileBusy, together as busyTogether, SHOW_AFTER, SECOND_PRESS, spinner, realPress } from "./busy.js";
+import { whileBusy, together as busyTogether, SHOW_AFTER, SECOND_PRESS, spinner, realPress, enterActs } from "./busy.js";
 import { onModelState, OFF, NOT_SET_UP, chosen, modelState, forgetToken, checkNow } from "./model-state.js";
 import { wordsFor, sayFor, REFUSED_SAID } from "./model-words.mjs";
+import { initCardPicture, CARD_WRITES } from "./card-picture.js"; // item 16: a file's kept card picture, drawn after a write here
+import { examples, paintExamples } from "./chat-examples.js"; // the empty chat's examples, off while the box holds words
 import { valueRuns, quietCode } from "./strip-code.mjs"; // the D12 rule for the hand-edit log, shared with the server (Model's, from its commit)
 import { gateScreen, WORDS_WHY, WORDS_ONE, WORDS_REFUSED, gateText, holdsCode, textRuns, reasonLine, WHY_ONE, WHY_MANY, KEEP_ONE, KEEP_MANY, WAY_OUT, HELD_TITLE, HELD_LEAD, HELD_BUTTON, HELD_TIP, HELD_CANT, HELD_FOCUS, HELD_SHARED, HELD_FIRST, HELD_DELETE, heldReasons, tookOut, notPutBack, notRenamed } from "./save-gate.mjs"; // #39, the save gate
 import { PARENT_PROPS, TARGET_PROPS, DROP_WAIT, WORDS as MOVE_WORDS, layoutOf, arrowDir, towardsStart, slotAt, ownSlot, sameRun, freePlan, freeMove, whyNot, sideH, sideV, holdsBox, aimsInside, inBox, unionOf, contentBox, emptyLine, isControl, isFree, nearest, nearEnd, badNest, tornIn, inRoom, landAt, dropSize, SIZE_PROPS, ownSize, inOwnPx, maySizeGo, keepsDrawn } from "./move.js";
@@ -58,7 +60,9 @@ import { mendOf } from "./mend.mjs"; // what a save damaged until 2026-12-23, pu
 import { mendWords } from "./mend-words.mjs";
 import { WORDS as CLIP_WORDS, TEXT_MAX, clipHtml, cleanClip, pasteOf, placeFor, landTogether, textBox, frameAround, renewIds, styles as ruled } from "./clip.js"; // copy, cut and paste of layers
 import { roundCheck, takeCodeOut, damaged, damagedIn, unchecked, onCheckFailed } from "./round-check.mjs"; // #39, the open side: a screen that fails it is held (shell-39-spec.md §1)
-import { strokeOf, drawnSides, sidesSet, marginWrites } from "./stroke-sides.mjs"; // Stroke and Margin, side by side
+import { strokeOf, drawnSides, sidesSet, marginWrites, paddingWrites, sameLength } from "./stroke-sides.mjs"; // Stroke, Margin and Padding, side by side
+import { matchIn, matchOf, sideOf, reads, keepNames, namesBy, namesWithin, unlikeSaid, unlikeInAnswer, statesNamed, alsoShort } from "./state-match.js"; // which layer of another state is this one, when sure
+import { wantOf, searchThenAsk, pictureTargets, targetOf, offerMessage, offerKept, makeOffers, isPlaceholder as labelledBox, USE_WRITTEN, USE_COMPUTED, useOnStyle, useOnAlt } from "./want.js"; // item 5: a message that asks for a search or a picture
 
 const $ = (id) => document.getElementById(id);
 /** Element builder. Children are nodes or strings; strings always become text nodes. */
@@ -483,6 +487,10 @@ async function getJson(url) {
 }
 
 let newFlow, dashboard;
+// A file's card picture (card-picture.js): asked for only after one of CARD_WRITES answers in this window, for a file whose folder
+// this window can edit; never on an open, from the dashboard, in a shared link or a design system's view link (C8).
+const cardPicture = initCardPicture({ log: (kind, message) => logToBaker(kind, message), post: (url, body) => post(url, body),
+  canEdit: (flow) => !VIEW && !DS_VIEW && !!state.projects.find((p) => p.id === flow.split("/")[0] && !p.readOnly) });
 
 /** The shared link: one file, on the canvas, with its comments. */
 async function startViewer() {
@@ -521,6 +529,7 @@ async function refreshModels() {
   showModelMore();
   modelReadyMoved(); // the reason may be the list itself (no model: C3 item 5)
   paintFixBars(); // and Fix all's, for the model chosen now (C2 step 6, §3.1; F7)
+  dashboard?.modelsRead(); // and the start page's model chip, if it is shown
 }
 
 /** An option of the picker as its model's state says (MS-3 §6). Its text is the name alone in every state, so the field never
@@ -559,12 +568,15 @@ async function loadMe() {
   as(me.signedIn ? (typeof me.name === "string" && me.name.trim()) || "You" : VIEW ? "Anonymous" : "Designer");
   if (!me.signedIn && !VIEW && !DS_VIEW) getJson("/api/claude").then((a) => { if (a?.signedIn) as("You"); }, () => {});
 }
+// No design system shows as “Freestyle” wherever Baker names one.
+// Only the page's word: the server, the file's record and what a model is told keep the profile's own name.
+const shownSystem = (p) => (p?.id === "plain" ? { ...p, name: "Freestyle" } : p);
 async function start() {
   await loadMe();
   if (VIEW) return startViewer();
   if (DS_VIEW) return startSystemViewer();
   const { projects, profiles } = await getJson("/api/flows");
-  state.profiles = profiles;
+  state.profiles = profiles.map(shownSystem);
   state.projects = projects;
   refreshModels().catch((e) => logToBaker("models not read", e.message)); // not awaited: opening and editing never wait on the models (M2)
   onModelState(modelsMoved);
@@ -643,11 +655,22 @@ async function start() {
   dashboard = initDashboard($("dashboard"), {
     h, thumbnail, open: (ref) => openFlow(ref, false, false, { by: "the dashboard" }),
     projects: () => state.projects, recents,
-    newFile: (project) => dashboard.startAt(project), newFolder: () => newFlow.openProject(), modelPicker,
+    newFile: (project) => dashboard.startAt(project), newFolder: () => newFlow.openProject(),
+    // The start page's model and effort menu (model-menu.js), for “the whole file”: what a new file's first request runs on.
+    modelNames: { variant: VARIANT, effort: EFFORT },
+    modelNow: () => ({ models: state.models || [], model: state.model, ...chosenFor("file"), kind: KIND_NAME.file }),
+    chooseModel: ({ model, variant, effort }) => {
+      if (model !== state.model) { state.model = model; modelEl.value = model; }
+      // The level and the Claude model are kept for the kind, as the composer keeps them (keepChoice); a model with no choice of
+      // its own leaves them as they were, for the next time a Claude model is chosen.
+      if ((state.models || []).find((m) => m.id === model)?.variants) { const kept = store.get("baker.models", {}), all = kept && typeof kept === "object" ? kept : {}; store.set("baker.models", { ...all, file: { variant, effort } }); }
+      showModelMore(); renderPrompt(); paintFixBars();
+    },
     systems: () => state.profiles, loadProfile,
+    unsavedSystem: (id) => !!systemEditors.get(id)?.dirty(), // its card's dot, as on its tab
     // The place for files kept at the root (Files), made the first time one is: its id, or null with the reason said.
     rootFolder: async () => { const known = state.projects.find((p) => p.root && !p.readOnly); if (known) return known.id; const res = await post("/api/project/root", {}); if (!res.ok) { notify(withReason("The file wasn’t made.", await refusal(res))); return null; } const { project } = await res.json(); await refreshProjects(); return project; },
-    systemName: (id) => state.profiles.find((p) => p.id === id)?.name || "", systemRelease: (id) => state.profiles.find((p) => p.id === id)?.release || "", startFlow: (o) => newFlow.start(o), startEmpty: (o) => newFlow.startEmpty(o), startQuick: (o) => startQuick(o), moreOptions: (text, project) => newFlow.open(project, text), takeFiles,
+    systemName: (id) => state.profiles.find((p) => p.id === id)?.name || "", systemRelease: (id) => state.profiles.find((p) => p.id === id)?.release || "", startEmpty: (o) => newFlow.startEmpty(o), startQuick: (o) => startQuick(o), moreOptions: (text, project) => newFlow.open(project, text), takeFiles,
     // A design system was added or set aside: what was read of each is forgotten, and the lists are read again.
     systemsChanged: async () => { forgetProfiles(); await refreshProjects(); },
     openSystem, me: () => state.me,
@@ -749,10 +772,12 @@ function flowMoved(from, to) {
   if (saveFor === from) saveFor = to; // autosave's retry is tried at the new address (canvas-savetry)
   tabs = tabs.map((r) => (r === from ? to : r));
   for (const kept of [sessions, chats, diskNewer]) if (kept.has(from)) { kept.set(to, kept.get(from)); kept.delete(from); }
+  for (const m of chats.get(to) || []) if (m.flow === from) m.flow = to; // a Make card (item 5) makes and saves at the new address
   if (staleOnDisk.delete(from)) staleOnDisk.add(to); // written while it was away: its next open still reads the disk
   if (ask.asked.delete(from)) ask.asked.add(to); // its open question goes with it
   if (ask.open?.has(from)) { ask.open.set(to, ask.open.get(from)); ask.open.delete(from); } // and the message it is about
   if (typeof webPages === "object") webPages.moved?.(from, to); // and that question's web pages and answers
+  if (typeof researchRuns === "object") for (const r of researchRuns.values()) if (r.flow === from) r.flow = to; // a search shown in its chat: it ends and saves at the new address
   if (ask.unnamed?.delete(from)) ask.unnamed.add(to); // and that it has no name yet
   if (ask.back?.has(from)) { ask.back.set(to, ask.back.get(from)); ask.back.delete(from); } // and what waits to go back in its composer
   if (typeof boxes === "object" && boxes.has(from)) { boxes.set(to, boxes.get(from)); boxes.delete(from); } // and its unsent words
@@ -861,13 +886,35 @@ function stash() {
   if (state.host) return hostStash(); // a design system's component: kept for its return; it has nothing of its own to save or tell
   tellEdits(); // leaving the file: what was done by hand is told now
   if (autosaving() && state.view === "editor" && unsaved().some((s) => !givesWay(s))) save({ auto: true }); // leaving a file saves it; with only what a build's version stands over, nothing, or that save would read this file again and pull the designer back (C6)
-  if (state.flow) sessions.set(state.flow, { profile: state.ds.id, ds: state.ds, device: state.device.id, screens: state.screens, manifest: state.saved, pending: state.pending, plan: state.plan, history: state.history, done: state.done, pages: state.pages, held: state.held });
+  if (typeof keepView === "function") keepView(); // the checks run this on its own
+  if (state.flow) sessions.set(state.flow, { profile: state.ds.id, ds: state.ds, device: state.device.id, screens: state.screens, manifest: state.saved, pending: state.pending, plan: state.plan, history: state.history, done: state.done, pages: state.pages, held: state.held, views: state.views });
+  state.screens?.forEach((x) => { x.toldUnlike = null; }); // what was told of its states is told again at the next visit (tellOnce)
+}
+/** What stands on the canvas and where, and the canvas's own size, to tell whether either changed while its file was away. */
+const laidOut = () => ({ size: canvas.size, on: [...canvas.items.map((i) => [i.x, i.y, i.w, i.h]), ...canvas.ghosts.map((g) => [g.x, g.y, state.device.width, state.device.height])] });
+/** The page in front keeps its zoom and place (L5; each page its own, as in Figma: H1): state.views, page → its view, kept with its file's tab,
+ *  in this page's memory only: nothing is written (C8). Kept from the editor alone: on the dashboard or a system's page, what was kept on
+ *  leaving stays. */
+function keepView() {
+  if (state.view !== "editor" || state.host || !state.flow || !state.page) return;
+  (state.views ||= {})[state.page] = { view: { ...canvas.view }, laid: JSON.stringify(laidOut()) };
+}
+/** The page in front again, just built and fitted: the zoom and the place it was left at, whatever panel was opened meanwhile, as inside one file
+ *  no panel and no window's size moves the canvas. The fit stays when it has no view yet, and when none of it would show now that what stands
+ *  there, or the canvas's size, has changed. */
+function viewBack() {
+  const at = state.views?.[state.page];
+  if (!at) return;
+  const v = canvas.visible(), { x, y, z } = at.view, laid = laidOut();
+  const shows = laid.on.some(([l, t, w, h]) => x + (l + w) * z > v.x && x + l * z < v.x + v.w && y + (t + h) * z > v.y && y + t * z < v.y + v.h);
+  if (!shows && JSON.stringify(laid) !== at.laid) return;
+  Object.assign(canvas.view, at.view); canvas.apply();
 }
 
 async function refreshProjects() {
   const listed = await getJson("/api/flows");
   state.projects = listed.projects;
-  state.profiles = listed.profiles; // the design systems a new folder can use: one may have been added or set aside
+  state.profiles = listed.profiles.map(shownSystem); // the design systems a new folder can use: one may have been added or set aside
   renderTabs();
   if (state.view === "dashboard") dashboard.render();
 }
@@ -987,7 +1034,7 @@ async function closeTab(ref, { quiet = false } = {}) {
     }
     told("closed");
     tabs = tabs.filter((r) => r !== ref);
-    systemEditors.delete(id);
+    if (!systemEditors.get(id)?.busy()) systemEditors.delete(id); // a request of it at work: kept, so its answer lands (systemEditors)
     if ((state.view === "system" && state.system === id) || state.host?.id === id) { state.system = null; showDashboard(); dashboard.show({ systems: true }); } else renderTabs();
     forgetHosts(id); // after the dashboard took the canvas's state, so nothing of it is left
     return;
@@ -1030,6 +1077,9 @@ async function closeTab(ref, { quiet = false } = {}) {
 // Its page takes the place of the canvas and its chat takes the sidebar's, as a file's do. Each
 // open system keeps its own draft and conversation while other tabs are looked at.
 const DS = "ds:";
+// One whose tab is closed while a request works in its chat stays here with no tab (found fault, 2026-12-26; F6): its answer went to a
+// draft nothing held. The answer lands in its draft as with the tab open; the quit, a reload and the folder change ask for it; opened
+// again, it is as it was left. Nothing is saved by itself (D5).
 const systemEditors = new Map(); // id → its editor
 async function openSystemNow(id) {
   // One this page has not heard of yet (added a moment ago, or from elsewhere): ask the server again before giving up. One still
@@ -1048,8 +1098,9 @@ async function openSystemNow(id) {
   const url = new URL(location.href);
   url.searchParams.delete("flow"); url.searchParams.delete("page"); url.searchParams.delete("frame"); url.searchParams.set("system", id);
   history.replaceState(null, "", url);
-  if (!tabs.includes(DS + id)) tabs.push(DS + id);
-  const editor = systemEditorOf(id, was);
+  const left = !tabs.includes(DS + id); // its tab was closed: read again if nothing of it has to stay, wherever it is opened from
+  if (left) tabs.push(DS + id);
+  const editor = systemEditorOf(id, left ? "closed" : was);
   $("system").replaceChildren(editor.node);
   $("sys-side").replaceChildren(editor.side);
   editor.side.querySelector(".sys-prompt .under")?.prepend(modelEl, modelMore); // the picker comes along to this chat
@@ -1057,12 +1108,12 @@ async function openSystemNow(id) {
   renderTabs();
 }
 /** A design system's editor, made and read the first time it is asked for; coming back to it (was: the view left, null from the
- *  canvas on one of its components), read again when nothing is unsaved and no model is at work. */
+ *  canvas on one of its components, "closed" when it had no tab), read again when nothing is unsaved and no model is at work. */
 function systemEditorOf(id, was = null) {
   let editor = systemEditors.get(id);
   if (!editor) {
     // C3 §1: its chat reads the one reason (reason)
-    editor = initSystemEditor({ h, post, getJson, refusal, notify, withReason, state: renderTabs, chats: chatSaver, modelPicker, takeFiles, webPages: makeWebPages, reason: offReason, turn: chatTurn, openAction: (a) => dashboard.openAction(a, { model: state.model }), fitPicker: () => fitPicker(true),
+    editor = initSystemEditor({ h, post, getJson, refusal, notify, withReason, state: () => { renderTabs(); dashboard.systemsUnsaved(); }, ended: (how) => systemEnded(id, how, editor), tabOpen: () => tabs.includes(DS + id), chats: chatSaver, modelPicker, takeFiles, webPages: makeWebPages, reason: offReason, turn: chatTurn, openAction: (a) => dashboard.openAction(a, { model: state.model }), fitPicker: () => fitPicker(true),
       details: (which) => dashboard.systemDetails(which), openSystem: (which) => openSystem(which),
       gone: (which) => { const front = (state.view === "system" && state.system === which) || state.host?.id === which; tabs = tabs.filter((r) => r !== DS + which); systemEditors.delete(which); if (front) { state.system = null; showDashboard(); dashboard.show({ systems: true }); } forgetHosts(which); },
       openCanvas: DS_VIEW ? null : (which, name) => pressed(() => openOnCanvas(which, name)), // a card's press and Edit on canvas (canvas-ds-edit-spec.md §1)
@@ -1079,15 +1130,33 @@ function systemEditorOf(id, was = null) {
   }
   return editor;
 }
-/** The open design systems' editors, in tab order, for what must save them first. save() is the editor's own Save dialog, over whatever is in front: the dialog names the
+/** What is said when a request in a design system's chat ends and that system isn't in front, its tab open or closed (ux,
+ *  canvas-chat-queue-marker-ux.md §4.11, 2026-12-26): once, with Open to its chat. Nothing opens by itself (C6). A request the designer
+ *  stopped, and a system that is gone, say nothing, another made since at its id included: `editor` is the one that asked. */
+const SYSTEM_ENDED = {
+  unsaved: (n) => `The answer for “${n}” is ready, not saved yet.`, ready: (n) => `The answer for “${n}” is ready.`, asked: (n) => `The model has a question about “${n}”.`,
+  failed: (n) => `The request for “${n}” wasn’t finished.`, readOnly: (n) => `The answer for “${n}” wasn’t used: it became read-only.`,
+};
+function systemEnded(id, how, editor) {
+  const line = SYSTEM_ENDED[how];
+  if (!line || (state.view === "system" && state.system === id) || state.host?.id === id || systemEditors.get(id) !== editor || !state.profiles.some((p) => p.id === id)) return;
+  const name = tabTitle(DS + id), cut = cut28(name, true);
+  notify(line(cut), null, { label: "Open", name: `Open “${name}”`, run: () => pressed(() => openSystem(id)) }, cut === name ? "" : line(name));
+}
+/** The open design systems' editors, in tab order, then one kept with its tab closed (systemEditors) that Baker still has, for what must save them first. save() is the editor's own Save dialog, over whatever is in front: the dialog names the
  *  system and lists its changes, so its tab is not brought forward. Resolves "saved", or null when cancelled. */
 export function systemDrafts() {
-  return tabs.filter((r) => r.startsWith(DS) && systemEditors.has(r.slice(DS.length))).map((r) => {
-    const id = r.slice(DS.length), editor = () => systemEditors.get(id); // read when asked: a tab closed meanwhile has nothing left to save
+  const open = tabs.filter((r) => r.startsWith(DS) && systemEditors.has(r.slice(DS.length))).map((r) => r.slice(DS.length));
+  const left = [...systemEditors.keys()].filter((id) => !open.includes(id) && state.profiles.some((p) => p.id === id));
+  return [...open, ...left].map((id) => {
+    const editor = () => systemEditors.get(id); // read when asked: a tab closed meanwhile has nothing left to save
     const typed = () => { if (typing && state.host?.id === id) commitEdit(); }; // a text being typed on its component's canvas: into the draft first
     return { id, name: editor().name() || state.profiles.find((p) => p.id === id)?.name || id, unsaved: () => (typed(), !!editor()?.dirty()), busy: () => !!editor()?.busy(), save: () => (typed(), editor()?.save() ?? Promise.resolve(null)), confirmClose: () => (typed(), editor()?.confirmClose() ?? Promise.resolve(true)) };
   });
 }
+/** Whether one of them has unsaved changes, for a reload and what is said before one: of the same systems, so one deleted elsewhere,
+ *  which can't be saved any more, doesn't hold the page. */
+const systemEdits = () => [...systemEditors].some(([id, x]) => x.dirty() && (tabs.includes(DS + id) || state.profiles.some((p) => p.id === id)));
 
 // ── A design system's component on the canvas ──
 // The component opens in the editor view, under its system's tab: the file's own stage, frame, Layers, Design, Inspect, tools and
@@ -1359,7 +1428,7 @@ async function openOnCanvasNow(id, name, opts = {}) { // opts.main: Go to main's
     await refreshProjects().catch(() => {});
     if (!state.profiles.some((p) => p.id === id)) return notListed(known);
   }
-  const editor = systemEditorOf(id);
+  const editor = systemEditorOf(id, tabs.includes(DS + id) ? null : "closed");
   await editor.ready();
   const c = editor.component(name), system = editor.name() || state.profiles.find((p) => p.id === id)?.name || id;
   // No such component: the system itself may be gone since this page last read the list (qa on 972c95e: a system removed under
@@ -1638,33 +1707,153 @@ const sameIn = (other, el) => {
   const of = el.getAttribute("data-bk-of"), wrap = of && ownerOf(el), twin = wrap && sameIn(other, wrap);
   return (twin && [...twin.querySelectorAll(`[data-bk-of="${CSS.escape(of)}"]`)].find((n) => ownerOf(n) === twin)) || null;
 };
+/** The deepest layers of a state that differ from its default: what the state itself changed. alike: some layers here Baker can't tell apart from others
+ *  like them, or isn't sure are the same, so no change reaches them and none counts as changed (matchOf; ux, canvas-follow-unsure-ux.md §6). */
 function ownLayers(screen) {
-  const base = defaultOf(screen), out = new Set();
+  const base = defaultOf(screen), out = Object.assign(new Set(), { alike: false });
   if (base === screen) return out;
-  const walk = (list) => { let any = false; for (const l of list) { if (l.drawn) continue; const twin = sameIn(base, l.el), differs = !twin || twin.outerHTML !== l.el.outerHTML; if (differs && !walk(l.children)) out.add(l.el); any ||= differs; } return any; };
+  const here = sideOf(screen.doc), there = sideOf(base.doc), places = new Map();
+  const walk = (list, same = false) => { let any = false; for (const l of list) { // same: in a layer that reads the same in both, where nothing is changed, whatever its names say
+    if (l.drawn) continue;
+    const m = l.el.hasAttribute(LAYER) ? matchOf(here, there, l.el, slugOf(screen.file), places) : { sure: sameIn(base, l.el)?.outerHTML === l.el.outerHTML }; // a layer in an instance is known by its key there
+    if (m.why === "unsure" || m.why === "alone") { out.alike = true; continue; }
+    if (!walk(l.children, same || m.sure) && !m.sure && !same) out.add(l.el); // also where it is the same: some in it may be too alike
+    any ||= !m.sure && !same;
+  } return any; };
   walk(layersOf(screen));
-  return out; // the deepest layers that differ: what the state itself changed
+  return out;
+}
+/** The layer of the default that Reset puts back here. known: Baker can tell it is this one, by its place (matchIn, of the layer with a name that
+ *  holds it: the instance, for one inside it), whatever it reads there, as that difference is what Reset takes back. off: there is one, but it can't
+ *  be told which. Neither: nothing to take back. */
+function resetTwin(screen, el) {
+  const base = defaultOf(screen), named = base !== screen && el.closest(`[${LAYER}]`), m = named && matchIn(base.doc, named, named.outerHTML, slugOf(screen.file));
+  if (!m || m.sure || !m.why) return { twin: null, known: false, off: false };
+  const twin = sameIn(base, el);
+  return { twin, known: m.known && !!twin && reads(twin.outerHTML) !== reads(el.outerHTML), off: !m.known && (m.why !== "differs" || !!twin) };
+}
+/** “This state” in Design, for a layer that isn't as in the default: Reset, off with its reason where Baker can't tell which layer there is
+ *  this one (ux, canvas-follow-unsure-ux.md §6, 2026-12-26). Asked again at the press: the default may have changed since it was drawn. */
+function resetSection(screen, el, name) {
+  const { known, off } = resetTwin(screen, el);
+  if (!known && !off) return null;
+  const D = nameOf(defaultOf(screen).file).state, reset = `Reset to ${D}`, unsure = `Claudesign can’t tell which layer of “${D}” is this one.`;
+  const press = () => {
+    const now = resetTwin(screen, el);
+    if (!now.known) { notify(unsure); return void renderRight(); }
+    const copy = screen.doc.importNode(now.twin, true);
+    keepNames(copy, el, namesWithin(now.twin, el, slugOf(screen.file))); // the layers that are the same in both keep the state's names; replace names the rest
+    replace(screen, el, copy, `Reset ${name} to ${D}`, copy);
+  };
+  return h("section", { id: "own-layer" }, h("h2", {}, "This state"),
+    h("p", { class: "note" }, known ? `Changed in this state. In “${D}” it is different, and changes made there no longer reach it.` : `${unsure.slice(0, -1)}, so changes made there don’t reach it.`),
+    h("button", { type: "button", class: "quiet", id: "reset-layer", "aria-disabled": known ? null : "true", title: known ? reset : unsure, onclick: known ? press : null }, reset));
 }
 const following = () => store.get("baker.follow", "true") !== "false"; // on unless turned off for this browser
-/** A layer changed in a screen's default state: the same change goes to every state where that layer was the same. */
-function follow(screen, anchorId, was, group) {
-  if (!following() || !anchorId || defaultOf(screen) !== screen) return 0;
-  const now = screen.doc.querySelector(`[${LAYER}="${anchorId}"]`);
+/** A layer changed in a screen's default state: the same change goes to every state where Baker is sure that layer is the same one and read
+ *  the same (matchIn); where it isn't, nothing is changed and it is said, once (tellStates, F6), unless that layer already reads there as it
+ *  now does here. was: the layer's markup before it; by "model": a request's change. Returns how many states followed. */
+function follow(screen, anchorId, was, group, by = null) {
+  const asked = by === "model" && !state.using ? answering() : null; // a version put in by its button is the designer's change, not the running answer's
+  if (asked) (asked.wrote ||= new Set()).add(slugOf(screen.file)); // the screens this answer changed
+  const holds = (id) => !!id && !!was?.includes(` ${LAYER}="${id}"`); // the changed layer, as it was, is that one or is around it
+  for (const u of asked?.unlike || []) u.missed = u.missed.filter((x) => x.file !== screen.file || !(holds(u.layer) || (x.like.length && x.like.every(holds)))); // the same answer changed that layer in that state itself, or all the ones like it
+  if (!following() || !anchorId || defaultOf(screen) !== screen || state.apart === "later") return 0;
+  const now = screen.doc.querySelector(`[${LAYER}="${anchorId}"]`), missed = [], slug = slugOf(screen.file);
+  if (!now) return 0; // removed in the default: a removal is not followed (the parent's change carries it)
+  const here = sideOf(screen.doc, now, was), text = reads(was), { how, put } = (!asked && state.placed) || { how: "", put: [] }; // what a hand put in this layer (edit, putIn)
   let n = 0;
   for (const other of state.screens) {
-    if (other === screen || slugOf(other.file) !== slugOf(screen.file)) continue;
-    if (state.apart && !state.apart.has(other)) continue; // one move written as two edits: a state takes both or neither (putIn)
-    const twin = other.doc.querySelector(`[${LAYER}="${anchorId}"]`);
-    if (!twin || twin.outerHTML !== was) continue; // the state has made this layer its own: it keeps it
+    if (other === screen || slugOf(other.file) !== slug) continue;
     if (state.spare?.has(other.file)) continue; // the model has its own there: a version waiting (useVersion), or an answer (changeGroup)
-    if (state.multi?.some((m) => m.el === twin)) continue; // selected too (twins across states, ⌥⌘A): its own edit writes it, once, and no states note
+    if (state.apart instanceof Set && !state.apart.has(other)) continue; // a paste that would put a layer there twice (pasteInto)
+    const pair = state.apart instanceof Map ? state.apart.get(other) : null; // one move written as two edits: a state takes both or neither, as judged before them (putIn)
+    const m = pair?.found[anchorId] || matchOf(here, sideOf(other.doc), now, slug), twin = m.el;
+    if (twin && state.multi?.some((x) => x.el === twin)) continue; // selected too (twins across states, ⌥⌘A): its own edit writes it, once, and no states note
+    if (m.sure && !pair?.both && state.apart instanceof Map) continue; // the move's other place isn't sure there: said of that one
+    if (!m.sure) { // the state has made this layer its own, and keeps it; or it can't be told which one it is
+      const like = [...new Set(m.like.map((x) => x.closest(`[${LAYER}]`)?.getAttribute(LAYER)).filter(Boolean))];
+      if (m.why && !(twin && reads(twin.outerHTML) === reads(now.outerHTML))) missed.push({ screen: other, why: m.why, layer: anchorId, known: m.known, like, how, put, keys: how ? [`${how} in ${anchorId}`] : [anchorId, ...(m.why === "unsure" ? [`like ${text}`] : [])] });
+      continue;
+    }
     const id = idOf(other, twin) || (snapshot(other, twin), idOf(other, twin)), before = snapshot(other, twin);
-    if (now) { const copy = other.doc.importNode(now, true); other.ids.set(copy, id); twin.replaceWith(copy); carryShown(screen, now, copy); staysPicked(other, twin, [], copy); state.history.push({ screen: other, id, before, after: snapshot(other, copy), label: "Followed its default", group, followed: true }); }
-    else continue; // removed in the default: a removal is not followed (the parent's change carries it)
+    const copy = other.doc.importNode(now, true), bare = keepNames(copy, twin, pair?.both ? pair.names : namesBy(was, twin)); other.ids.set(copy, id); twin.replaceWith(copy);
+    if (bare) { other.layers = null; stampLayers(other, true); other.layers = null; } // named before “after” is taken, as in edit
+    carryShown(screen, now, copy); staysPicked(other, twin, [], copy); state.history.push({ screen: other, id, before, after: snapshot(other, copy), label: "Followed its default", group, followed: true });
     state.done++; n++;
     refresh(other, null, false, true);
   }
+  const told = { missed, layer: anchorId, how, whole: now === rootOf(screen) && (!!asked || !state.sel?.el), name: asked ? layerNameOf(screen, now) : "" };
+  if (asked) { if (n) batch ? (batch.states += n) : notify(alsoIn(n)); answerUnlike(asked, screen, told); }
+  else if (batch) { batch.states += n; (batch.told ||= []).push(told); }
+  else tellStates(n, [told]);
   return n;
+}
+// ── The states a change didn't follow into, said once (ux, canvas-follow-unsure-ux.md, 2026-12-26; F6) ──
+// Once per layer and state, and once for all the layers just like it, for each visit to the file: not at each step of a drag or a held arrow.
+// Told only once its toast showed; forgotten when Baker is sure of it again (Reset, an undo), or another file, the dashboard or a system comes
+// to the front (stash). Page memory only (D3): on the state's own screen, toldUnlike, Map(key → the layer it was told for).
+// A layer added or moved by hand is the one the designer looks at, and the one Baker couldn't match is the layer around it: it has words of its
+// own, told once for that layer around it, apart from its own changes (§3a). So has one set to Absolute, where that also writes on the layer
+// around it ("set"). state.placed: { how: "added" | "moved" | "set", put: those layers }.
+const untold = (list) => list.filter((m) => !m.keys.some((k) => m.screen.toldUnlike?.has(k))), tellOnce = (list) => { for (const m of list) for (const k of m.keys) (m.screen.toldUnlike ||= new Map()).set(k, m.layer); };
+/** The answer a request is writing, or null: a version the designer puts in by its button has none, and is said as a hand's change is. */
+const answering = () => (state.flow && chats.get(state.flow)?.find((m) => m.role === "model" && m.pending && m.kind !== "research" && m.kind !== "picture")) || null;
+/** A request's change that didn't follow everywhere: said in its answer, no toast (F12, C6). Kept as data until it is drawn or saved, so layers
+ *  with the same states and reason share a line (unlikeInAnswer). */
+function answerUnlike(m, screen, { missed, layer, whole, name }) {
+  const fresh = untold(missed);
+  if (!fresh.length) return;
+  tellOnce(fresh);
+  (m.unlike ||= []).push({ of: screen.file, layer, whole, name, missed: fresh.map((x) => ({ file: x.screen.file, why: x.why, like: x.like })) });
+}
+const unlikeLines = (m) => unlikeInAnswer(m.unlike || [], nameOf, m.wrote?.size > 1).lines;
+/** An answer's foot: its cost and the rest, then each single line that unlikeLines counted together, for its Details (§3 there). most: how long it
+ *  may be, as the chat's file keeps 400: a line that doesn't fit is left out whole. */
+const footOf = (m, most = Infinity) => unlikeInAnswer(m.unlike, nameOf, m.wrote?.size > 1).all.reduce((all, x) => (all.length + x.length + 3 > most ? all : [all, x].filter(Boolean).join(" · ")), m.meta || "");
+/** What one change says of the states: { text, title, action, seen }, or null for nothing. n: how many followed; list: follow's `told` for each
+ *  layer it wrote; many: several layers are selected. seen: called once it shows. */
+function statesSaid(n, list, many = false) {
+  const fresh = untold(list.flatMap((t) => t.missed));
+  if (!fresh.length) return n ? { text: alsoIn(n) } : null;
+  const states = state.screens.filter((s) => fresh.some((m) => m.screen === s)).map((s) => nameOf(s.file).state), whys = [...new Set(fresh.map((m) => m.why))], mixed = fresh.some((m) => m.how !== fresh[0].how), how = mixed ? "" : fresh[0].how, put = new Set(fresh.flatMap((m) => (m.how ? m.put : [m.layer]))).size, around = new Set(fresh.map((m) => m.layer)).size, whole = !how && !many && list.every((t) => t.whole);
+  const said = unlikeSaid({ states, whys: mixed ? ["differs", "unsure"] : whys, layers: how || many ? put : 0, whole, how, around }), first = n ? `${alsoShort(n)} ` : "";
+  // The layer itself where its place is known, else the ones like it; no guess. Around a layer (how), only the one known: a paste with all the
+  // ones like it selected goes into each.
+  const seenIn = fresh.filter((m) => m.known || (!how && m.like.length)), alike = [...new Set(seenIn.map((m) => m.known))];
+  const spots = () => seenIn.flatMap((m) => { const item = canvas.items.find((i) => i.frame.screen === m.screen); return item ? (m.known ? [m.layer] : m.like).map((id) => layerById(m.screen, id)).filter(Boolean).map((el) => ({ item, el })) : []; });
+  const show = !whole && spots().length > 0, which = how ? `the ${around > 1 ? "layers" : "layer"} around ${put > 1 ? "them" : "it"}` : many || alike.length > 1 ? "these layers" : alike[0] ? "this layer" : seenIn.every((m) => m.why === "alone") ? "the layer like it" : "the layers like it", at = state.screens.filter((s) => seenIn.some((m) => m.screen === s)).map((s) => nameOf(s.file).state);
+  return { text: first + said.text, title: said.title && first + said.title, action: show ? { label: "Show", name: `Show ${which} in ${statesNamed(at)}`, run: () => showThere(spots()) } : null, seen: () => tellOnce(fresh) };
+}
+let statesToast = null; // the toast that names the states a change didn't follow into: { key: its layers, el: its words, say: shows it again }
+/** Said in the toast. While it names a state, another change to the same layers leaves its words and only starts its time again: today's
+ *  “Also changed in …” would wipe them at the second step of a held arrow. */
+function tellStates(n, list, many = false) {
+  const key = list.map((t) => `${t.how} ${t.layer}`).join(), said = statesSaid(n, list, many);
+  if (!said?.seen) {
+    if (statesToast?.key === key && toastEl && !toastEl.hidden && toastEl.firstChild === statesToast.el) return statesToast.say();
+    return said ? notify(said.text) : undefined;
+  }
+  const mine = { key, el: null, say: () => notify(said.text, null, said.action, said.title, { seen: () => { said.seen(); mine.el = toastEl.firstChild; statesToast = mine; } }) };
+  mine.say();
+}
+/** Select these layers, together, and bring them into view as a finding's press does; nothing is written. */
+async function showThere(list) {
+  if (!list.length) return;
+  setMany(list);
+  const rects = await Promise.all(list.map((m) => m.el && rectOf(m.item.frame, m.el))), last = list.at(-1); // no layer: the whole screen
+  if (state.sel?.item !== last.item || (state.sel.el || null) !== last.el) return; // something else was selected meanwhile
+  const { x, y, z } = canvas.view, boxes = list.map(({ item }, i) => { const r = rects[i] || { x: 0, y: 0, width: item.w, height: item.h }, l = x + (item.x + r.x) * z, top = y + (item.y + r.y) * z; return { l, t: top, r: l + r.width * z, b: top + r.height * z }; });
+  bringIntoView({ l: Math.min(...boxes.map((b) => b.l)), t: Math.min(...boxes.map((b) => b.t)), r: Math.max(...boxes.map((b) => b.r)), b: Math.max(...boxes.map((b) => b.b)) });
+}
+/** After a screen changed, whatever changed it: what was told and is no longer so is forgotten, so a new difference is said again. */
+function forgetUnlike(screen) {
+  if (!state.screens.some((s) => s.toldUnlike?.size)) return;
+  const base = defaultOf(screen);
+  for (const other of state.screens) {
+    const keys = other !== base && slugOf(other.file) === slugOf(base.file) && (screen === base || screen === other) && other.toldUnlike;
+    for (const [key, layer] of keys || []) { const el = base.doc.querySelector(`[${LAYER}="${layer}"]`); if (!el || matchIn(other.doc, el, el.outerHTML, slugOf(base.file)).sure) keys.delete(key); }
+  }
 }
 const fitRules = new Map(); // profile id → { known } | null while loading or when there is nothing to hold a screen to
 function loadFit(profile) {
@@ -1990,6 +2179,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   }
   const system = await loadProfile(loaded.profile).catch((e) => { untold(); throw e; }); // before the tab's own copy goes below: one that can't be read leaves what is unsaved there
   if ((!kept || stale) && ((state.flow && state.flow !== name) || state.host)) stash(); // what was done while this one was read, in the file left or in one opened meanwhile, is kept with it
+  if (typeof keepView === "function") keepView(); // moved while the file was read: as it is now, before the next file's device (laidOut); the checks run this on its own
   if (!kept || stale) sessions.delete(name); // here, not at its read: until it is shown, what is unsaved in it is still its tab's (saveOpenFiles)
   // Its mark goes here too, not at its read: until it is shown, what only followed in its tab's own copy never goes over a build (givesWay). One
   // written since the read stays marked, and is read once more when it is quiet.
@@ -2007,8 +2197,10 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   if (kept) delete kept.hostBack;
   const picks = same && (still || stale) ? picksNow() : hostBack ? hostBack.picks : null, before = state.screens; // back from the dashboard to a file written meanwhile: as it was left (L5, C6)
   placeCarry = same && (still || stale) ? carryPlace() : hostBack?.place || null;
+  const here = same && state.view === "editor" ? state.page : null; // the page under the designer: read again, its view stays (C6)
   flowSwitch(state.flow, name, `an open (${opts.by || "a read"})`);
   state.flow = name; // "project/flow"
+  if (!same) state.views = kept?.views || {}; // each of its pages where it was left (viewBack)
   const box = typeof boxOut === "function" ? boxOut(name) : null; // its own unsent words, never the last file's (ux §4.7); the checks run this on its own
   if (!same) saveFailed = false; // the failure was the last file's: this one's line and its next save are its own (one that failed itself is tried again, and says so)
   applyAccess();
@@ -2098,6 +2290,7 @@ async function openFlowNow(name, fresh = false, still = false, opts = {}) {
   enter();
   build({ still: same && still, picks });
   if (hostBack?.view) { Object.assign(canvas.view, hostBack.view); canvas.apply(); }
+  else if (here !== state.page && state.views?.[state.page]) viewBack(); // its tab again, or another of its pages: where it was left (L5)
   if (box && !(hostBack && boxPicks(box).length === box.picks.length)) boxSelect(box); // what its words are for; Go to main's way back has put it back already
   placeCarry = null;
   if (!same) tellSystemGone(name, loaded.gone); // read from disk for this open, not kept in a tab; a re-read of the file in front says nothing
@@ -2129,6 +2322,59 @@ function holdFilled(filled, theirs, onDisk) {
   state.screens = state.screens.filter((s) => !held.includes(s));
   keepHistory(new Set(held));
 }
+/** What a step wrote, each { screen, id, before, after }: an edit is one itself, a page step keeps lists of them. A page step that writes in a new
+ *  way adds its list here: left out, a read of the file that rewrote such a screen keeps the step, and ⌘Z writes on the screen that isn't there
+ *  any more (Create component's, 2026-12-26). Not the frame or page a step makes or takes away: it goes and comes back whole. Not what lies over
+ *  it (over): that is no step's own, and keepHistory sees to it by itself. */
+const writesOf = (step) => (!step.pageStep || step.heldStep ? [step] : [...(step.edits || []), ...(step.instances || [])]); // edits: Create component's; instances: a component or a variant renamed
+/** The screens a step wrote on, each once. */
+const screensWritten = (step) => [...new Set(writesOf(step).map((x) => x.screen).filter(Boolean))];
+/** The file on copies, for a re-read to see what each ⌘Z would find (keepHistory): the steps are taken back on it from the last one down, and nothing
+ *  of the file is touched. has(w): whether that write's layer is there now; within(w, ids): which of these layers are in it. undo(w): its layer as it was before, put in its place; what puts it back
+ *  is returned. frames, screens: the frames' entries and the screens as the page steps leave them (undoPage). strays(): the instances that have no
+ *  component then, or not the variant they name: [{ file, key }]; every page's screens, a component's own frame, and the held ones as they are. */
+function fileCopy() {
+  const copies = new Map(), frames = new Map(fileFrames().map((f) => [f.file, { ...f }])), screens = new Map(state.screens.map((s) => [s.file, s])), ID = "data-bk-id";
+  const add = (at, el) => { for (const n of [el, ...el.querySelectorAll("*")]) if (n.hasAttribute(ID)) at.set(n.getAttribute(ID), n); };
+  const copyOf = (s) => {
+    if (!copies.has(s)) {
+      const root = s.doc.documentElement.cloneNode(true), at = new Map(), mine = s.doc.documentElement.querySelectorAll("*");
+      root.querySelectorAll("*").forEach((n, k) => { const id = s.ids.get(mine[k]); if (id) { n.setAttribute(ID, id); at.set(id, n); } }); // its ids written in, as a step's snapshot has them
+      copies.set(s, { root, at });
+    }
+    return copies.get(s);
+  };
+  const find = (w) => { if (!w.screen?.doc || !w.id) return null; const { root, at } = copyOf(w.screen), n = at.get(w.id); return n && root.contains(n) ? n : null; };
+  return {
+    frames, screens, has: (w) => !!find(w),
+    within(w, ids) { const n = ids?.size && find(w); return n ? [...ids].filter((id) => n.contains(copyOf(w.screen).at.get(id))) : []; },
+    undo(w) {
+      const old = w.before && find(w); if (!old) return () => {};
+      const { at } = copyOf(w.screen), t = w.screen.doc.createElement("template");
+      t.innerHTML = /^<(?:body|head)(?=[\s>])/i.test(w.before) ? w.before.replace(/^<\w+/, "<div").replace(/<\/\w+>$/, "</div>") : w.before; // as restoreElement reads one
+      const el = t.content.firstElementChild; if (!el) return () => {};
+      old.replaceWith(el); add(at, el);
+      return () => { el.replaceWith(old); add(at, old); };
+    },
+    undoPage(x) {
+      if (x.frameEdit && frames.has(x.file)) Object.assign(frames.get(x.file), x.before);
+      if (x.variantStep) for (const u of [...x.updates].reverse()) if (frames.has(u.file)) Object.assign(frames.get(u.file), u.before);
+      if (x.variantAdd && x.setMade && frames.has(x.main)) frames.get(x.main).variants = null;
+      if (x.frameStep) { frames.set(x.frame.file, { ...x.frame }); screens.set(x.frame.file, x.screen); }
+      else for (const f of x.frames?.map((y) => y.frame) || (x.frame ? [x.frame] : [])) { frames.delete(f.file); screens.delete(f.file); }
+      for (const s of x.screens || []) screens.set(s.file, s); // a page's delete
+      for (const f of x.screens ? x.page.sections.flatMap((sec) => sec.frames) : []) if (f.kind === "frame") frames.set(f.file, { ...f });
+    },
+    strays() {
+      const all = [...frames.values()], docs = [...screens].filter(([, s]) => s.doc).map(([file, s]) => [file, copies.get(s)?.root || s.doc]);
+      for (const [file, x] of state.held || []) if (!screens.has(file) && (frames.has(file) || !frameOf(file))) docs.push([file, new DOMParser().parseFromString(x.text || "", "text/html")]);
+      return docs.flatMap(([file, doc]) => instancesIn(doc).map((w) => [w.getAttribute(INSTANCE), w.getAttribute(VARIANT_ATTR)]).filter(([name, value]) => {
+        const set = setOf(all, name);
+        return !all.some((f) => f.component === name) || (value !== null && (!set || shownOption(set, value).gone));
+      }).map(([name, value]) => ({ file, key: `${file} ${name} ${value}` })));
+    },
+  };
+}
 /** The open file read again keeps its undo history (C7's sub-line; canvas-undo-gap-ux.md, owner 2026-12-15). gone: the screens
  *  the disk rewrote (built, copied, pulled), that are no longer there, or whose instances followed a changed component. Their
  *  steps go, whole groups with them, and a gap marker naming those screens sits where they were (one per run). Redo goes too
@@ -2137,13 +2383,63 @@ function holdFilled(filled, theirs, onDisk) {
  *  history. Redo steps that go are marked, for the ⇧⌘Z that finds nothing left (redoLost). */
 function keepHistory(gone) {
   const hist = state.history, lost = hist.length > state.done, was = redoLost(hist), byFile = new Map(state.screens.map((s) => [s.file, s]));
-  const on = (x) => (x.heldStep ? [x.screen] : x.pageStep ? (x.instances || []).map((i) => i.screen) : [x.screen]).filter((s) => s && gone.has(s)); // the rewritten screens a step's snapshots are of; a take-out's screen rewritten on disk: the step goes
+  const on = (x) => screensWritten(x).filter((s) => gone.has(s)); // the rewritten ones; a take-out's screen rewritten on disk: the step goes
   const drop = new Set(), groups = new Set();
   // What a component's write-out put on a rewritten screen goes alone: the component's own step, on another screen, stays (C7). ⌘Z of it says
   // once which screens those are (rereadBy), and what they show then follows as ever.
   const follows = (x) => !!x.from && (x.followed || x.laid) && !gone.has(x.from.master), rereadBy = (list, x, files) => { const own = list.findLast((s) => s.screen === x.from.master && !s.followed && !s.gap); if (own) { for (const f of files) (own.reread ||= new Set()).add(f); own.from ||= x.followed ? x.from : undefined; } };
   for (const x of hist) if (!x.gap && on(x).length) { drop.add(x); if (x.group && !follows(x)) groups.add(x.group); }
   for (const x of hist) if (x.group && groups.has(x.group)) drop.add(x);
+  // What a dropped step put in a layer's place stays on a screen that wasn't rewritten, so some of the steps before it can't be undone as they were made.
+  // Looked at from the last one down, on copies of the file as each ⌘Z would leave it (fileCopy), and such a step goes into the marker over it, with
+  // its group, or its ⌘Z would do nothing and say nothing (F6), or do harm:
+  // - its layer isn't there then: gone with the one replaced, and nothing taken back before it brings it back;
+  // - it made a component (or a variant, or gave it its name), and an instance would stand without it on a screen the marker is about: one the re-read
+  //   left with no step to take it off. Its main would go from under that instance (lost work);
+  // - it is on or around what such a step put on a screen (stays): the layer would be put back as it was before, and no redo brings the instance again;
+  // - it holds the name a component had before a renaming that went: no frame has it;
+  // - it is around what such a step put there (parts), where a later step that stays has its layer: ⌘Z of it takes that layer away, and its ⇧⌘Z puts the
+  //   one from before the dropped step back, so the later step's own ⇧⌘Z would find nothing.
+  // What a component's write-out did there goes alone, unsaid: the component's own step stays, and what shows it follows as ever (C7). dead: a
+  // write-out laid over a step that nothing can lift, for the same reasons.
+  const lostWith = new Set(), dead = new Set();
+  if (drop.size) {
+    const file = fileCopy(), stays = [], names = [], tied = new Set(), later = new Map(), parts = new Map(); // names: old ones, as the markup says them; tied: the screens the marker is about; later, parts: layers' ids by screen
+    const note = (m, w, ids) => { if (!m.has(w.screen)) m.set(w.screen, new Set()); for (const id of ids) m.get(w.screen).add(id); }, parted = (w) => { const ids = file.within(w, parts.get(w.screen)); return ids.some((id) => !w.after?.includes(`data-bk-id="${id}"`)); };
+    let marked = false;
+    const off = (w) => (w.id && w.screen && !gone.has(w.screen) && !file.has(w)) || [w.before, w.after].some((t) => t && (names.some((n) => t.includes(n)) || stays.some((d) => d.screen === w.screen && t.includes(`data-bk-id="${d.id}"`))));
+    const lift = (o) => { if (!o.screen || gone.has(o.screen)) return () => {}; if (off(o)) { dead.add(o); return () => dead.delete(o); } return file.undo(o); };
+    for (let b = state.done - 1, a; b >= 0; b = a - 1) {
+      for (a = b; a > 0 && hist[b].group && hist[a - 1].group === hist[b].group;) a--; // taken back by one ⌘Z
+      const back = [], bad = hist.slice(a, b + 1).reverse().some((x) => {
+        for (const o of [...(x.over || [])].reverse()) if (o.laid) back.push(lift(o));
+        if (x.gap) { marked = true; for (const f of x.files) tied.add(f); return false; }
+        if (drop.has(x)) {
+          if (on(x).length && (!follows(x) || groups.has(x.group))) marked = true;
+          for (const s of screensWritten(x)) tied.add(s.file);
+          if (x.frameEdit && x.before.component) names.push(`${INSTANCE}="${x.before.component}"`);
+          if (x.followed && x.from) back.push(lift(x)); // what it put there is laid over the step under it (below)
+          else for (const w of writesOf(x)) if (!gone.has(w.screen)) note(parts, w, file.within(w, later.get(w.screen)));
+          return false;
+        }
+        if (marked && writesOf(x).some((w) => off(w) || parted(w))) { if (!follows(x) || groups.has(x.group)) return true; drop.add(x); dead.add(x); return false; }
+        const was = marked && x.pageStep && [new Map([...file.frames].map(([k, f]) => [k, { ...f }])), new Map(file.screens), new Set(file.strays().map((y) => y.key))];
+        for (const w of [...writesOf(x)].reverse()) back.push(file.undo(w));
+        if (x.pageStep) file.undoPage(x);
+        if (!was || !file.strays().some((y) => !was[2].has(y.key) && tied.has(y.file))) return false;
+        for (const [now, then] of [[file.frames, was[0]], [file.screens, was[1]]]) { now.clear(); for (const [k, v] of then) now.set(k, v); }
+        for (const w of writesOf(x)) if (!gone.has(w.screen)) stays.push(w);
+        return true;
+      });
+      if (!bad) { for (const w of hist.slice(a, b + 1).filter((x) => !x.gap && !drop.has(x)).flatMap(writesOf)) if (w.id) note(later, w, [w.id]); continue; }
+      for (const put of back.reverse()) put();
+      const run = new Set(hist.slice(a, b + 1)), group = hist[b].group;
+      for (const y of hist) if (!y.gap && !drop.has(y) && (run.has(y) || (group && y.group === group))) { drop.add(y); lostWith.add(y); }
+      if (group) groups.add(group);
+      a = b + 1; // once more, as what went: what a write-out put there is still laid
+    }
+    for (const o of [...(hist.over || [])].reverse()) if (o.laid) lift(o);
+  }
   // A repair that stands and can't be taken back any more: the steps before it can bring the damage back, so its next save repairs it again. What no save
   // has said yet is kept for that save (mendScreens). One taken back (after state.done) stays as the designer left it.
   hist.slice(0, state.done).forEach((x) => { const m = x.repair && drop.has(x) && !gone.has(x.screen) && x.screen.mend; if (m) { const all = [...(m.before || []), ...(m.mended || [])]; if (all.length) x.screen.unsaid = all; delete x.screen.mend; } });
@@ -2155,9 +2451,9 @@ function keepHistory(gone) {
       if (!x.gap && !drop.has(x)) out.push(x);
       else if (!x.gap && follows(x) && !groups.has(x.group)) rereadBy(out, x, files);
       else if (last?.gap) for (const f of files) last.files.add(f); // runs side by side are one gap
-      else out.push({ gap: true, files: new Set(files) });
+      else if (files.length || !lostWith.has(x)) out.push({ gap: true, files: new Set(files) }); // one lost with a layer has the marker over it
       // What a write-out put on a screen that stays is still there, though its step goes: laid over the step before, or that one finds its layer gone.
-      if (drop.has(x)) { const at = out.at(-1) || hist, stays = x.followed && x.from && !gone.has(x.screen) ? [{ screen: x.screen, id: x.id, before: x.before, after: x.after, around: x.around, laid: true }] : []; if (stays.length || x.over) at.over = [...(at.over || []), ...stays, ...(x.over || []).filter((o) => o.laid)]; }
+      if (drop.has(x)) { const at = out.at(-1) || hist, stays = dead.has(x) ? [{ from: x.from, laid: true }] : x.followed && x.from && !gone.has(x.screen) ? [{ screen: x.screen, id: x.id, before: x.before, after: x.after, around: x.around, laid: true }] : []; if (stays.length || x.over) at.over = [...(at.over || []), ...stays, ...(x.over || []).filter((o) => o.laid)]; }
     }
     out = out.filter((x) => !x.gap || x.files.size || x.line);
     hist.splice(0, hist.length, ...out);
@@ -2165,6 +2461,7 @@ function keepHistory(gone) {
     if (lost) hist.redoLost = { files: new Set([...(was?.files || []), ...[...drop].flatMap((x) => on(x).map((s) => s.file))]), kept: new Set(out) };
     for (const x of drop) { hist.moved?.delete(x); hist.told?.delete(x); } // the chat's note of what was undone never names a step that is gone (tellEdits)
   }
+  for (const x of dead.size ? [hist, ...hist] : []) if (x.over) x.over = x.over.flatMap((o) => (!dead.has(o) ? [o] : o.from ? [{ from: o.from, laid: true, next: o.next }] : [])); // its component's change is still followed
   for (const x of [hist, ...hist]) if (x.over) x.over = x.over.flatMap((o) => {
     if (gone.has(o.from?.master)) return o.screen && !gone.has(o.screen) ? [{ ...o, from: undefined }] : []; // what it put on a screen that stays is still there: lifted first, or the step under it finds its layer gone (its versions, the snapshots say)
     if (!gone.has(o.screen)) return [o];
@@ -2174,7 +2471,7 @@ function keepHistory(gone) {
   });
   for (const x of hist) {
     if (x.screens) x.screens = x.screens.map((s) => (gone.has(s) && byFile.get(s.file)) || s); // a page's delete, not undone
-    if (x.frameStep) { if (gone.has(x.screen)) x.screen = byFile.get(x.screen.file) || x.screen; x.frame = frameOf(x.frame.file) || x.frame; }
+    if (x.pageStep && x.frame) { if (gone.has(x.screen)) x.screen = byFile.get(x.screen.file) || x.screen; x.frame = frameOf(x.frame.file) || x.frame; } // a frame deleted, or made (Create component, Add variant): else its undo left the screen read since on the canvas, with no file
     if (x.pageStep && x.page && typeof x.page === "object") x.page = state.pages.find((p) => p.id === x.page.id) || x.page;
   }
 }
@@ -2396,10 +2693,11 @@ function showChrome(on) {
   document.querySelector(".page-menu")?.remove();
   notify(chromeHidden ? "The side bars are hidden." : "The side bars are shown.", chromeHidden ? ["⌘\\", "to show them"] : null);
 }
-function showPage(id) {
+function showPage(id, { fit = false } = {}) { // fit: the whole page, for what must be seen on it
   if (!state.pages.some((p) => p.id === id) || id === state.page) return;
+  keepView();
   state.page = id; store.set("baker.page", { ...pageKept(), [state.flow]: id });
-  select(null); build(); renderLeft();
+  select(null); build(); if (!fit) viewBack(); renderLeft();
 }
 /** A change to the file's pages on the server; then the file is read again, what is unsaved saved first. In flight, a quit waits for it (written). */
 async function pageChange(url, body, done) { return written(pageChangeNow(url, body, done).finally(holdSwitches()).then(readAgain)); }
@@ -2490,8 +2788,9 @@ async function pageGone(step) { // the page leaves: on the server, then here
   const files = filesOf(step.page);
   state.pages = state.pages.filter((p) => p !== step.page);
   state.screens = state.screens.filter((s) => !files.has(s.file)); state.pending = state.pending.filter((f) => !files.has(f));
-  if (state.page === step.page.id) state.page = state.pages[Math.max(0, step.index - 1)]?.id || state.pages[0]?.id;
-  select(null); build(); renderLeft();
+  const front = state.page === step.page.id;
+  if (front) { keepView(); state.page = state.pages[Math.max(0, step.index - 1)]?.id || state.pages[0]?.id; } // kept for its undo (pageBack)
+  select(null); build(); if (front) viewBack(); renderLeft();
   return true;
 }
 async function pageBack(step) { // and comes back, where it was
@@ -2501,8 +2800,9 @@ async function pageBack(step) { // and comes back, where it was
   step.page.id = out.page;
   state.pages.splice(out.index, 0, step.page);
   state.screens.push(...step.screens); state.pending.push(...step.pending);
+  keepView();
   state.page = out.page; store.set("baker.page", { ...pageKept(), [state.flow]: out.page });
-  select(null); build(); renderLeft();
+  select(null); build(); viewBack(); renderLeft();
   return true;
 }
 async function deletePage(page) {
@@ -3144,7 +3444,8 @@ function followAgain() {
   flipped = false; const was = state.behind; state.behind = true;
   try { oneDraw(writeOutComponents); } finally { state.behind = was; }
 }
-function flipOver(x, on) { flipped = true; if (x.screen) refresh(x.screen, putBack(x.screen, x.id, on ? x.after : x.before), false, true); wroteFrom(x, on); x.laid = on; }
+/** One laid over, put back or taken off. Its layer not on the screen any more: there is nothing to do there, and the press goes on with the rest. */
+function flipOver(x, on) { flipped = true; if (x.screen && [...x.screen.doc.querySelectorAll("*")].some((n) => x.screen.ids.get(n) === x.id)) refresh(x.screen, putBack(x.screen, x.id, on ? x.after : x.before), false, true); wroteFrom(x, on); x.laid = on; }
 /** Lifted, the last laid first: all of it before that step is undone (back); before a redo, what was laid with that redo waiting. */
 function liftOver(back) { const next = state.history[state.done]; for (const x of [...(standsAt().over || [])].reverse()) if (x.laid && (back || (next && x.next === next))) flipOver(x, false); }
 /** Laid again once an undo or a redo stands at that step. */
@@ -3331,11 +3632,12 @@ function writeOutComponents() {
     return mine.get(around)[key]; // an instance's key is its id in the component, in an older file too (ruleLayer)
   };
   const outs = []; // the steps written out in this save, each as it is kept, and the instance in no other that it is on or in
-  /** One written out: a step of the component's own edit when that is the newest one, else over the step the history stands at (layNew). */
+  /** One written out: a step of the component's own edit when that is the newest one, else over the step the history stands at (layNew).
+   *  One that joins it carries its selection too: the undo reads the newest step's, the redo the first one's. */
   const wrote = (x, group = null, around = null) => {
     const id = around ? idOf(x.screen, around) || (snapshot(x.screen, around), idOf(x.screen, around)) : x.id;
     if (group == null || state.done < state.history.length) { layNew(x); return void outs.push([standsAt().over.at(-1), id]); }
-    state.history.push({ ...x, group, followed: true }); state.done++; outs.push([state.history[state.done - 1], id]);
+    state.history.push({ ...x, group, followed: true, ...(top?.sel && group === top.group && { sel: top.sel }) }); state.done++; outs.push([state.history[state.done - 1], id]);
   };
   // A screen kept through a pull with the designer's unsaved edits (shownFrom, the re-read): its instances follow the component
   // now, their overrides read against the version they show, so none of the old component's words becomes an override, and the
@@ -3972,7 +4274,8 @@ async function createFromLayer(item, screen, el) {
     state.done = from;
     const busyIn = pushMade(step, then);
     renderEdits();
-    notify(b.states ? `${CREATE_WORDS.made(name)} ${alsoIn(b.states)}` : CREATE_WORDS.made(name), busyIn ? null : ["⌘Z", "Undo"]); // no Undo where ⌘Z takes a later change first
+    const also = b.states || b.told ? statesSaid(b.states, b.told || []) : null;
+    notify(also ? `${CREATE_WORDS.made(name)} ${also.text}` : CREATE_WORDS.made(name), busyIn ? null : ["⌘Z", "Undo"], null, "", also?.seen ? { seen: also.seen } : {}); // no Undo where ⌘Z takes a later change first
   } finally { pageBusy = false; free(); }
 }
 /** Create component undone (forward false) or done again: the frame goes to the file's history and comes back with the same file,
@@ -4063,7 +4366,8 @@ function replaceWith(name, list = replaceTargets()) {
   } finally { batch = null; }
   if (!done) return;
   if (done > 1) for (const st of state.history.slice(from, state.done)) if (!st.followed) st.label = REPLACE_WORDS.many(done, name);
-  notify([REPLACE_WORDS.done(done, name), lost ? REPLACE_WORDS.lost(lost, name) : "", kept ? REPLACE_WORDS.kept(kept, name) : "", b.states ? alsoIn(b.states) : ""].filter(Boolean).join(" "), ["⌘Z", "Undo"]);
+  const also = b.states || b.told ? statesSaid(b.states, b.told || [], list.length > 1) : null;
+  notify([REPLACE_WORDS.done(done, name), lost ? REPLACE_WORDS.lost(lost, name) : "", kept ? REPLACE_WORDS.kept(kept, name) : "", also?.text].filter(Boolean).join(" "), ["⌘Z", "Undo"], null, "", also?.seen ? { seen: also.seen } : {});
   Promise.all([...b.screens].map((s) => refresh(s, null, false, true))).then(() => {
     const els = keep.map(({ item, id }) => { const n = [...item.frame.screen.doc.querySelectorAll("*")].find((x) => item.frame.screen.ids.get(x) === id); return n && { item, el: n }; }).filter(Boolean);
     if (els.length > 1) setMany(els); else if (els.length) select(els[0].item, els[0].el);
@@ -4157,7 +4461,7 @@ function firstLinkStart(screen, had, at, told) {
   const step = state.history.slice(at, state.done).find((x) => x.screen === screen && !x.followed && x.label?.startsWith("Link to")), page = pageOfFile(screen.file);
   if (had || !step || !page || startOf(page)) return;
   step.start = { page: page.id, file: screen.file };
-  const toast = $("toast"), said = toast.hidden || toast.textContent === told ? "" : `${toast.textContent} `; // what the link said ("Also changed in…") stays
+  const toast = $("toast"), said = toast.hidden || toast.textContent === told || (statesToast && toast.firstChild === statesToast.el) ? "" : `${toast.textContent} `; // what the link said ("Also changed in…") stays; the states it didn't follow into, with their button, stand after it by notify's own rule
   notify(`${said}“${frameTitle(screen.file)}” is now the start of this page.`);
   startEffect(step, true);
 }
@@ -4180,9 +4484,12 @@ function playFrom(file) {
 /** A start that is still blank (a planned screen kept off the canvas) can't be played yet: said, not silent (F7; ux review). */
 const BLANK_START = "The start screen is still blank, so there is nothing to play yet.";
 const startOnCanvas = (file) => !!file && canvas.items.some((it) => it.frame.screen.file === file);
+/** A file with no screen yet (item 3, owner 2026-12-26): Play and focus are off, and say why (F7). */
+const NOTHING_TO_PLAY = "There’s nothing to play yet. Design a screen first.";
 /** ⌥⌘↵: from the selected screen or frame (a layer's frame), else from the page's start, else it says why. */
 function playKey() {
   if (focus) return; // no restart key: focus keeps one way out (C9)
+  if (!state.screens.length) return void notify(NOTHING_TO_PLAY);
   if (state.sel && !(state.multi?.length > 1)) return void openFocus(state.sel.item);
   const start = startOf(shownPage());
   if (!playFrom(start)) notify(start ? BLANK_START : "This page has no start screen. Select a screen, or set one as the start in the Prototype tab.");
@@ -4190,7 +4497,7 @@ function playKey() {
 /** The Prototype tab's Start section (proto-spec.md step 5, C and D): for the frame selected, or for the page with nothing. */
 function startSection(file) {
   const page = file ? pageOfFile(file) || shownPage() : shownPage(), start = startOf(page), blank = !!start && !startOnCanvas(start);
-  const play = (name) => h("button", { type: "button", class: "ico", id: "start-play", "aria-label": name ? `Play from ${name}` : "Play from the start", title: !name ? "No start screen on this page." : blank ? BLANK_START : "Play from the start (⌥⌘↵)", disabled: !name || blank, onclick: () => playFrom(start) }, icon("play", { size: 14 })); // 14, as every section header's .ico (ux review)
+  const play = (name) => h("button", { type: "button", class: "ico", id: "start-play", "aria-label": name ? `Play from ${name}` : "Play from the start", title: !state.screens.length ? NOTHING_TO_PLAY : !name ? "No start screen on this page." : blank ? BLANK_START : "Play from the start (⌥⌘↵)", disabled: !state.screens.length || !name || blank, onclick: () => playFrom(start) }, icon("play", { size: 14 })); // 14, as every section header's .ico (ux review)
   const say = (text) => h("p", { class: "empty" }, text);
   const head = (tools) => h("header", {}, h("h2", {}, "Start"), h("span", { class: "spacer" }), tools);
   let body;
@@ -4287,7 +4594,7 @@ async function frameGone(step) {
   if (page && "start" in out) keepStart(page, out.start);
   for (const p of state.pages) for (const x of p.sections) x.frames = x.frames.filter((f) => f.file !== step.frame.file);
   state.screens = state.screens.filter((s) => s !== step.screen);
-  if (step.screen.held) { step.heldEntry = heldOf(step.frame.file) || step.heldEntry; state.held.delete(step.frame.file); } // a held frame deletes as any frame (#39 §5); it comes back held
+  step.heldEntry = heldOf(step.frame.file) || (step.screen.held ? step.heldEntry : null); if (step.heldEntry) state.held.delete(step.frame.file); // a held frame deletes as any frame (#39 §5), one held since the step was made too; it comes back held
   select(null); build(); renderLeft();
   return true;
 }
@@ -4298,8 +4605,8 @@ async function frameBack(step) {
   if (back && "start" in out) keepStart(back, out.start);
   const page = state.pages.find((p) => p.id === step.page) || state.pages[0], section = page.sections.find((x) => x.id === step.section) || page.sections[0];
   section.frames.splice(Math.min(step.index, section.frames.length), 0, step.frame);
-  if (step.screen.held) state.held.set(step.frame.file, step.heldEntry); else state.screens.push(step.screen);
-  if (state.page !== page.id) state.page = page.id;
+  if (step.screen.held || step.heldEntry) state.held.set(step.frame.file, step.heldEntry); else state.screens.push(step.screen);
+  if (state.page !== page.id) { keepView(); state.page = page.id; }
   select(null); build(); renderLeft();
   return true;
 }
@@ -4356,7 +4663,7 @@ function ghostsOf(placeOf) {
   const b = builds.get(state.flow);
   return ghostFiles().map((file) => {
     const row = b?.rows.find((x) => x.file === file), at = placeOf(file);
-    return { ...at, file, name: nameOf(file).label, head: nameOf(file).screen, state: row?.status === "building" ? "building" : row?.status === "failed" ? "failed" : row && !b.done && row.status === "waiting" ? "waiting" : "planned", note: row?.status === "failed" ? row.note : "" };
+    return { ...at, file, name: nameOf(file).label, head: nameOf(file).screen, state: row?.status === "building" ? "building" : row?.status === "failed" ? "failed" : row && !b.done && row.status === "waiting" ? "waiting" : "planned", note: row?.status === "failed" ? rowReason(row) : "" };
   });
 }
 function showGhosts() {
@@ -4506,6 +4813,7 @@ async function rerender(screen, el, prefer, quiet) {
   screen.fit = null; screen.goes = null; markFit(); // what was changed may have brought it back inside the design system, or taken it out; its links read again (item 19)
   screen.edited = screen.touched = screen.changed = true; // changed: since it was last drawn (frames.js, draw)
   if (screen.host) { hostWrite(screen); setTimeout(hostMeasure, 0); } // a design system's component: into its draft (V8), nothing unsaved of the canvas's own; measured again once drawn
+  forgetUnlike(screen);
   relabel(); // its <title> may be what changed (a rename, its undo)
   syncLinks(); // a link set, removed, undone or redone: its arrow at once; its frame says where once drawn again
   const items = canvas.items.filter((it) => it.frame.screen === screen);
@@ -4621,6 +4929,7 @@ const asPart = (run) => { partWrite = true; try { return run(); } finally { part
 const linkEdit = (...args) => (state.host ? void notify(HOST_SAYS.prototype) : asPart(() => edit(...args))); // no links on a design system's component (§3.4)
 const instancesOn = (el) => (el.hasAttribute(INSTANCE) ? 1 : 0) + el.querySelectorAll(`[${INSTANCE}]`).length;
 function edit(screen, el, label, change, then = null, quiet = false) { // returns the redraw, when there was a change
+  const given = state.placed; state.placed = null; // putIn's, of more than one layer, or the Absolute toggle's: this change's alone, not that of the text it writes first
   if (outsideScreen(el)) return void refuseDrawn(el); // a part the system's script drew, or what holds it: nothing is written, no step (C15)
   if (state.host) { const off = hostOff(screen, el); if (off) return void notify(off); } // a design system's component: only its main, and only where the system can be changed (§4)
   if (!backOn(screen, el)) return void layerLost(); // never a step on what is off the screen (F6)
@@ -4630,6 +4939,8 @@ function edit(screen, el, label, change, then = null, quiet = false) { // return
   const inner = !state.host ? nestedHeld(el) : [];
   const id = idOf(screen, el), was = el.outerHTML, before = snapshot(screen, el), had = instancesOn(el), shape = !partWrite && shapesAround(screen, el);
   const anchor = el.closest(`[${LAYER}]`), anchorId = anchor?.getAttribute(LAYER), anchorWas = anchor?.outerHTML, group = editGroup || Date.now() + Math.random();
+  const inEl = (x) => { for (let n = x?.parentElement; n; n = n.parentElement) if (n === el) return true; return false; };
+  const held = then && then !== el ? (inEl(then) ? "moved" : new Set(el.querySelectorAll("*"))) : null; // a layer it puts in el: moved there, or new, beside what el held
   try { change(); } catch (e) { notify(e.message); return; }
   if (el.outerHTML === was) return;
   const kept = inner.find(([n, was, shape, copy]) => screen.doc.contains(n) && partOf(n) && heldIn(n) !== was && (shapeIn(n) !== shape || !keptInside(screen, n, copy)))?.[0]; // still inside another one, and changed in a way that one can't store
@@ -4641,12 +4952,13 @@ function edit(screen, el, label, change, then = null, quiet = false) { // return
   state.history.length = state.done;
   // The layer the change selects inside what it wrote (an insert, a paste, a duplicate, a drop: then) is kept by id, so a redo
   // selects it again as the step did (C7, H1: Figma's redo of an insert selects the layer it puts back).
-  let under = false; for (let n = then?.parentElement; n && !under; n = n.parentElement) under = n === el;
-  const after = snapshot(screen, el), selects = under ? idOf(screen, then) : null;
+  const under = inEl(then), after = snapshot(screen, el), selects = under ? idOf(screen, then) : null;
   state.history.push({ screen, id, before, after, label, group, ...(quiet === true ? { quiet: true } : {}), ...(selects ? { selects } : {}) }); // drawn quietly, it is undone and redone quietly (quietOf)
   state.done++;
-  const n = follow(screen, anchorId, anchorWas, group);
-  if (n) batch ? (batch.states += n) : notify(alsoIn(n));
+  // What is said where a state doesn't follow (statesSaid): of the layer put in el, or set in it (given, with nothing to select).
+  const put = !then ? given : !under ? null : held === "moved" ? given || { how: "moved", put: [then] } : { how: "added", put: [...then.parentElement.children].filter((n) => !held.has(n)) };
+  if (put) state.placed = put;
+  try { follow(screen, anchorId, anchorWas, group); } finally { if (put) state.placed = null; }
   return refresh(screen, then || el, !!then, quiet);
 }
 
@@ -4668,6 +4980,9 @@ function together(run, naming = true, after = null) { // naming: false for an un
   editGroup ||= Date.now() + Math.random();
   try { run(); } finally { batch = null; editGroup = group; }
   if (b.replaced) { const r = b.replaced; notify(r.length === 1 ? REPLACED(r[0].n, r[0].value, r[0].turned) : REPLACED_MANY(r.reduce((a, x) => a + x.n, 0), r.length, r[0].value, r[0].turned)); }
+  if (b.freed) notify(b.freed.length === 1 ? b.freed[0] : `${b.freed.length} layers had a token for their size; their sides set it now.`); // panel-tokens-rest-ux.md §2
+  if (b.gone) notify(goneSizeWords(b.gone));
+  if (b.held) notify(NUMBER_SAYS.token(b.held, from.length)); // turned or flipped over a token: left and counted (§6)
   if (b.drawn) notify(b.drawn === 1 ? "1 part drawn by the design system was left as it is." : `${b.drawn} parts drawn by the design system were left as they are.`); // C15 §5, as ruling 4 on media
   // Named for all of them: "3 layers fill", from "Card fill", "Title fill", "Row fill".
   const steps = state.done > start ? state.history.slice(start, state.done) : [], own = steps.filter((s) => !s.followed), count = new Set(own.map((s) => `${s.screen.file}|${s.id}`)).size;
@@ -4675,7 +4990,7 @@ function together(run, naming = true, after = null) { // naming: false for an un
     const name = names.find((n) => n && own[0].label.startsWith(`${n} `)), what = typeof naming === "string" ? naming : name ? own[0].label.slice(name.length + 1) : own[0].label;
     for (const s of own) s.label = `${typeof naming === "string" ? from.length : count} layers ${what}`;
   }
-  if (b.states) notify(alsoIn(b.states));
+  if (b.states || b.told) tellStates(b.states, b.told || [], from?.length > 1);
   if (!b.screens.size) return; // nothing written (the Design panel puts its fields back itself)
   return Promise.all([...b.screens].map((s) => refresh(s, null, false, true))).then(() => {
     if (state.multi !== from) return; // the designer chose something else meanwhile
@@ -4711,9 +5026,8 @@ function replace(screen, el, next, label, then = next, group = Date.now() + Math
   state.history.length = state.done;
   state.history.push({ screen, id, before, after: snapshot(screen, next), label, group, ...(by === "model" ? { byModel: true } : {}) }); // a model's, whatever its label (a planner's link reads as one made by hand): redoLost
   state.done++;
-  const n = follow(screen, anchorId, anchorWas, group);
-  if (n) batch ? (batch.states += n) : notify(alsoIn(n));
-  refresh(screen, then, true, by === "model" ? "model" : false);
+  follow(screen, anchorId, anchorWas, group, by);
+  refresh(screen, then, true, by === "model" ? "model" : by === "keep" ? "keep" : false); // "keep": by hand, the selection left where it is but followed off a layer this replaced (Use on, R5)
   return true;
 }
 
@@ -4730,6 +5044,7 @@ async function post(url, body, signal, onProgress = null) {
     // A model's answer is written only once a free drag's preview is released or put back (CF1-c, D3).
     if (ASKS_A_MODEL.includes(url)) await moveSettled();
     if (ASKS_A_MODEL.includes(url) && out?.ok && typeof body.flow === "string") await systemPartsOf(body.flow, out, url === "/api/build" || url === "/api/build/flow");
+    if (out?.ok && CARD_WRITES.has(url) && typeof body?.flow === "string") cardPicture.wrote(body.flow); // its card may show something else now
     return out;
   } catch (e) { if (e.name !== "AbortError") logToBaker("request failed", `${url}: ${e.message}`); throw e; }
 }
@@ -4936,7 +5251,7 @@ const STALE_WORDS = {
  *  Else false. */
 const typedWork = () => chatTimers.size > 0 || chatSaver.heldAny() || !!document.getElementById("comment-text")?.value.trim() || !!document.getElementById("prompt-text")?.value.trim()
   || !!sendWaits || !!wordsBack || attached.length > 0 || ask.back?.size > 0 || !!ask.thread.files?.length || [...ask.open].some(([ref, m]) => talkFiles.get(m)?.length > 0 && (chats.get(ref) || []).includes(m)) || !!webPages.held() || !!newFlow?.typed?.() || !!dashboard?.typed?.() || [...systemEditors.values()].some((x) => !!x.typed?.()) || (typeof boxes === "object" && [...boxes.values()].some((b) => boxHolds(b) || !!b.comment.trim()));
-const editsOnScreen = () => [...systemEditors.values()].some((x) => x.dirty()) || unsavedNow().length > 0 || [...sessions].some(([ref, s]) => ref !== state.flow && dirtyIn(s))
+const editsOnScreen = () => systemEdits() || unsavedNow().length > 0 || [...sessions].some(([ref, s]) => ref !== state.flow && dirtyIn(s))
   || (typedWork() && "typed");
 function staleWords(res) {
   if (res.stale === "gone") return NO_ANSWER; // /api/session can't be read: Baker isn't answering, the page isn't out of date (it advises nothing that loses edits)
@@ -5003,6 +5318,7 @@ function talkText(m) {
 }
 function conversation(count, edits = false, until = null, open = null) {
   const out = [], cut = (v, n) => String(v ?? "").slice(0, n), list = chat(), end = until ? list.indexOf(until) : -1;
+  const given = (m) => notesOf(m).filter((n) => !/^Not changed in (“|some states: )/.test(n)); // unlikeSaid’s: the states a change didn't follow into are said to the designer; what a model is given stays as it was (M6)
   let about = ""; // what the request an answer is about was on, as its message says
   for (const m of end >= 0 ? list.slice(0, end) : list) {
     if (m.unsent) continue;
@@ -5011,7 +5327,7 @@ function conversation(count, edits = false, until = null, open = null) {
     const on = m.role === "model" && m.scope ? m.scope : about; // an answer that says what it was on itself (a review's fix round)
     // An edit's detail goes through quietCode (D12): a note kept before the rule has its refused values named only.
     out.push({ role: m.role, ...(open && m === open && m.role === "you" && { open: true }), text: cut(talkText(m), 20000), ...(m.role === "edit" && m.detail && { detail: cut(m.detail.split("\n").map(quietCode).join("\n"), 20000) }), ...(m.role !== "edit" && on && { about: cut(on, 200) }),
-      ...(m.role === "model" && notesOf(m).length && { notes: notesOf(m).slice(0, 60).map((n) => cut(n, 4000)) }),
+      ...(m.role === "model" && given(m).length && { notes: given(m).slice(0, 60).map((n) => cut(n, 4000)) }),
       ...(m.role === "model" && m.steps?.length && { steps: m.steps.slice(0, 60).map((s) => ({ label: cut(s.label, 300), status: s.status, ...(s.reason && { reason: cut(s.reason, 1000) }) })) }) });
   }
   return out.slice(-count);
@@ -5073,7 +5389,7 @@ const say = (message) => {
 const chatTimers = new Map(); // flow → its pending save: each file waits only on itself, so a save queued for one never cancels another's
 // A message in its saved form (chatItem), with its id (made once, the first time it is kept; never in what a model is given:
 // conversation()). chatData: a file's chat in that form, pending answers left out.
-const chatData = (flow) => (chats.get(flow) || []).filter((m) => !m.pending).map(chatItem), chatItem = (m) => m.kind === "research" ? { id: (m.id ||= newId()), ...webPages.kept(m) } : m.kind === "picture" ? { id: (m.id ||= newId()), ...picture.kept(m) } /* exactly the server’s card form, no `removed` (ux gap note, A5) */ : ({ id: (m.id ||= newId()), role: m.role, text: m.text, ...(m.role === "edit" && m.detail && { detail: m.detail }), ...(Number.isFinite(m.cost) && { cost: m.cost }), ...(m.scope && { scope: m.scope }), ...(m.role === "you" && m.pages?.length && { pages: m.pages }), ...(m.role === "you" && m.research?.length && { research: m.research }), ...(m.meta && { meta: m.meta }), ...(m.role === "model" && m.of && { of: m.of }), ...(m.at && { at: m.at }), ...(m.error && { error: true }), ...(m.unsent === true && { unsent: true }),
+const chatData = (flow) => (chats.get(flow) || []).filter((m) => !m.pending).map(chatItem), chatItem = (m) => m.kind === "research" ? { id: (m.id ||= newId()), ...webPages.kept(m) } : m.kind === "picture" ? { id: (m.id ||= newId()), ...picture.kept(m) } : m.kind === "picture-offer" ? { id: (m.id ||= newId()), ...offerKept(m) } /* the server’s form (pictureOfferMessage): live after a reload */ /* exactly the server’s card form, no `removed` (ux gap note, A5) */ : ({ id: (m.id ||= newId()), role: m.role, text: m.text, ...(m.role === "edit" && m.detail && { detail: m.detail }), ...(Number.isFinite(m.cost) && { cost: m.cost }), ...(m.scope && { scope: m.scope }), ...(m.role === "you" && m.pages?.length && { pages: m.pages }), ...(m.role === "you" && m.research?.length && { research: m.research }), ...((m.unlike ? footOf(m, 400) : m.meta) && { meta: m.unlike ? footOf(m, 400) : m.meta }), ...(m.role === "model" && m.of && { of: m.of }), ...(m.at && { at: m.at }), ...(m.error && { error: true }), ...(m.unsent === true && { unsent: true }),
   ...(notesOf(m).length && { notes: notesOf(m) }), ...(m.role === "model" && keptOutOf(m) && { keptOut: keptOutOf(m) }), ...(m.steps?.length && { steps: m.steps.map(({ label, status, reason, kind }) => ({ label, status, ...(reason && { reason }), ...(typeof kind === "string" && kind && { kind }) })) }), ...(m.reads?.length && { reads: m.reads }),
   ...(m.role === "model" && typeof m.left === "string" && m.left && { left: m.left }), // the instances it left not following (§4.2), its first sentence
   ...(m.role === "model" && Array.isArray(m.kept) && m.kept.length && { kept: m.kept.map(({ file, note, built }) => ({ file, note, built: built === true })) }), // notes a full brief didn't take (keptWords); never in a request's conversation
@@ -5295,6 +5611,7 @@ function editsFor(screen) {
     if (m.pending) continue;
     if (m.kind === "research") continue; // a web search holds no edits and answers nothing: what was done by hand before it still goes
     if (m.kind === "picture") continue; // nor does a picture (ux gap note, A6)
+    if (m.kind === "picture-offer") continue; // nor a Make card (item 5)
     if (m.role === "model") break;
     if (m.role === "edit") lines.unshift(...(m.detail ?? m.text).split("\n").map(quietCode)); // the model's words; an old note has its text only; a refused value named only (D12)
   }
@@ -5339,13 +5656,14 @@ function chatMessage(m, top) {
   if (m.role === "edit") return h("div", { class: cls, title: "Told to the model with your next request" }, h("div", { class: "edit-head" }, icon("edit"), h("span", {}, "By hand")), h("ul", {}, ...m.text.split("\n").map((l) => h("li", {}, m.detail ? l : shownText(l))))); // an old note (no detail) has file words: its screens are drawn with names
   if (m.kind === "research") return webPages.message(m); // a web search: its block, its card (spec-web-research.md §3, §4, §6)
   if (m.kind === "picture") return picture.message(m); // a picture: its words, its block, its card or why it ended without one (ux gap note, B6)
+  if (m.kind === "picture-offer") { m.flow ||= state.flow; return offers.message(m); } // item 5 (one read back after a reload takes its file): a message that asked for a picture: Make or Not now, nothing started by itself
   if (m.role === "you") return h("div", { class: cls },
     ((m.scope && m.scope !== "Whole file") || m.files?.length || m.pages?.length || m.research?.length) && h("div", { class: "ctx" }, m.scope && m.scope !== "Whole file" && h("span", { class: "on" }, shownText(m.scope)), // what it was about, when something was selected (kept as the model reads it, drawn with names)
       ...(m.files || []).map((n) => h("span", { class: "file" }, icon("doc"), h("span", { class: "name" }, n))), ...(m.pages?.length ? webPages.pills(m.pages) : []), ...webPages.researchPills(m.research)), // its web pages, after its files (§8), its site, then its answers
     h("div", { class: "bubble" }, h("p", {}, m.text)),
     m.text && kit.copyRow(m.text, notify, true));
   const parts = String(m.text || "").split("\n\n"), now = m.pending ? parts.pop() : "", said = m.pending ? parts.join("\n\n") : m.text;
-  const notes = m.findings ? [] : m.notes || [], per = notes.map(noteOf).filter(Boolean), loose = notes.filter((n) => !noteOf(n));
+  const notes = m.findings ? [] : m.notes || [], per = notes.map(noteOf).filter(Boolean), unlike = m.unlike && !m.pending ? unlikeLines(m) : [] /* counted at its end */, foot = m.unlike && !m.pending ? footOf(m) : m.meta, loose = [...notes.filter((n) => !noteOf(n)), ...unlike];
   const show = (file) => { const it = canvas.items.find((i) => i.frame.screen.file === file + ".html"); if (it) { select(it); canvas.focus(it); } else notify("That screen is not on the canvas."); };
   const review = m.role === "model" && m.kind === "review", answered = review && !m.pending && !m.error; // a review's answer with at least one verdict (C2 step 2)
   // A build answer for an editor (C2 step 6, §2): its built screens from `built`, checked, each with its note; the screens it
@@ -5381,13 +5699,13 @@ function chatMessage(m, top) {
     build && fixBar(m),
     ...(build ? keptNodes(m) : []),
     ...(repair ? [] : droppedNodes(lostHere, m.part || "screen", "meta note")), // before any other note (Canvas's review, 6)
-    ...(repair ? m.repair.left : loose).map((n) => h("p", { class: "meta note" }, repair ? n : shownText(n))),
+    ...(repair ? [...m.repair.left, ...unlike] : loose).map((n) => h("p", { class: "meta note" }, repair ? n : shownText(n))),
     ...(!repair && !build && m.step?.screen && answerAbout(m.step.screen) === m && refusedRow(m.step.screen) ? [h("p", { class: "meta note refused" }, refusedRow(m.step.screen))] : []), // a prompt or a Fix whose screen was then refused at a save (#39 §4)
     !m.pending && keptWords(m.kept) && h("p", { class: "meta note" }, shownText(keptWords(m.kept))), // the notes a full brief didn't take, whole (F6)
     !m.pending && typeof m.warning === "string" && m.warning && h("p", { class: "meta note" }, m.warning), // M-1 (F6): the model may have read only part of this request; once, under its answer, as its other notes
     // Only when it has something (ux review of step 2, fault 2): an error answer with nothing spent has no empty 22 px under it.
-    !m.pending && (m.meta || m.worked >= 1000 || (m.step && m.step === top) || answered || repair) && h("div", { class: "foot" },
-      (m.meta || m.worked >= 1000) && kit.runNote(OLD_FOOT.test(m.meta || "") ? FINDINGS_FOOT : m.meta, { worked: m.worked, steps: m.steps?.length > 0 }), h("span", { class: "spacer" }),
+    !m.pending && (foot || m.worked >= 1000 || (m.step && m.step === top) || answered || repair) && h("div", { class: "foot" },
+      (foot || m.worked >= 1000) && kit.runNote(OLD_FOOT.test(foot || "") ? FINDINGS_FOOT : foot, { worked: m.worked, steps: m.steps?.length > 0 }), h("span", { class: "spacer" }),
       answered && h("span", { class: "review-age", title: "The screen has changed since this review. Review it again to check it as it is now.", hidden: true }, "Out of date"),
       // An applied change can be taken back from here while it is still the latest step.
       m.step && m.step === top && h("button", { type: "button", class: "quiet", onclick: () => { cancelAbs(); undo(); } }, "Undo"), // a pending Absolute press is cancelled, the step still undone
@@ -5497,13 +5815,13 @@ function useVersion(k) {
   if (!pressFits(at0, kin || alone, k.layer, k)) { k.astray = printOf(at0); return void syncFindingRows(); } // nothing written, and its row says why (F6, F7)
   // Another state of the screen with a version of its own waiting for this instance: this one doesn't follow there, so both can be used.
   state.spare = new Set((chats.get(state.flow) || []).flatMap((m) => m.versions?.list || []).filter((x) => x !== k && x.layer === k.layer && x.file !== k.file && !versionState(x).why).map((x) => x.file));
-  let wrote;
+  let wrote; state.using = true;
   try {
   if (root && root !== el) { // the answer moved layers in or out of it too: the screen is written, in the same one step
     const whole = kin, kept = !stays && state.sel?.item.frame.screen === screen && state.sel.el ? layerIdOf(state.sel.el) : "";
     wrote = replace(screen, root, whole, KEPT_WORDS.label(k), stays || (kept && layerIn(whole, kept)) || version, undefined, "model");
   } else wrote = replace(screen, el, version, KEPT_WORDS.label(k), stays || next, undefined, "model");
-  } finally { state.spare = null; }
+  } finally { state.spare = null; state.using = false; }
   if (wrote !== true) return;
   k.used = state.history[from];
   renderChat();
@@ -5532,7 +5850,9 @@ async function useWhole(k) {
     if (out.some((n) => n.contains(own) || (!n.hasAttribute(INSTANCE) && [...n.querySelectorAll("*")].some((x) => plain(x) && !had.has(nameIn(x)))))) { k.astray = printOf(root); return void syncFindingRows(); }
     for (const n of out) n.remove(); own.replaceWith(version); into = root; next = whole;
   }
-  if (replace(screen, into, next, KEPT_WORDS.label(k), null, undefined, "model") !== true) return;
+  let wrote; state.using = true;
+  try { wrote = replace(screen, into, next, KEPT_WORDS.label(k), null, undefined, "model"); } finally { state.using = false; }
+  if (wrote !== true) return;
   k.used = state.history[from]; k.used.wholeOf = k; renderChat(); kit.tell($("chat-live"), KEPT_WORDS.told(k, nameOf(k.file).label));
 }
 /** A review answer's row, kept for the answer: renderChat draws every message anew, and a Fix at work must stay the button
@@ -6018,6 +6338,20 @@ function chatAnchor(box) {
   for (const c of box.children) { const r = c.getBoundingClientRect(); if (r.bottom > top && chatNodes.has(c)) return { m: chatNodes.get(c), top: r.top - top }; }
   return null;
 }
+/** The chat's messages put in place of the old without taking out a node the redraw keeps (a Make card's message, want.js): a text
+ *  field there that has the keyboard stays where it is, so its focus, selection and a Telex or IME word being composed survive the
+ *  redraw. Nodes only in the old list go; new ones go in around the kept ones, in order. */
+function placeKept(box, nodes) {
+  const keep = new Set(nodes);
+  for (const n of [...box.childNodes]) if (!keep.has(n)) n.remove();
+  let at = box.firstChild;
+  for (const n of nodes) { if (n === at) at = at.nextSibling; else box.insertBefore(n, at); }
+}
+/** The chat's examples on an empty canvas (Shell spec, “The chat’s empty state on an empty canvas”): a label, and the request it
+ *  puts in the composer, unsent. The first two are the start page's former ideas; the third names no design system (D1). */
+const EMPTY_STARTERS = [["One screen", "A screen that shows a profile: photo, name, recent activity, and a way to edit it."],
+  ["A flow, every state", "Resetting a password: enter the email, confirm, and the result. Include the empty, loading and error states."],
+  ["Recreate a screenshot", "Recreate the attached screenshot. Keep its content and layout."]];
 function renderChat() {
   const box = $("chat"), list = state.flow ? chat() : [];
   const top = state.history[state.done - 1];
@@ -6033,13 +6367,19 @@ function renderChat() {
   // Reading further up, the first message in view stays where it is on screen, so a card that lands above it (a picture's, which
   // grows its message after the run) never pushes it down (L1; ux gap note, B7). At the end, the view follows as before.
   const anchor = !(atEnd || mine) ? chatAnchor(box) : null;
-  box.replaceChildren(...(list.length ? list.map((m) => { const n = chatMessage(m, top); chatNodes.set(n, m); return n; })
+  const nodes = list.length ? list.map((m) => { const n = chatMessage(m, top); chatNodes.set(n, m); return n; })
+    : state.flow && emptyFile() ? [h("div", { class: "chat-start" }, // nothing on the canvas yet (Shell, 2026-12-26, item 3's empty state): what to design
+        h("strong", {}, "What do you want to design?"),
+        h("p", { class: "empty" }, "Nothing is on the canvas yet. Describe a screen or a flow, and it’s built here. You can attach pictures, documents (PDF, Word, Excel) or code to show what you mean; a long paste becomes a snippet."),
+        examples(h, $("prompt-text"), EMPTY_STARTERS, () => { const box = $("prompt-text"); if (!box.disabled) box.focus(); }),
+        h("p", { class: "empty keys" }, h("kbd", {}, "⌘K"), " writes a prompt · ", h("kbd", {}, "⌘\\"), " hides the side bars · ", h("kbd", {}, "?"), " lists every key"))]
     : [h("div", { class: "chat-start" },
         h("strong", {}, "What should change?"),
         h("p", { class: "empty" }, "Select a screen or a layer on the canvas, then say what to change. You can attach pictures, documents (PDF, Word, Excel) or code to show what you mean; a long paste becomes a snippet."),
         h("div", { class: "starters" }, ...["Make this more compact", "Shorten the text and make it clearer", "Add an empty state for this"].map((t) =>
           h("button", { type: "button", class: "starter", onclick: () => { const box = $("prompt-text"); box.value = t; box.dispatchEvent(new Event("input")); if (!box.disabled) box.focus(); else notify("Select a screen or a layer first: the prompt changes what is selected."); } }, t))),
-        h("p", { class: "empty keys" }, h("kbd", {}, "⌘K"), " writes a prompt · ", h("kbd", {}, "⌘\\"), " hides the side bars · ", h("kbd", {}, "?"), " lists every key"))]));
+        h("p", { class: "empty keys" }, h("kbd", {}, "⌘K"), " writes a prompt · ", h("kbd", {}, "⌘\\"), " hides the side bars · ", h("kbd", {}, "?"), " lists every key"))];
+  if (had && /^(input|textarea)$/.test(had.localName)) placeKept(box, nodes); else box.replaceChildren(...nodes); // a text field with the keyboard (a Make card's words) is never moved
   if (had?.isConnected && document.activeElement !== had) had.focus({ preventScroll: true, focusVisible: ring });
   else if (fold >= 0) box.querySelectorAll(".run summary")[fold]?.focus({ preventScroll: true, focusVisible: ring });
   // The chat's one live region (canvas-progress-block-ux.md §4): outside the list, so a redraw doesn't make it anew. It speaks
@@ -6090,13 +6430,19 @@ $("layers-toggle").addEventListener("click", () => setLeft(document.body.dataset
 
 /** What a prompt would edit: the selected layer, or the selected screen's root element. */
 const rootOf = (screen) => { const roots = [...screen.doc.body.children].filter((c) => c.localName !== "script"); return roots.length === 1 ? roots[0] : null; };
+/** A file with nothing in it: no frame listed on any page, no screen read, none planned, none held (item 3's new file). Told by
+ *  what the file lists, not by what could be read: a file whose screens can't be read still lists their frames, and is not empty. */
+const emptyFile = () => !state.screens.length && !state.pending.length && !state.held?.size && !(state.pages || []).some((p) => filesOf(p).size);
+/** A file whose only screens are held (#39): the first held one, for its reason; never talked to as an empty file (D12). */
+const heldOnly = () => (!state.host && !state.screens.length && !state.pending.length && state.held?.size ? [...state.held.keys()][0] : null);
 function promptScope() {
   const sel = state.sel;
   if (state.multi?.length > 1 && !looking() && state.multi.some((m) => isDrawn(m.el))) return { kind: "none", name: `${state.multi.length} layers`, drawn: true }; // C15: one of them is drawn by the system
   if (state.multi?.length > 1 && !looking()) { const layers = state.multi.some((m) => m.el); return { kind: "many", name: `${state.multi.length} ${layers ? "layers" : "screens"}`, list: state.multi }; }
   if (!sel && ask.gone?.lost) return { kind: "none", name: ask.gone.name, gone: ask.gone.line, whole: ask.gone.whole }; // what these words were for isn't there any more: never sent to the whole file instead (ux §4.7)
   // Nothing selected: the talk is with the file itself (add screens, change them all, make a variation).
-  if (!sel) return state.flow && (state.screens.length || state.pending.length) && !looking() ? { kind: "all", name: "Whole file" } : null;
+  // An empty file is talked to as a whole, as Figma's new file is drawn in: its first request makes its first screen (item 3).
+  if (!sel) { const held = state.flow && !looking() && heldOnly(); return state.flow && (state.screens.length || state.pending.length || emptyFile()) && !looking() ? { kind: "all", name: "Whole file" } : held ? { kind: "none", name: "", held: true, file: held } : null; }
   if (sel.item.held) return { kind: "none", name: "", held: true, file: sel.item.frame.screen.file }; // never sent (D12): nothing to ask about until its code is taken out
   const screen = sel.item.frame.screen;
   const el = layerEl(screen, sel.el); // the selection may be mid-replacement
@@ -6221,6 +6567,7 @@ function renderPrompt() {
   text.placeholder = boxReason(scope)
     || (scope.kind === "all" ? (ask.asked.has(state.flow) ? "Answer the model…" : "Ask for anything in this file") : ask.thread.length && ask.flow === state.flow ? "Answer the model…" : scope.kind === "layer" ? "Change this layer…" : "Change this screen…"); // short: a placeholder does not wrap in every browser
   if (scope?.kind === "many") text.placeholder = "Change each of these…";
+  paintExamples(text); // sent, or another file's words: the box changed with no key
   $("prompt-unscope").hidden = scope?.kind === "all"; // there is nothing wider to go back to
   const clear = scope?.gone ? "Ask about the whole file" : "Clear the selection"; if ($("prompt-unscope").title !== clear) { $("prompt-unscope").title = clear; $("prompt-unscope").setAttribute("aria-label", clear); }
   // While the model works, the send button stops it: one place for both, where the hand already is.
@@ -6241,7 +6588,7 @@ function renderPrompt() {
   renderReviewButton(); // after the row is shown or hidden: Review and the room it leaves the chip
   paintFixes(); // a request started or ended: a review answer's Fix waits for it
   if (requestRunning() !== fixBarsBusy) { fixBarsBusy = requestRunning(); paintFixBars(); } // and a build answer's Fix all (C2 step 6), only when that changes: this runs on every key typed
-  picture.selected(); picture.paintCards(); // the field's offer follows the selection; a card's Use on and Add follow the canvas (§5.2)
+  picture.selected(); picture.paintCards(); offers.paint(); // the field's offer follows the selection; a card's Use on and Add follow the canvas (§5.2); a Make card's reasons, read live
 }
 /** Review sits on the chip's row, at its right: the chip may run up to 8 px short of it. Its group's width in CSS px, zoom aside. */
 function reviewRoom() {
@@ -6289,10 +6636,21 @@ const picture = makePicture({ h, kit, post, notify, duration, id: "prompt", abou
     push: (step) => { state.history.length = state.done; state.history.push(step); state.done++; renderEdits(); },
     undoTop: (step) => { if (pageBusy || state.history[state.done - 1] !== step) return false; undo(); return true; },
     unsaved: () => unsavedNow().map((s) => ({ file: s.file, html: serialize(s) })) } });
-// The web pages added to the next request (“Add a web page…” in the “+” menu): chips after the files, read as text by Baker.
+// The web pages added to the next request (“Search or add a web page…” in the “+” menu): chips after the files, read as text by Baker.
 const webPages = makeWebPages({ h, post, about: () => ({ flow: state.flow }), button: () => $("prompt-attach"), attach: () => $("prompt-file").click(),
   changed: () => renderAttached(), focusText: () => $("prompt-text").focus(), settled: () => renderPrompt(), id: "prompt", kit, notify,
   busy: () => ask.busy, picture: VIEW || DS_VIEW ? null : picture, // with a request running, the web rows are off and the picture row isn’t (ux gap note, A3)
+  // A link whose bytes are a picture (item 8b, spec-web-one-row.md §1.9): attached as a chosen picture is, under takeFiles’ limits
+  // and in its words; the file keeps it only when an answer places it (item 8a, the server’s keepUsed). Refused, it answers the
+  // reason, and the page chip stays with it, so the link isn’t lost (F6, D4).
+  // at: the attachments it was added beside, and what an open question’s answer takes along there, as its read began: with another file in
+  // front by then, it goes with its own, and a refusal is on its chip, not said over that file.
+  attachments: () => ({ list: attached, owed: owedFiles() }), titleOf: tabTitle,
+  addPicture: VIEW || DS_VIEW ? null : (pic, at) => {
+    const here = at.list === attached, owed = here ? owedFiles() : at.owed;
+    if (owed.length + at.list.length >= ATTACH.count) { if (here) notify(`Up to ${ATTACH.count} files can go with a prompt.`); return "attach-count"; }
+    if ([...owed, ...at.list].reduce((n, a) => n + a.data.length * (a.kind === "text" ? 1 : 0.75), 0) + pic.data.length * 0.75 > ATTACH.total) { if (here) notify(`${pic.name} was not attached: together the files can be up to 13 MB.`); return "attach-total"; }
+    at.list.push(pic); if (here) renderAttached(); return true; },
   // A web search (spec-web-research.md §3): one pending message in the chat of the file it was typed in, holding the composer’s
   // one request (F15) until it ends, whichever file is open by then; Send is its Stop.
   research: { busy: () => ask.busy, begin: (fields, where) => { // in the chat it was typed in (where, at Enter), even if another file is open now (§2.2)
@@ -6302,6 +6660,9 @@ const webPages = makeWebPages({ h, post, about: () => ({ flow: state.flow }), bu
     redraw: (m) => { if (state.flow === researchRuns.get(m)?.flow) renderChat(); },
     end: (m) => { const r = researchRuns.get(m); researchRuns.delete(m); if (r) freeComposer(r.seat); if (r && state.flow === r.flow) renderChat(); else if (r) queueChatSave(r.flow); renderPrompt(); } } });
 const researchRuns = new Map(); // a web search’s message → its file and its seat on the composer
+// Item 5’s Make card (want.js): Make runs “Make a picture…” from the card, with no bubble of its own; Not now sends nothing. The keyboard goes to the box of
+// the card's own file, never another's.
+const offers = makeOffers({ h, picture, id: "prompt", focusText: (m) => { if (state.flow === m.flow && state.view === "editor") $("prompt-text").focus(); }, redraw: (m) => { if (state.flow === m.flow && state.view === "editor") renderChat(); }, changed: (m) => { if (m.flow) queueChatSave(m.flow); } });
 /** The files the open question's answer takes along, for what is selected now: the whole file's and a group's (ask.open), a layer's or a screen's own (ask.thread). */
 function owedFiles(scope = promptScope()) {
   const open = ask.open.get(state.flow);
@@ -6447,7 +6808,7 @@ async function takeFiles(files, attached, owed = []) { // owed: what goes with t
     if (data) attached.push({ name: f.name || (image ? "picture" : "file"), kind: image ? "image" : pdf || docx ? "document" : "text", type: pdf ? ATTACH.PDF : docx ? ATTACH.office[ext] : f.type || "text/plain", data }); else notify(`${f.name} could not be read.`);
   }
 }
-// The “+” (its menu has “Attach files…” and “Add a web page…”, spec-add-a-page.md §0.1, §1) once pages are sent; until then Attach.
+// The “+” (its menu has “Attach files…” and “Search or add a web page…”, spec-add-a-page.md §0.1, §1; spec-web-one-row.md §1.1) once pages are sent; until then Attach.
 $("prompt-attach").append(icon(ADD.icon)); $("prompt-attach").setAttribute("aria-label", ADD.label); $("prompt-files").setAttribute("aria-label", ADD.files);
 webPages.bindButton($("prompt-attach"));
 webPages.bindText($("prompt-text")); // a paste of nothing but links becomes page chips (review-links-in-chat.md (c)): bound before the paste handler below, which it stops when it takes the paste
@@ -6852,9 +7213,10 @@ function keptWords(kept) {
 /** A message's notes with what its answer lost to code, in words, for what keeps the chat as text (the save, the model's talk):
  *  a screen's lines in its row's note, the rest first, before any other note. */
 function notesOf(m) {
-  if (!m.dropped?.length) return m.notes || [];
+  const own = m.unlike ? [...(m.notes || []), ...unlikeLines(m)] : m.notes || [];
+  if (!m.dropped?.length) return own;
   const rest = [...m.dropped], words = (list, part) => droppedLines(list, part).map(droppedText);
-  const notes = (m.notes || []).map((n) => {
+  const notes = own.map((n) => {
     const file = noteOf(n)?.[0], mine = file ? rest.filter((d) => d.file === `${file}.html`) : [];
     if (!mine.length) return n;
     for (const d of mine) rest.splice(rest.indexOf(d), 1);
@@ -7196,9 +7558,10 @@ function outlineFor(request) {
 /** A quick start: no brief. The file is made at once with one empty screen, opened, and the request goes to its chat as
  *  its first message, with what was attached. From there it is the talk with the file: the model builds, and asks when it
  *  cannot go on without the designer's word. */
-async function startQuick({ request, project, profile, device, files = [] }) {
+const notSent = (why) => `Your request is in the box, not sent.${why ? ` ${why}${/[.!?…]$/.test(why) ? "" : "."}` : ""}`;
+async function startQuick({ request, project, profile, device, files = [], send = true }) {
   const name = ""; // Untitled, numbered, until the model's first answer names it (owner, 2026-12-26), never the request's first words
-  const made = await newFlow.startEmpty({ name, project, profile, device, unique: true }); // its blank shows: the model is only asked yet
+  const made = await newFlow.startEmpty({ name, project, profile, device, unique: true }); // no screen yet: the canvas stays empty until the model begins one (item 3)
   if (!made) return false; // said by startEmpty; the new-file page keeps the request and its files (Shell, 2026-12-23)
   ask.unnamed?.add(state.flow); // its first answer names it (sendToFile)
   if (state.sel) select(null); // nothing selected: the talk is with the file
@@ -7207,10 +7570,20 @@ async function startQuick({ request, project, profile, device, files = [] }) {
   // (boxAway), and wait there: nothing is left here to leave out, so this says nothing. Kept for one that would be, which goes and is said (F6).
   const left = webPages.take(), dropped = droppedWeb(left); // its answers and its site too (§14.4; spec-add-website.md §6)
   if (dropped) notify(dropped);
+  // Go to canvas with words typed: they go whole and unsent into the
+  // composer, the files as its chips, and the focus with the caret at the end. Over 4,000 the composer's own count says so (F6).
+  if (!send) { const box = $("prompt-text"); box.value = request; renderPrompt(); box.focus(); box.setSelectionRange(request.length, request.length); return true; }
   // Not ready to send (the composer busy, or the chosen model off since the page was drawn, 4b.1 §6): the request waits in the
   // box with what was attached, the blank is there to see, and nothing is said or stored in the chat. The composer's own guards
   // say why it can't be sent. Send is painted again for the box's new text, as typing would (its empty-box reason, F7).
-  if (ask.busy || OFF.includes(chosen(state.model).status) || !promptScope() || promptScope().kind !== "all") { $("prompt-text").value = request; renderPrompt(); build(); return true; }
+  // Not sent is said where the designer is looking (F6), whatever the reason: the one Send's tooltip gives (busy, the model, the box).
+  const scope = promptScope(), on = chosen(state.model);
+  if (ask.busy || OFF.includes(on.status) || !scope || scope.kind !== "all") {
+    $("prompt-text").value = request; renderPrompt(); build();
+    const off = offReason();
+    notify(notSent(ask.busy ? sayFor("busy-here") : OFF.includes(on.status) ? sayFor(off?.key || on.reason, off || { name: state.models?.find((m) => m.id === state.model)?.name }) : boxReason(scope)));
+    return true;
+  }
   // Whole: the new-file page and a file's chat both take 4,000.
   sendToFile(request); // true once the file is made: the new-file page lets go of the request then, while the model is asked
   return true;
@@ -7228,12 +7601,21 @@ async function sendToFile(typed, text = $("prompt-text")) {
   const files = [...((open && talkFiles.get(open)) || []), ...fresh], answering = ask.asked.has(flow) && talk.length > 0, pages = webPages.take(flow, answering, text.pages); // its pages and answers go with this request only (M4), and with the answer to its question
   renderAttached();
   let seat; ask.thread = []; ask.asked.delete(flow); // the composer's seat, taken first thing in the try
-  // The blank stays on the canvas while the model is asked (4b.1 §7): it leaves only when this file's build claims it
-  // (hiddenBlank), and comes back if that build ends with it not built.
+  // An older file's blank stays on the canvas while the model is asked (4b.1 §7): it leaves only when this file's build claims it
+  // (hiddenBlank), and comes back if that build ends with it not built. A new file has none: its canvas stays empty (item 3).
   const you = say({ role: "you", text: typed, scope: "Whole file", ...(files.length ? { files: files.map((f) => f.name) } : {}), ...(pages.shown.length ? { pages: pages.shown } : {}), ...webPages.said(pages) });
   const run = { stop: false, ctl: new AbortController(), build: {}, talk: said, pages };
   run.as = run.build.as = text.as; // the model of the press, for each of its calls, the build of its new screens too
-  const reply = say({ role: "model", text: "Thinking…", pending: true, since: Date.now(), stop: () => { run.stop = true; run.ctl?.abort(); run.build.stop?.(); } });
+  // Whether the request gives back to the box what it took (its files, pages, answers and the question it answered): when no call of it
+  // was answered, or when a message's search (item 5) ran and the planner call after it never answered (run.searching, until its
+  // answer is read). Not you.unsent: the first planner call did answer. On the run, so whatever holds the run can ask it.
+  run.givesBack = () => !run.answered || !!run.searching;
+  // Stop during the build ends it after the state it is on, so the request goes on a moment: its Stop goes once pressed, and the
+  // composer's one button says why it waits (busy, F7, F5), as a build's own message did (onProgress: stop null while stopping).
+  // The request's pending reply. A message's search (item 5) settles the planner's sentence first, runs its own block, then the
+  // request goes on in a reply of its own: one pending message at a time (F15), in this file's chat whichever file is in front.
+  const pendingReply = () => { const m = { role: "model", text: "Thinking…", pending: true, since: Date.now(), stop: () => { run.stop = true; run.ctl?.abort(); if (run.build.stop) { run.build.stop(); reply.stop = null; renderPrompt(); } } }; if (state.flow === flow) return say(m); const list = chats.get(flow) || chats.set(flow, []).get(flow); list.push({ at: new Date().toISOString(), ...m }); return list.at(-1); };
+  let reply = pendingReply(), asking = null, searched = null; // asking: a message's search and the call after it (want.js searchThenAsk); searched: its block
   run.progress = progressTo(reply);
   text.value = ""; text.style.height = "auto";
   renderPrompt();
@@ -7269,15 +7651,17 @@ async function sendToFile(typed, text = $("prompt-text")) {
   // blankBack before changed(): a step its redraw writes (a text being edited is ended) is in the set the chat save waits on (ab777cf).
   // The message settles and the lock goes first, so a throw in blankBack or changed() can't leave them held (F15); it is logged.
   const finish = (fields) => {
+    if (asking) { asking.going.end(); webPages.paintCards(); } // a message's search: “Go on without it” says why it is off now (F7)
     const away = !run.stop && !question && state.flow !== flow, words = away && awayWords(flow, reply.since);
     settleSteps(reply.steps, run.stop ? "it was stopped before this" : question ? "the model asked a question first" : away ? words.why : "");
     if (unkept.size) { try { fields = { ...fields, kept: keptOf() }; } catch (e) { logToBaker("request end", String(e?.stack || e).slice(0, 4000)); } } // never lost to a throw of its own
     Object.assign(reply, { pending: false, stop: null, worked: Date.now() - reply.since }, fields, awayNote(reply, away, fields, words));
     if (!run.answered) you.unsent = reply.unsent = true; // refused, not reached or stopped before the plan came back: never in a later request's talk
-    if (!run.answered && answering) ask.asked.add(flow); // refused, not reached or stopped: an answer stays the answer, whichever file is in front, so its retry carries the question's pages (F6)
+    if (run.givesBack() && answering) ask.asked.add(flow); // refused, not reached or stopped: an answer stays the answer, whichever file is in front, so its retry carries the question's pages (F6)
     freeComposer(seat);
     try { blankBack(); Object.assign(reply, changed()); } catch (e) { logToBaker("request end", String(e?.stack || e).slice(0, 4000)); }
-    try { if (!run.answered) { const here = state.flow === flow, later = !here && (pages?.back?.length || pages?.research?.back?.length) ? pages : null; if (here) webPages.restore(pages); if (fresh.length || later) { ask.back?.set(flow, [...(ask.back.get(flow) || []), { files: fresh, pages: later }]); filesBack(); } } } catch (e) { logToBaker("request end", String(e?.stack || e).slice(0, 4000)); } // refused, not reached or stopped: its files, pages and answers back in the composer (F6); with another file in front, when this one is back
+    try { if (searched && (run.searching || asking?.going.full?.())) webPages.released?.(searched); } catch (e) { logToBaker("request end", String(e?.stack || e).slice(0, 4000)); } // its answer can be added to the retry, never paid for twice
+    try { if (run.givesBack()) { const here = state.flow === flow, later = !here && (pages?.back?.length || pages?.research?.back?.length) ? pages : null; if (here) webPages.restore(pages); if (fresh.length || later) { ask.back?.set(flow, [...(ask.back.get(flow) || []), { files: fresh, pages: later }]); filesBack(); } } } catch (e) { logToBaker("request end", String(e?.stack || e).slice(0, 4000)); } // refused, not reached or stopped: its files, pages and answers back in the composer (F6); with another file in front, when this one is back
     staleIfAway(flow); // what it wrote while another file was open is read at this file's next open
     renderChat(); renderPrompt(); if (state.flow !== flow) queueChatSave(flow);
   };
@@ -7286,20 +7670,60 @@ async function sendToFile(typed, text = $("prompt-text")) {
     if (typing) await finishEdit(); // a text still ending is written before the file is read and posted (sendPrompt)
     if (run.stop) return finish({ text: "Stopped. Nothing was changed." });
     const held = [...(state.held || new Map()).keys()]; // D12: the server leaves these out by name; never their markup (#39, Model's contract)
-    const res = await post("/api/file/ask", { ...text.as, flow, ...(state.page ? { page: state.page } : {}), ...(held.length ? { held } : {}), request: typed.slice(0, REQUEST_MAX), outline: outlineFor(typed), ...(ask.unnamed?.has(flow) ? { naming: true } : {}), ...(talk.length ? { talk } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(pages) }, run.ctl.signal, run.progress);
+    const body = { ...text.as, flow, ...(state.page ? { page: state.page } : {}), ...(held.length ? { held } : {}), request: typed.slice(0, REQUEST_MAX), outline: outlineFor(typed), ...(ask.unnamed?.has(flow) ? { naming: true } : {}), ...(talk.length ? { talk } : {}), ...(files.length ? { attachments: files } : {}), ...webPages.body(pages) };
+    let res = await post("/api/file/ask", body, run.ctl.signal, run.progress);
     if (!res.ok) return finish({ text: `${res.reason === "gone" ? "" : "The model could not be asked: "}${await refusal(res)}`, error: true }); // gone: as in sendPrompt
-    const out = await res.json();
+    let out = await res.json();
     run.answered = true;
+    // Item 5, a search the message asked for (pick A): the planner's sentence settles, today's search runs in its own block with its
+    // Stop, then the request goes on by itself with one more planner call (afterSearch), with the answer or without it. The search
+    // is sent the server's question as it is (M5); nothing of it is cut or written here.
+    const wanted = wantOf(out, typed), searchNotes = [];
+    if (wanted?.kind === "search") {
+      run.searching = true; // until the planner call after the search is answered: till then the request gives back what it took (givesBack)
+      cost += out.costUsd || 0;
+      // The planner's sentence settles as the search's block begins (or as the request goes on, if it never does), so there is one
+      // pending message at a time and the composer's Stop always has one to stop (F15): before the block, it is this reply's.
+      const first = out, settleFirst = () => { if (reply.pending) { Object.assign(reply, { pending: false, stop: null, text: first.reply, meta: usedBy(first), worked: Date.now() - reply.since }); if (state.flow === flow) renderChat(); } };
+      const own = (going) => ({ signal: going.signal, dropped: going.dropped, host: { begin: (m) => { settleFirst(); searched = m; const list = chats.get(flow) || chats.set(flow, []).get(flow); list.push(Object.assign(m, { at: new Date().toISOString() })); if (state.flow === flow) renderChat(); return m; },
+        redraw: () => { if (state.flow === flow) renderChat(); }, end: () => { if (state.flow === flow) renderChat(); else queueChatSave(flow); } },
+        stopped: () => { run.stop = true; run.ctl.abort(); }, withoutOff: going.withoutOff, without: going.without, status: going.status });
+      asking = searchThenAsk({ want: wanted, typed, body, post, signal: run.ctl.signal, stopped: () => run.stop, search: (q, going) => webPages.asked(q, { flow }, own(going)),
+        began: () => { settleFirst(); reply = pendingReply(); run.progress = progressTo(reply); return run.progress; }, changed: () => webPages.paintCards() });
+      const went = await asking.done;
+      if (went.stopped) return finish(went.begun ? { text: went.notes.join(" "), meta: usedBy(first), cost } // stopped while the plan was made: said as the reply's answer, the planner's sentence above it
+        : { text: first.reply, notes: went.notes, meta: usedBy(first), cost }); // the planner's sentence stays; nothing was changed
+      searchNotes.push(...went.notes);
+      webPages.paintCards();
+      res = went.res;
+      if (!res.ok) return finish({ text: `${res.reason === "gone" ? "" : "The model could not be asked: "}${await refusal(res)}`, error: true, notes: searchNotes });
+      out = await res.json();
+      run.searching = false;
+    }
     ask.unnamed?.delete(flow); // asked for once: a later request never names the file
     if (out.title) refreshProjects().catch(() => {}); // the name it was given shows in its tab and in Files at once; nothing else changes (C6)
     cost += out.costUsd || 0;
     // A blank screen (a file just started has one) that the model fills while it adds others is built with them, as one
     // flow by one hand, not changed on its own: it comes first, where it is.
     const blank = (a) => { const s = state.screens.find((x) => x.file === a.file); return !!s && isBlank(s); };
-    const steps = out.actions, adds = steps.filter((a) => a.kind === "add"), copies = steps.filter((a) => a.kind === "copy"), frames = steps.filter((a) => a.kind === "frame"), notes = [];
+    const steps = out.actions, adds = steps.filter((a) => a.kind === "add"), copies = steps.filter((a) => a.kind === "copy"), frames = steps.filter((a) => a.kind === "frame"), notes = [...searchNotes];
+    // Item 5, a picture the message asked for: a Make card when the request ends, never started by itself. Its target is found by
+    // Baker alone in the screens this request built or changed (want.js pictureTargets): exactly one labelled placeholder, kept
+    // here by its layer id, never in the markup (D3); none or several, none.
+    const touched = new Set();
+    const offerAfter = () => {
+      if (wanted?.kind !== "picture" || run.stop) return;
+      const screens = state.flow === flow ? state.screens.filter((s) => touched.has(s.file) && !heldOf(s.file)).map((s) => ({ file: s.file, screen: screenLabel(s), doc: s.doc })) : [];
+      const m = offerMessage({ words: wanted.words, flow, files, target: targetOf(pictureTargets(screens, state.ds?.standIn)) });
+      const list = chats.get(flow) || chats.set(flow, []).get(flow);
+      list.push({ at: new Date().toISOString(), ...m });
+      if (state.flow === flow) renderChat();
+      queueChatSave(flow); // kept: it stays live after a reload
+    };
     const fills = adds.length ? steps.filter((a) => a.kind === "edit" && blank(a)) : [];
     const empty = new Set(steps.filter((a) => a.kind === "edit" && !fills.includes(a) && blank(a))); // a blank filled on its own, as before
     if (out.dropped) notes.push(`${out.dropped} ${out.dropped === 1 ? "thing it proposed was" : "things it proposed were"} left out: not something Claudesign can do to this file.${(out.droppedWhy || []).length ? " " + out.droppedWhy.join("; ") + "." : ""}`);
+    if (!steps.length && wanted?.kind === "picture") { finish({ text: out.reply, notes, meta: usedBy(out), cost }); return offerAfter(); } // a picture alone: its card, and no question
     if (!steps.length) { if (/\?/.test(out.reply)) { ask.asked.add(flow); ask.open?.set(flow, typed.length > TALK_CAP ? you : open || you); talkFiles.set(typed.length > TALK_CAP ? you : open || you, files); } return finish({ text: out.reply, notes, meta: usedBy(out), cost }); } // a question: the next message is its answer
     // The plan, as a checklist that follows the work: each action of the model's is a step.
     const stepOf = new Map(steps.map((a) => [a, { kind: a.kind === "link" ? "link" : ["add", "copy", "frame"].includes(a.kind) ? "add" : "change", ...(typeof a.file === "string" && a.file && { file: a.file }), label: a.kind === "add" ? `Add ${named(a.file)}` : a.kind === "copy" ? `Copy ${named(a.from)} as ${named(a.file)}` : a.kind === "frame" ? `Add the frame ${a.name}` : a.kind === "link" ? `Link ${named(a.file)} → ${a.to === "back" ? "back" : a.to}` : `Change ${named(a.file)}`, status: "waiting" }]));
@@ -7350,7 +7774,7 @@ async function sendToFile(typed, text = $("prompt-text")) {
           cost += built.spent || 0;
           builtRows = built.rows;
           builtKept(flow, built.rows, bag);
-          for (const row of built.rows) { if (row.status === "built") { done++; made.push(row.file); for (const said of row.newParts || []) notes.push(`${named(row.file)}: ${said}`); } else notes.push(`${named(row.file)}: ${notBuilt(row)}`); } // 7a: a part made from the system's look is said (D13)
+          for (const row of built.rows) { if (row.status === "built") { done++; made.push(row.file); touched.add(row.file); if (row.note) notes.push(`${named(row.file)}: ${row.note}`); for (const said of row.newParts || []) notes.push(`${named(row.file)}: ${said}`); } else notes.push(`${named(row.file)}: ${notBuilt(row)}`); } // what the model says of a built screen (placeholders · notes), as the brief's build says it (F6; the coordinator, 2026-12-26); 7a: a part made from the system's look is said (D13)
           for (const a of [...fills, ...adds]) { const row = built.rows.find((x) => x.file === a.file); mark(a, row?.status === "built" ? "done" : row?.status === "skipped" || !row ? "waiting" : "failed", !row || row.status === "built" ? "" : row.status === "skipped" ? row.note : rowReason(row)); } // a step stopped before keeps settleSteps' words
           if (state.flow === flow && !unsaved().length) await reopen();
         }
@@ -7391,7 +7815,7 @@ async function sendToFile(typed, text = $("prompt-text")) {
       saying(`${a.kind === "frame" ? "Building" : "Changing"} ${i + 1} of ${alone.length}: ${a.kind === "frame" ? a.name : named(a.file)}`);
       const r = bag.take(await changeScreen(screen, a.instruction, files, run, "file"), a.file);
       cost += r.cost;
-      if (r.changed) done++;
+      if (r.changed) { done++; touched.add(a.file); }
       mark(a, r.changed ? "done" : r.asked || r.away ? "waiting" : "failed", r.changed || r.asked || r.away ? "" : r.note || NO_CHANGE);
       // A blank screen is kept off the canvas until it is designed (hiddenBlank): when a step has just designed it, it takes
       // its place now, not only when the file is opened again (seen 2026-12-02: two prompts, the screen saved, nothing shown).
@@ -7435,6 +7859,7 @@ async function sendToFile(typed, text = $("prompt-text")) {
           const row = bag.take(r.rows[k], it.screen.file), name = named(it.screen.file);
           if (row.away) { for (const s of stepsOf(it)) { s.status = "waiting"; delete s.reason; } return; } // the end gives AWAY_WHY
           for (const s of stepsOf(it)) { s.status = row.changed ? "done" : "failed"; if (row.changed) { done++; delete s.reason; } else s.reason = row.note; }
+          if (row.changed) touched.add(it.screen.file);
           notes.push(...(row.changed ? (row.note ? [`${name}: ${row.note}`] : []) : [`${name}: not changed: ${row.note}`]));
           if (row.changed && state.flow === flow && !canvas.items.some((x) => x.frame.screen === it.screen)) build({ still: true });
         });
@@ -7447,11 +7872,12 @@ async function sendToFile(typed, text = $("prompt-text")) {
     // The reply is the model's, in the designer's language; what Baker says about the run (how far it got) is in the note under it.
     finish({ ...bag.fields(), text: `${out.reply}${question ? `\n\n${question.text}` : ""}`, notes: notes.slice(0, 40), cost, ...(made.length && { kind: "build", built: made, ...(takenFiles(builtRows).length && { taken: takenFiles(builtRows) }) }),
       meta: [run.stop && "Stopped", `Done: ${done} of ${steps.length} ${steps.length === 1 ? "step" : "steps"}`, question && `asks before going on${question.file ? ` with ${question.file}` : ""}`, out.model, money()].filter(Boolean).join(" · ") });
+    offerAfter();
   } catch (e) {
     finish(e.name === "AbortError" ? { text: "Stopped. Nothing more was changed." } : { text: failedWhy(e, "Something went wrong in Claudesign, so this wasn’t finished.") || `It could not be finished: ${e.message}`, error: true });
   } finally {
     freeComposer(seat);
-    if (!run.answered && open && !ask.open?.has(flow)) { ask.open?.set(flow, open); renderPrompt(); } // an answer the model never took leaves the question open, as the layer's thread stays, its files' chips back
+    if (run.givesBack() && open && !ask.open?.has(flow)) { ask.open?.set(flow, open); renderPrompt(); } // an answer the model never took leaves the question open, as the layer's thread stays, its files' chips back
   }
 }
 
@@ -7590,7 +8016,7 @@ $("chat").addEventListener("scroll", () => {
 }, { passive: true });
 $("prompt-text").addEventListener("input", (e) => { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; renderPrompt(); });
 $("prompt-text").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+  if (enterActs(e)) {
     e.preventDefault();
     if (!realPress(e)) return;
     // Over what it can send: nothing is sent, and the reason shows once in the line (ux, 2026-12-23).
@@ -8130,15 +8556,19 @@ function styleSection(screen, el, layer) {
 const CSS_READ = ["display", "flex-direction", "flex-wrap", "flex-grow", "flex-basis", "align-items", "justify-content", "row-gap", "column-gap", "grid-template-columns", "grid-template-rows",
   "padding-top", "padding-right", "padding-bottom", "padding-left", "margin-top", "margin-right", "margin-bottom", "margin-left", "width", "height", "position", "z-index", "rotate", "scale", "overflow",
   "opacity", "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius", "font-size", "font-weight", "line-height", "letter-spacing", "text-align",
-  "color", "background-color", "border-top-width", "border-top-style", "border-top-color", "box-shadow",
+  "color", "background-color", "border-top-width", "border-top-style", "border-top-color", "box-shadow", "left", "right", "top", "bottom",
   "border-right-width", "border-right-style", "border-right-color", "border-bottom-width", "border-bottom-style", "border-bottom-color", "border-left-width", "border-left-style", "border-left-color",
-  "text-shadow", "filter", "min-width", "max-width", "min-height", "max-height", "font-family", "fill", "stroke", "object-fit", "background-image"]; // fill and stroke: an icon's ink (inkOf); the last two: a picture's Fill, and a box's (image-card.js)
+  "direction", "writing-mode",
+  "text-shadow", "filter", "min-width", "max-width", "min-height", "max-height", "font-family", "fill", "stroke", "object-fit", "background-image"]; // fill and stroke: an icon's ink (inkOf); the last two: a picture's Fill, and a box's (image-card.js); direction and writing-mode: which side padding-inline is
 // The properties whose token is read from the layer's CSS (tokensOf): every field that can show one. Sides and corners are
 // asked one by one, as a shorthand may bind one and not another.
 const TOKEN_PROPS = ["color", "background-color", "border-color", "border-width", "font-size", "line-height", "font-family", "letter-spacing", "padding-top", "padding-right", "padding-bottom", "padding-left",
   "row-gap", "column-gap", "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius", "box-shadow", "min-width", "max-width", "min-height", "max-height",
   "border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
-  "margin-top", "margin-right", "margin-bottom", "margin-left"]; // the sides one by one: a divider's own side has its token (stroke-sides.mjs)
+  "margin-top", "margin-right", "margin-bottom", "margin-left", "width", "height",
+  "left", "right", "top", "bottom", "text-shadow", "filter",
+  "opacity", "grid-template-columns", "font-weight",
+  "rotate", "scale", "z-index"]; // the sides one by one: a divider's own side has its token (stroke-sides.mjs); a shadow with a token in it comes as it is written (frames.js TEXTS)
 const TEXT_TAGS = /^(p|span|a|h[1-6]|label|button|li|input|textarea|strong|em|b|i|small|td|th|dt|dd|figcaption|blockquote)$/;
 // Whether an icon draws in its text colour, so that Fill (color) changes it (canvas-media-layers-ux.md §3). Read from the
 // screen's markup, never the frame's (C8): currentColor in a fill or stroke, as an attribute or in a style, on the svg, on a
@@ -8229,6 +8659,7 @@ const numberTyped = (value, commit) => (e) => {
   if (leftDimmed(input)) return; // dimmed again as the field is left
   const { name, read } = numberFields.get(input), text = input.value.trim(), got = read(text);
   if (got.among) notify(NUMBER_SAYS.among(...got.among)); // some sides or corners of this one layer: no Detach on the field, so the way to it is said
+  else if (got.under) notify(NUMBER_SAYS.typed(name, got.under)); // Auto over a token: Detach is in the field
   else if (got.why) sayNumber(got.why, name, text);
   else if (got.v != null) asTyped(name, text, () => commit(got.v));
   if (state.done === was && input.isConnected) input.value = value;
@@ -8353,7 +8784,7 @@ function restyle(node, changes) {
     list = list.filter(([q], i) => (q !== p || (i === at && v)) && !(SHORT[p] && SHORT[p].test(q)));
     if (!v) continue;
     // In its place, unless what follows says the same thing over again (a side's width before the width of every side): then last.
-    const i = list.findIndex(([q]) => q === p), under = i >= 0 && list.slice(i + 1).some(([q]) => SHORT[q]?.test(p) || crossed.test(`${p} ${q}`));
+    const i = list.findIndex(([q]) => q === p), under = i >= 0 && list.slice(i + 1).some(([q]) => SHORT[q]?.test(p) || crossed.test(`${p} ${q}`) || (/^padding-(top|right|bottom|left)$/.test(p) && /^padding-(inline|block)/.test(q)));
     if (under) list.splice(i, 1);
     if (i >= 0 && !under) list[i] = [p, v]; else list.push([p, v]);
   }
@@ -8558,6 +8989,9 @@ const absPending = new WeakSet(), absActs = new WeakMap();
 // The presses waiting on their measure. ⌘Z while one waits cancels it, writes nothing and undoes nothing else: the designer means the
 // Absolute just pressed, as in Figma, where the toggle is immediate (2026-12-20). True when there was one to cancel.
 const absWaiting = new Set();
+/** Said when layers became Absolute with a token on a size or a side: words for each, one after the other; nothing when nothing changed. */
+let placing = null; // what each of several layers made Absolute has to say, whatever is selected by then
+const sayPlaced = (layers) => { const words = [keptSizeWords(layers.map((l) => l.sizes)), unusedSizeWords(layers.map((l) => l.unused)), placedWords(layers.map((l) => l.sides)), unusedPlaceWords(layers.map((l) => l.loose))].filter(Boolean).join(" "); if (words) notify(words); };
 const cancelAbs = () => { if (!absWaiting.size) return false; for (const p of absWaiting) p.cancelled = true; absWaiting.clear(); return true; };
 const ABS_GONE = "This layer is no longer there, so it wasn’t set to Absolute.";
 /** A selection colour changed in every layer that uses it, one step (V8). The parts were read as the row was drawn, and an instance among them may
@@ -8607,17 +9041,42 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
   const shadowWords = (v) => {
     const list = splitTop(v, ",");
     if (list.length > 1) return `${list.length} shadows`;
-    const parts = shorthand(v), inset = parts.includes("inset"), rest = parts.filter((p) => p !== "inset"), L = /^-?\d*\.?\d+(px|em|rem)?$/i;
+    const parts = shorthand(v.replace(/^drop-shadow\((.*)\)$/i, "$1")), inset = parts.includes("inset"), rest = parts.filter((p) => p !== "inset"), L = /^-?\d*\.?\d+(px|em|rem)?$/i;
     const lens = rest.filter((p) => L.test(p)).map(fmt), col = rest.find((p) => !L.test(p)), n = col && normColor(col), a = n ? alphaOf(n) : 1;
     if (lens.length < 2) return "";
     const colour = n ? hexOf(n).slice(1).toUpperCase() + (a < 1 ? ` ${fmt(Number(dec(a * 100)))}%` : "") : tokenIn(col) ? tokenShort(tokenIn(col)) : "";
     return [inset && "Inner", `X ${lens[0]}`, `Y ${lens[1]}`, `Blur ${lens[2] || "0"}`, `Spread ${lens[3] || "0"}`, colour].filter(Boolean).join(", ");
   };
-  const kindOf = (what, family, type = "length", choose = true) => {
-    const all = type === "shadow" ? shadowsAll : tokens.length, own = all.filter(([n]) => families[n] === family);
+  const kindOf = (what, family, type = "length", choose = true, taken = null) => { // taken: those a property takes, when not every one of the type
+    const all = taken || (type === "shadow" ? shadowsAll : tokens.length), own = all.filter(([n]) => families[n] === family);
     const rows = (list) => list.map(([n, v]) => [n, type === "shadow" ? "" : fmt(v), [tokenShort(n), type === "shadow" ? shadowWords(v) : fmt(v), usage[n]].filter(Boolean).join(" · ")]);
     return { what, choose, tokens: rows(own.length ? own : anyFamily ? [] : all),
-      forToken: (name) => rows(families[name] ? all.filter(([n]) => families[n] === families[name]) : all) };
+      forToken: (name) => { // the bound one always among them, first when its value is no plain length ("fit-content"); an expression isn't shown (V1)
+        const list = families[name] ? all.filter(([n]) => families[n] === families[name]) : all, v = (c[name] || "").trim();
+        return rows(list.some(([n]) => n === name) ? list : [[name, type !== "shadow" && /\(/.test(v) ? "" : v], ...list]);
+      } };
+  };
+  /** The chip of a field that offers no other token (opacity, an angle, columns; panel-tokens-rest-ux.md): its list holds its own alone,
+   *  ticked, and ↑ ↓ or a drag say to detach it. Nothing when none is bound. shown: its value in the field's words; raw: what Detach writes. */
+  const loneToken = (what, prop, shown, raw = () => c[prop]) => {
+    const chip = chipOf(prop, inline(prop)), title = chip && chipTitle(chip, shown);
+    if (!chip) return {};
+    const kind = { what, choose: false, tokens: [[chip.name, shown((c[chip.name] || "").trim()), title]] };
+    return { chip: { ...chip, title }, kind: { ...kind, forToken: () => kind.tokens }, alone: true, detach: () => write(`Detach ${what}`, { [prop]: raw(chip) }) };
+  };
+  /** The gap a field shows, along the flow (column-gap in a row and in a grid, row-gap in a column): as set here, its token, and what
+   *  writes it. With both gaps on one token, or neither on one, both are written; else this one alone, and the other keeps its own
+   *  (panel-tokens-rest-ux.md §3). */
+  const gapOf = (prop) => {
+    const set = { "row-gap": "", "column-gap": "" }, other = prop === "row-gap" ? "column-gap" : "row-gap";
+    for (const [p, v] of list) if (p === "gap") { const [a = "", b = a] = shorthand(v); Object.assign(set, { "row-gap": a, "column-gap": b }); } else if (p in set) set[p] = v; // the last one that says it
+    const chip = chipOf(prop, set[prop]), alone = (chip?.name || "") !== (chipOf(other, set[other])?.name || "");
+    const writes = (v) => {
+      if (!alone) return { gap: v, [prop]: "" };
+      if (!inline("gap")) return { [prop]: v };
+      return v === "" ? { gap: "", [prop]: "", [other]: set[other] } : { gap: v === set[other] ? v : prop === "row-gap" ? `${v} ${set[other]}` : `${set[other]} ${v}`, [prop]: "", [other]: "" };
+    };
+    return { own: set[prop], chip, writes, detach: () => write("Detach gap", alone ? writes(c[prop]) : { [inline("gap") ? "gap" : prop]: c[prop] }) };
   };
   const pickKey = (pick) => `${screen.file}|${idOf(screen, el)}|${pick}`;
   const openPicker = (pick, name, swatch, tab = null) => togglePicker(pickKey(pick), swatch, tab);
@@ -8647,9 +9106,11 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
   // opens the token list (kind: what it lists); Detach writes the value in force. A field that takes a token and has none
   // (kind.choose) has Choose token in Detach's place, when the system has a token of that kind (2026-12-05).
   // parts: the values behind one field that can read Mixed on one layer (two sides, four corners): a sum from it changes each,
-  // and commit gets them all, in their order. open: each of them has its own field shown.
-  const fld = ({ name, lead, key, value = "", placeholder = "", off = false, title = "", unit = "", step = key, chip = null, detach = null, commit, extra = null, kind = null, parts = null, open = false }) => {
+  // and commit gets them all, in their order. open: each of them has its own field shown. back: a bigger token moves it left or up.
+  // under: the token a field that reads Auto has under it: no chip, Detach in Choose token's place, and no number is taken.
+  const fld = ({ name, lead, key, value = "", placeholder = "", off = false, title = "", unit = "", step = key, chip = null, under = null, detach = null, commit, extra = null, kind = null, parts = null, open = false, back = false, alone = false }) => {
     if (chip) { value = tokenShort(chip.name); title = chip.title || chipTitle(chip); }
+    else if (under) title = `${chipTitle(under)} · auto`;
     // An expression in force (calc(), min(), a var() with a fallback or of no token of the system's) is no binding: the field
     // shows the value it gives, typeable; Inspect has the code (ux spec item 2: no var( in the Design tab).
     else if (/\b(var|calc|min|max|clamp|env)\(/i.test(value)) { value = placeholder; title = EXPRESSION; }
@@ -8659,31 +9120,32 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
       onkeydown: (e) => {
         if (e.key === "Enter") return e.target.blur();
         if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+        if (bound) { e.preventDefault(); const no = read("0"); return void (no.among ? notify(NUMBER_SAYS.among(...no.among)) : no.under && notify(NUMBER_SAYS.typed(name, no.under))); } // some of its sides on a token, or Auto over one: refused as typing and a drag are (V4)
         const next = stepped(e.target.value || e.target.placeholder, step, e);
         if (next == null) return;
         e.preventDefault(); keepFocus = { key, until: Date.now() + 2500 }; commit(next, true);
       } });
     // Read in this order (B1): a token's name, one number, a sum, then CSS as written, which commit takes or refuses.
     const now = value || placeholder, how = { bare: step === "opacity%" ? "%" : step === "rotate" ? "deg" : "px", floor: step !== "grid-template-columns" && !SIGNED.test(step) }; // Columns says its own limits
-    const bound = !!chip || !!parts?.some(isToken), read = (text) => {
-      if (!text || choosing || isToken(text)) return { v: text };
-      if (now === "Mixed" && /^mixed$/i.test(text)) return { v: null };
-      if (bound) return { why: "token", among: !chip && parts.length > 1 && [parts.filter(isToken).length, parts.length, step === "border-radius" ? "corner" : "side", open] }; // Detach is the only way to a raw value (V4), for a side or a corner too
+    const bound = !!(chip || under || parts?.some(isToken)), read = (text) => {
+      if (!text || choosing || isToken(text)) return { v: choosing && alone ? null : text }; // alone: the only token listed is the one there (V11)
+      if ((now === "Mixed" && /^mixed$/i.test(text)) || (under && /^auto$/i.test(text))) return { v: null };
+      if (bound) return { why: "token", under: under && tokenShort(under.name), among: !chip && parts?.length > 1 && [parts.filter(isToken).length, parts.length, step === "border-radius" ? "corner" : "side", open] }; // Detach is the only way to a raw value (V4), for a side or a corner too
       if (!parts || now !== "Mixed" || !sumOf(text)?.own) return readNumber(text, { now, always: overMixed, ...how });
       const all = parts.map((p) => readNumber(text, { now: p, ...how }));
       return all.find((r) => r.why) || { v: all.every((r) => r.v == null) ? null : all.map((r, i) => r.v ?? parts[i]) };
     };
     // drag: what a drag on its icon or label needs (number-drag.mjs); its token steps through the list its chip opens.
-    numberFields.set(input, { name, read, drag: { step, now, parts, token: chip?.name || null, tokens: () => (kind?.tokens || []).map(([n]) => n), value: (n) => (c[n] || "").trim(), commit, at: [screen, el] } });
+    numberFields.set(input, { name, read, bound, drag: { step, now, parts, token: chip?.name || null, back, alone, tokens: () => (kind?.tokens || []).map(([n]) => n), value: (n) => (c[n] || "").trim(), commit, at: [screen, el] } });
     const chipBtn = chip && h("button", { type: "button", class: chip.own ? "chip" : "chip inherit", "data-ui": "", "data-name": value, "aria-label": `${name}: ${value}, token`, "aria-haspopup": "dialog", onkeydown: chipKeys,
       onclick: (e) => { e.preventDefault(); openTokens(e.currentTarget.closest(".fld"), e.currentTarget); } }, value);
-    const choose = !chip && !off && kind?.choose && kind.tokens.length;
+    const choose = !chip && !under && !off && kind?.choose && kind.tokens.length;
     // Detach leaves the keyboard in the field, now typeable, its value selected to be typed over (ux spec item 3).
-    const slot = chip && detach ? detachBtn(() => { keepFocus = { css: `.fld[data-field="${CSS.escape(name)}"] input[data-key="${CSS.escape(key)}"]`, until: Date.now() + 2500 }; detach(); })
+    const slot = (chip || under) && detach ? detachBtn(() => { keepFocus = { css: `.fld[data-field="${CSS.escape(name)}"] input[data-key="${CSS.escape(key)}"]`, until: Date.now() + 2500 }; detach(); })
       : choose ? slotBtn("choose", (b) => openTokens(b.closest(".fld"), b)) : null;
-    const field = h("label", { class: off ? "fld off" : "fld", title, "data-field": name },
+    const field = h("label", { class: off ? "fld off" : "fld", title, "data-field": name, "data-under": under?.name },
       lead && h("span", { class: "lead" }, ICONS[lead] ? icon(lead, { size: 12 }) : lead), chipBtn, input, unit && h("span", { class: "unit" }, unit), slot, extra);
-    if (kind && chip && !kind.tokens.length) kind = { ...kind, tokens: kind.forToken(chip.name) };
+    if (kind && chip && !kind.tokens.some(([n]) => n === chip.name)) kind = { ...kind, tokens: kind.forToken(chip.name) };
     if (kind) tokenFields.set(field, { ...kind, current: chip?.name || null, canChoose: !off && !!kind.choose && kind.tokens.length > 0, choose: (b) => openTokens(field, b) });
     return field;
   };
@@ -8696,10 +9158,10 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
   /** A colour: its swatch (which opens Baker's colour picker), its token's name or its hex, how opaque it is. `value` is what
    *  is set or in force; `token` the token the classes use for it where nothing is set here (chipOf); `pick` names the row
    *  for the picker, which finds it again after every redraw. `set(css, label)` writes it, one undo step. */
-  const colorRow = (name, prop, { value, set, remove = null, token = null, pick = name, live = null }) => {
+  const colorRow = (name, prop, { value, set, remove = null, token = null, pick = name, live = null, given = null }) => { // given: { from }, the class whose value it is, when that is not the layer’s own
     // A token made see-through is written color-mix(in srgb, var(--x) N%, transparent): it reads back as the chip and N%.
     const mixed = /^color-mix\(\s*in\s+srgb\s*,\s*var\(\s*(--[\w-]+)\s*\)\s+([\d.]+)%\s*,\s*transparent\s*\)$/i.exec(String(value || "").trim());
-    const own = tokenIn(value) || mixed?.[1] || null, bound = own ? { name: own, own: true, from: null } : token, tok = bound?.name || null;
+    const own = tokenIn(value) || mixed?.[1] || null, bound = own ? { name: own, own: !given, from: given?.from || null } : token, tok = bound?.name || null;
     const base = own ? normColor(c[own]) : normColor(value), parsed = parseColor(base);
     const norm = parsed && mixed ? cssColor(parsed.rgb, parsed.a * Math.min(1, Number(mixed[2]) / 100)) : base;
     const hex = hexOf(norm || ""), alpha = Number(dec(alphaOf(norm) * 100)), shownAlpha = `${fmt(alpha)}%`, HEX = hex.slice(1).toUpperCase();
@@ -8763,6 +9225,11 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
   // A text layer, as Figma has one: text and nothing that draws a box. Its fill is the colour of its text.
   const textLayer = ownText && ![...el.children].some((k) => !/^(b|i|em|strong|small|br|span|a|code|sup|sub|mark|s|u)$/.test(k.localName) || k.children.length) && clear(c["background-color"]) && !drawnSides(c).length;
   const parent = look?.parent || "none", abs = /absolute|fixed/.test(look?.position || c.position || ""), out = [];
+  /** Whether its width or height is what sizes it, so the field shows its token (V3; panel-size-token-ux.md, 2026-12-26): not where the layer grows
+   *  or starts from a basis in its parent's layout (what size()'s holds() would write), nor on one in a line, whose content sizes it: a size
+   *  set there still answers in px, so its display is asked. A picture, a field and the like take theirs in a line too. */
+  const inLine = c.display === "inline" && !/^(img|svg|video|audio|canvas|iframe|object|embed|input|select|textarea|button)$/.test(el.localName);
+  const sizesIt = (dim) => { if (inLine) return false; const basis = String(c["flex-basis"] || "auto").trim(); return /px$/.test(c[dim] || "") && !(parent === (dim === "width" ? "row" : "column") && (num(c["flex-grow"]) > 0 || (basis !== "auto" && basis !== "content"))); };
 
   // ── Position (B3, owner, 2026-12-24): placed by its parent it is one line, its X and Y words in the header; Absolute, the fields under
   // it. Its two buttons are in the header both ways, so Absolute and back is two presses in one place (L1).
@@ -8776,9 +9243,19 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
     const placeV = (ny, how = cV) => sideV(ny, how, cV, ph, hh);
     const why = parent === "row" || parent === "column" || parent === "grid" ? "Its parent’s auto layout places it" : "It follows its parent’s flow. Use Absolute position to place it freely.";
     const placed = !abs || !!opts.placed; // opts.placed: one of the layers selected with it is placed by its parent
+    // Held by both sides already, a move writes the sides alone: a size set here, by a class or by a token stays (V4, F6). Only choosing
+    // "Left and right" or "Top and bottom" writes the size (holdX, holdY).
+    const writeAt = (label, { width, height, ...ch }) => write(label, ch);
+    // A side it is held by that is a token of the system's, whole: X and Y show the left or top one first (V4), and Detach takes them all.
+    // The align buttons and the constraints, which would write px over any of them, write nothing and say the canvas's words (F6). The
+    // canvas (move.js freePlan) refuses more: a var() of no token of the system's, and an expression with a token in it.
+    const tokenOn = (how, a, b) => { const on = (!abs ? [] : how === "end" ? [b] : how === "both" ? [a, b] : [a]).map((side) => ({ ...chipOf(side, inline(side)), side })).filter((x) => x.name); return on.length ? { ...on[0], sides: on.map((x) => x.side), title: `${chipTitle(on[0])} · ${on[0].side} side` } : null; };
+    const tX = tokenOn(cH, "left", "right"), tY = tokenOn(cV, "top", "bottom");
+    const unless = (chip, axis, run) => (label, changes) => { if (!chip) return run(label, changes); notify(MOVE_WORDS.token(axis, tokenShort(chip.name))); renderRight(); };
+    const alignX = unless(tX, "X", writeAt), alignY = unless(tY, "Y", writeAt), holdX = unless(tX, "X", write), holdY = unless(tY, "Y", write);
     const alignment = () => h("div", { class: "g" },
-      seg("Align horizontally", [["Align left", "al-left", false, () => write("Align left", placeH(0, cH === "end" ? "start" : cH))], ["Align horizontal centres", "al-hcenter", false, () => write("Align centre", placeH((pw - w) / 2, cH === "both" ? "both" : "center"))], ["Align right", "al-right", false, () => write("Align right", placeH(pw - w, cH === "start" ? "end" : cH))]]),
-      seg("Align vertically", [["Align top", "al-top", false, () => write("Align top", placeV(0, cV === "end" ? "start" : cV))], ["Align vertical centres", "al-vcenter", false, () => write("Align middle", placeV((ph - hh) / 2, cV === "both" ? "both" : "center"))], ["Align bottom", "al-bottom", false, () => write("Align bottom", placeV(ph - hh, cV === "start" ? "end" : cV))]]), null);
+      seg("Align horizontally", [["Align left", "al-left", false, () => alignX("Align left", placeH(0, cH === "end" ? "start" : cH))], ["Align horizontal centres", "al-hcenter", false, () => alignX("Align centre", placeH((pw - w) / 2, cH === "both" ? "both" : "center"))], ["Align right", "al-right", false, () => alignX("Align right", placeH(pw - w, cH === "start" ? "end" : cH))]]),
+      seg("Align vertically", [["Align top", "al-top", false, () => alignY("Align top", placeV(0, cV === "end" ? "start" : cV))], ["Align vertical centres", "al-vcenter", false, () => alignY("Align middle", placeV((ph - hh) / 2, cV === "both" ? "both" : "center"))], ["Align bottom", "al-bottom", false, () => alignY("Align bottom", placeV(ph - hh, cV === "start" ? "end" : cV))]]), null);
     // The Absolute toggle in two parts (C13, L1). measureAbs: the frame measures the box as Absolute once, when it is pressed (never on
     // inspect, C8). writeAbs: the write, one edit. Apart so that several layers are measured first and written together, one step
     // (V8, mergePart). While a layer's measure is pending, another press on it is the same press: it writes once (absPending).
@@ -8799,14 +9276,49 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
       const target = scr?.doc.contains(el) ? el : scr && lid ? scr.doc.querySelector(`[${LAYER}="${lid}"]`) : null, host = target?.parentElement;
       if (!target || !host) return void notify(ABS_GONE);
       const fresh = target === el && scr === screen ? m : null;
+      const own = declarations(target.getAttribute("style") || ""), ownOf = (prop) => own.findLast(([p]) => p === prop)?.[1] || "", tokenOf = (prop) => chipOf(prop, ownOf(prop));
+      // Offset by a right or a bottom (relative), it would be held from both sides once Absolute: that side goes to auto, and the box is the one
+      // measured without it. Not measured: what its style in force says, but for a side that only answers the other one's own offset.
+      const set = (side) => !!ownOf(side) && ownOf(side) !== "auto", other = { right: "left", bottom: "top" };
+      const offset = (side) => (fresh ? !!fresh[side] : set(side) || !!tokenOf(side) || (/px$|%$/.test(c[side] || "") && !(set(other[side]) && !own.some(([p]) => p === "inset") && num(c[side]) + num(c[other[side]]) === 0)));
+      const box = fresh?.free ? { ...fresh, ...fresh.free } : fresh;
       // The box is kept: a width or height only where it would move without it (move.js holdsBox); on an instance each is a size
       // override (C24, spec §2). No measure: 6035947's rule.
       // A hugging axis keeps hugging (Q1): nothing, or width max-content, a keyword written as it is.
-      const keep = holdsBox({ instance: target.hasAttribute(INSTANCE), sizeW: look?.sizeW, sizeH: look?.sizeH, w: fresh ? fresh.w : w, h: fresh ? fresh.h : hh, bx: look?.bx, by: look?.by, absW: fresh?.absW, absH: fresh?.absH, mcW: fresh?.mcW, mcH: fresh?.mcH });
+      const keep = holdsBox({ instance: target.hasAttribute(INSTANCE), sizeW: look?.sizeW, sizeH: look?.sizeH, w: box ? box.w : w, h: box ? box.h : hh, bx: look?.bx, by: look?.by, absW: box?.absW, absH: box?.absH, mcW: box?.mcW, mcH: box?.mcH });
+      // A height that hugs never takes px: at the width the layer ends with, its content gives it. fit-content where something else may have moved
+      // it, for the content's height at another width was the same: a height in %, which had no effect in its parent and has one now.
+      const tall = keep.height == null ? null : look?.sizeH !== "hug" ? `${dec(keep.height)}px` : !set("height") && Math.abs(box.absH - box.mcH) > 0.5 ? null : "fit-content";
+      const css = { position: "absolute", left: `${x}px`, top: `${y}px`, ...(offset("right") ? { right: "auto" } : {}), ...(offset("bottom") ? { bottom: "auto" } : {}), ...(keep.width != null ? { width: typeof keep.width === "string" ? keep.width : `${dec(keep.width)}px` } : {}), ...(tall != null ? { height: tall } : {}) };
+      // A token that sizes it (its field shows the chip) stays: the layer takes its size, said
+      // when it isn't the one drawn. One that wasn't in use would size it now: the drawn box is kept (C13), the token goes, and that is said.
+      const sizes = [], unused = [], sides = [];
+      for (const [prop, field, was, now, edge] of [["width", "Width", box ? box.w : w, box?.absW, look?.bx], ["height", "Height", box ? box.h : hh, box?.absH, look?.by]]) {
+        const t = tokenOf(prop), token = t && tokenShort(t.name); if (!t) continue;
+        if (sizesIt(prop)) { delete css[prop]; sizes.push({ field, token, was, now }); continue; }
+        // It hugged, an inline layer always: it goes on hugging, unless its content was squeezed.
+        const W = prop === "width", hugs = (W ? look?.sizeW : look?.sizeH) === "hug" || inLine;
+        css[prop] = hugs && (!W || (box && Math.abs(box.mcW - was) <= 0.5)) ? (W ? "max-content" : "fit-content") : css[prop] ?? `${dec(Math.max(0, was - (edge || 0)))}px`;
+        unused.push({ field, token, was, own: t.own });
+      }
+      // A left or top token stays only where it draws the layer in the same place, so not a %; else its number, and for a right or bottom one that
+      // moved it. In flow without an offset none is in use, and a right or bottom isn't where the left or top is set too: gone, and said.
+      const loose = [];
+      for (const [prop, end, field, now] of [["left", "right", "X", x], ["top", "bottom", "Y", y]]) {
+        const t = tokenOf(prop), e = css[end] && tokenOf(end), moves = (look?.position || "static") !== "static";
+        const first = () => !!t || (ownOf(prop) && ownOf(prop) !== "auto") || (/px$/.test(c[prop] || "") && Math.abs(num(c[prop]) + num(c[end])) > 0.5); // auto beside a set side reads as that side the other way
+        const gone = (chip, used) => (used ? sides.push({ field, token: tokenShort(chip.name), now }) : loose.push({ field, token: tokenShort(chip.name), was: now, own: chip.own }));
+        if (t && /^-?[\d.]+px$/.test(c[prop] || "") && !/%/.test(c[t.name] || "%") && Math.abs(num(c[prop]) - now) <= 0.5) delete css[prop]; else if (t) gone(t, moves);
+        if (e) gone(e, moves && !first());
+      }
+      const before = state.done;
+      if (look?.parentPosition === "static") state.placed = { how: "set", put: [target] }; // written on the layer around it: said of that one (§3a)
       edit(scr, look?.parentPosition === "static" ? host : target, `${layer.name} absolute position`, () => {
         if (look?.parentPosition === "static") restyle(host, { position: "relative" });
-        restyle(target, { position: "absolute", left: `${x}px`, top: `${y}px`, ...(keep.width != null ? { width: typeof keep.width === "string" ? keep.width : `${dec(keep.width)}px` } : {}), ...(keep.height != null ? { height: `${dec(keep.height)}px` } : {}) });
+        restyle(target, css);
       });
+      if (state.done === before) return;
+      if (placing) placing.push({ sizes, unused, sides, loose }); else sayPlaced([{ sizes, unused, sides, loose }]); // several: once for them all (mergePart)
     };
     const absButton = (b) => (absActs.set(b, { pending: () => absPending.has(el), measure: measureAbs, write: writeAbs }), b); // for several layers (mergePart)
     const free = async () => {
@@ -8821,17 +9333,23 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
     const place = (label, v, side, other, how, placeAt) => {
       const t = typedNumber(v);
       if (!t) return v && notNumber(v);
-      if (!t.unit || t.unit === "px") return write(label, placeAt(t.n));
+      if (!t.unit || t.unit === "px") return writeAt(label, placeAt(t.n));
       write(label, { [side]: `${t.n}${t.unit}`, ...(how === "end" ? { [other]: "auto" } : {}) });
     };
+    // Its token swapped changes that side alone; dragged on the right or bottom side it goes the other way, so the layer follows the hand.
+    // No Choose token on a side yet (panel-size-token-ux.md §7).
+    const bound = (axis, chip, commit) => (!chip ? { commit } : { chip, kind: kindOf(axis, "spacing", "length", false), back: /^(right|bottom)$/.test(chip.side), detach: () => write(`Detach ${axis}`, Object.fromEntries(chip.sides.map((s) => [s, c[s]]))), commit: (v) => (isToken(v) ? write(axis, { [chip.side]: asToken(v) }) : commit(v)) });
     const body = [];
     if (!placed) {
       body.push(lbl("Alignment"), alignment(),
-        g(fld({ name: "X", lead: "X", key: "x", value: fmt(x), title: "From the left of its parent", step: "left", commit: (v) => place("X", v, "left", "right", cH, placeH) }),
-          fld({ name: "Y", lead: "Y", key: "y", value: fmt(y), title: "From the top of its parent", step: "top", commit: (v) => place("Y", v, "top", "bottom", cV, placeV) }), null));
+        g(fld({ name: "X", lead: "X", key: "x", value: fmt(x), title: "From the left of its parent", step: "left", ...bound("X", tX, (v) => place("X", v, "left", "right", cH, placeH)) }),
+          fld({ name: "Y", lead: "Y", key: "y", value: fmt(y), title: "From the top of its parent", step: "top", ...bound("Y", tY, (v) => place("Y", v, "top", "bottom", cV, placeV)) }), null));
       const H = [["start", "Left"], ["end", "Right"], ["both", "Left and right"], ["center", "Center"]], V = [["start", "Top"], ["end", "Bottom"], ["both", "Top and bottom"], ["center", "Center"]];
       const pick = (name, options, now, run) => { const s = h("select", { "aria-label": name, onchange: (e) => run(e.target.value) }, ...options.map(([v, t]) => h("option", { value: v }, t))); s.value = now; return h("label", { class: "fld pick", "data-field": name }, h("span", { class: "lead" }, icon(name.endsWith("horizontal") ? "width" : "height", { size: 12 })), s); };
-      const setH = (how) => write("Horizontal constraint", placeH(x, how)), setV = (how) => write("Vertical constraint", placeV(y, how));
+      // Held by both sides, its size is theirs to set: a token there goes, as a plain choice drops one, and that is said, once for several layers (together).
+      const freed = (how, dim, run) => { const token = how === "both" && chipOf(dim, inline(dim)), was = state.done; run(); if (!token || state.done === was) return;
+        const words = `${dim === "width" ? "Width" : "Height"} was the token ${tokenShort(token.name)}; its ${dim === "width" ? "left and right" : "top and bottom"} sides set it now.`; if (batch) (batch.freed ||= []).push(words); else notify(words); };
+      const setH = (how) => freed(how, "width", () => holdX("Horizontal constraint", placeH(x, how))), setV = (how) => freed(how, "height", () => holdY("Vertical constraint", placeV(y, how)));
       const tick = (side, on, run) => h("button", { type: "button", class: `tick ${side}`, "aria-label": `Constrain to the ${side}`, "aria-pressed": String(on), onclick: run });
       body.push(lbl("Constraints"), h("div", { class: "g cons" },
         h("div", { class: "stack" }, pick("Constraint horizontal", H, cH, setH), pick("Constraint vertical", V, cV, setV)),
@@ -8844,10 +9362,16 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
     const scaled = (nx, ny) => (nx === 1 && ny === 1 ? "" : `${nx} ${ny}`);
     // Rotation in degrees ("12,5" is 12.5°); 0 or empty takes it away; another angle CSS knows ("0.25turn") is written as typed.
     const rotateTo = (v) => { const t = typedNumber(v); if (!v || (t && !t.unit && !t.n) || (t?.unit === "deg" && !t.n)) return write("Rotation", { rotate: "" }); if (t && (!t.unit || t.unit === "deg")) return write("Rotation", { rotate: `${dec(t.n)}deg` }); if (CSS.supports("rotate", v)) return write("Rotation", { rotate: v }); notNumber(v); };
+    // Turned or flipped over a token, nothing is written and the way out is said: Detach is in the Rotation field; a scale has no field, so its
+    // toast has the button. Over several layers each one left is counted (together).
+    const turnChip = chipOf("rotate", inline("rotate")), flipChip = chipOf("scale", inline("scale"));
+    const turnHeld = (text, action = null) => { if (batch) batch.held = (batch.held || 0) + 1; else notify(text, null, action); };
+    const quarter = () => (turnChip ? turnHeld(`Rotation is the token ${tokenShort(turnChip.name)}. Detach it to rotate the layer.`) : write("Rotation", { rotate: Number(dec((deg + 90) % 360)) ? `${dec((deg + 90) % 360)}deg` : "" }));
+    const flip = (nx, ny) => (flipChip ? turnHeld(`Scale is the token ${tokenShort(flipChip.name)}. Detach it to flip the layer.`, detachAction(screen, el, layer.name, "Scale", [{ prop: "scale", token: flipChip.name }])) : write("Flip", { scale: scaled(nx, ny) }));
     // The row is shown by its button, and by itself while the layer is turned or flipped; brought back upright in it, it stays.
     const turned = isTurned(c) || !!opts.turned, open = turned || openParts.has("rotation") || turnKept.has(el), byRow = (run) => (v) => { turnKept.add(el); run(v); }; // opts.turned: one of the layers selected with it is
-    if (open) body.push(g(fld({ name: "Rotation", lead: "angle", key: "rotate", value: `${fmt(deg)}°`, step: "rotate", commit: byRow(rotateTo) }),
-      h("div", { class: "seg" }, ...[["Rotate 90°", "rotate", () => write("Rotation", { rotate: Number(dec((deg + 90) % 360)) ? `${dec((deg + 90) % 360)}deg` : "" })], ["Flip horizontal", "flip-h", () => write("Flip", { scale: scaled(-sx, sy) })], ["Flip vertical", "flip-v", () => write("Flip", { scale: scaled(sx, -sy) })]]
+    if (open) body.push(g(fld({ name: "Rotation", lead: "angle", key: "rotate", value: `${fmt(deg)}°`, step: "rotate", commit: byRow(rotateTo), ...loneToken("rotation", "rotate", fmt) }),
+      h("div", { class: "seg" }, ...[["Rotate 90°", "rotate", quarter], ["Flip horizontal", "flip-h", () => flip(-sx, sy)], ["Flip vertical", "flip-v", () => flip(sx, -sy)]]
         .map(([label, glyph, run]) => h("button", { type: "button", "aria-label": label, title: label, onclick: byRow(run) }, icon(glyph, { size: 14 })))), null));
     const sec = part("Position", { tools: [
       placed && h("span", { class: "xy", title: why }, `X ${fmt(x)} · Y ${fmt(y)}`),
@@ -8858,7 +9382,7 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
     const at = { left: () => placeH, hcenter: () => placeH, right: () => placeH, top: () => placeV, vcenter: () => placeV, bottom: () => placeV };
     const how = { left: cH === "end" ? "start" : cH, hcenter: cH === "both" ? "both" : "center", right: cH === "start" ? "end" : cH, top: cV === "end" ? "start" : cV, vcenter: cV === "both" ? "both" : "center", bottom: cV === "start" ? "end" : cV };
     const said = { left: "Align left", hcenter: "Align centre", right: "Align right", top: "Align top", vcenter: "Align middle", bottom: "Align bottom" };
-    partActs.set(sec, { xy: [fmt(x), fmt(y)], align: (kind, n) => write(said[kind], at[kind]()(n, how[kind])) });
+    partActs.set(sec, { xy: [fmt(x), fmt(y)], align: (kind, n) => (/^(left|hcenter|right)$/.test(kind) ? alignX : alignY)(said[kind], at[kind]()(n, how[kind])) });
     out.push(sec);
   }
 
@@ -8897,7 +9421,15 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
     };
     // Resizing, as Figma says it: Fixed, Hug contents, Fill container.
     const size = (axis) => {
-      const W = axis === "W", dim = W ? "width" : "height", now = round(W ? look?.w ?? 0 : look?.h ?? 0), mode = (W ? look?.sizeW : look?.sizeH) || "fixed";
+      const W = axis === "W", dim = W ? "width" : "height", now = round(W ? look?.w ?? 0 : look?.h ?? 0);
+      const idle = sizesIt(dim) ? null : chipOf(dim, inline(dim)), mode = idle && inLine ? "hug" : (W ? look?.sizeW : look?.sizeH) || "fixed"; // idle: a token there that isn't in use
+      /** What is written over the layer's own token that isn't in use takes it away: said, for no chip showed it (V4, F6), unless it is that token again,
+       *  in use now. Several layers: once for them all (together). */
+      const saysGone = (run) => {
+        const before = state.done; run();
+        if (!idle?.own || choosing || state.done === before || tokenIn(declarations(el.getAttribute("style") || "").findLast(([p]) => p === dim)?.[1]) === idle.name) return;
+        const name = tokenShort(idle.name); if (batch) (batch.gone ||= []).push(name); else notify(goneSizeWords([name]));
+      };
       const main = (parent === "row" && W) || (parent === "column" && !W), grows = num(c["flex-grow"]) > 0;
       // The field shows the box as drawn, its padding and border in it. A layer that sizes its content box (no
       // box-sizing: border-box) is written that much smaller, so the size typed is the size it becomes.
@@ -8924,21 +9456,26 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
       // The menu says the mode in full and, under a hairline, adds or removes a minimum and a maximum, as Figma's W and H
       // menus do (2026-12-04). Those two run and the select goes back to the mode: they are actions, not modes.
       const word = W ? "width" : "height", has = (k) => limited(`${k}-${dim}`);
-      const modes = h("select", { class: "mode", "aria-label": `${W ? "Width" : "Height"} resizing`, onchange: (e) => { const v = e.target.value; e.target.value = mode; if (v === "min" || v === "max") return limit(`${v}-${dim}`, now - frame); to(v); } },
+      const rules = sizesIt(dim), chip = rules ? chipOf(dim, inline(dim)) : null, sizing = { fixed: "fixed", hug: "hugs its contents", fill: "fills its parent" }[mode];
+      const modes = h("select", { class: "mode", "aria-label": `${W ? "Width" : "Height"} resizing`, onchange: (e) => { const v = e.target.value; e.target.value = mode; if (v === "min" || v === "max") return limit(`${v}-${dim}`, now - frame); if (!chip || v !== mode) saysGone(() => to(v)); } }, // Fixed again leaves a token as it is (V11)
         h("option", { value: "fixed", "data-menu": `Fixed ${word}` }, `Fixed ${word}`), h("option", { value: "hug", "data-menu": "Hug contents" }, "Hug contents"), h("option", { value: "fill", "data-menu": "Fill container", disabled: parent === "none" || abs }, "Fill container"),
         h("hr"), h("option", { value: "min" }, has("min") ? `Clear min ${word}` : `Add min ${word}…`), h("option", { value: "max" }, has("max") ? `Clear max ${word}` : `Add max ${word}…`));
       modes.value = mode;
       // The mode is a quiet word at the field's end, "Fixed", "Hug" or "Fill"; pointed at or focused, a chevron takes its
       // place, and the value never moves. The select lies over the word, unseen: a press on the word or the chevron
-      // is a press on it, and it keeps the keys, the name and the value ("Width resizing", "Hug contents").
-      const trail = h("span", { class: "size" }, h("span", { class: "word", "aria-hidden": "true" }, { fixed: "Fixed", hug: "Hug", fill: "Fill" }[mode]), icon("chevron-down", { size: 12 }), modes);
+      // is a press on it, and it keeps the keys, the name and the value ("Width resizing", "Hug contents"). Pointed at, Choose token lies
+      // over the word's start: a press there is on that button, and the menu is the chevron's.
+      // With a token bound the word gives way to the token's name, its chevron over the chip's end as Gap's is; false: the word stays beside it.
+      const WORD_GIVES_WAY = true;
+      const trail = h("span", { class: chip && WORD_GIVES_WAY ? "size gives" : "size" }, h("span", { class: "word", "aria-hidden": "true" }, { fixed: "Fixed", hug: "Hug", fill: "Fill" }[mode]), icon("chevron-down", { size: 12 }), modes);
       // Empty removes the declaration (the layer goes back to its classes); pixels are fixed; another unit ("50%", "2rem")
-      // is written as typed; a keyword or a token as written, if CSS takes it.
-      const typed = (v) => { const t = typedNumber(v); return v === "" ? write(W ? "Width" : "Height", { [dim]: "" }) : t ? to("fixed", !t.unit || t.unit === "px" ? t.n : `${t.n}${t.unit}`) : write(W ? "Width" : "Height", { [dim]: asToken(v) }); };
+      // is written as typed; a keyword as written, if CSS takes it; a token too, held as Fixed is, or a layer that grows would not take it (F7).
+      const typed = (v) => saysGone(() => { const t = typedNumber(v); return v === "" ? write(W ? "Width" : "Height", { [dim]: "" }) : t ? to("fixed", !t.unit || t.unit === "px" ? t.n : `${t.n}${t.unit}`) : isToken(v) ? to("fixed", asToken(v)) : write(W ? "Width" : "Height", { [dim]: v }); });
       // Set here as a length in pixels (Fixed), the field says what is set, by the number rule, as Figma does: 143.39 typed
       // shows 143.39, not the drawn box snapped to 1/64 px (143.38). Hug, Fill or nothing set: the box as measured (2026-12-04).
       const set = mode === "fixed" ? /^(-?\d*\.?\d+)px$/.exec(inline(dim).trim()) : null, shown = set ? Number(set[1]) + frame : now;
-      return fld({ name: W ? "Width" : "Height", lead: axis, key: dim, value: fmt(shown), title: `${W ? "Width" : "Height"} · ${{ fixed: "fixed", hug: "hugs its contents", fill: "fills its parent" }[mode]}`, commit: typed, extra: trail });
+      return fld({ name: W ? "Width" : "Height", lead: axis, key: dim, value: fmt(shown), title: rules && !chip && /\b(var|calc|min|max|clamp|env)\(/i.test(inline(dim)) ? EXPRESSION : `${W ? "Width" : "Height"} · ${sizing}`, commit: typed, extra: trail,
+        kind: kindOf(word, "spacing", "length", !inLine && /px$/.test(c[dim] || "")), chip: chip && { ...chip, title: `${chipTitle(chip)} · ${sizing}` }, detach: () => write(`Detach ${word}`, { [dim]: c[dim] }) });
     };
     // No label over W and H: their letters say it, and the row is a group by its name (B3).
     const sizes = g(size("W"), size("H"), null); sizes.setAttribute("role", "group"); sizes.setAttribute("aria-label", "Size");
@@ -8968,19 +9505,19 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
         cells.push(h("button", { type: "button", class: on ? "on" : "", "data-line": String(line), "aria-label": label, title: label.replace(/^Align /, "").replace(/^./, (x) => x.toUpperCase()), "aria-pressed": String(on),
           onclick: () => write("Alignment", spread ? { "align-items": A[line] } : row ? { "justify-content": A[k], "align-items": A[r] } : { "justify-content": A[r], "align-items": A[k] }) }, glyph));
       }
-      const gapProp = row ? "column-gap" : "row-gap", gapNow = inline("gap") || inline(gapProp);
+      const gapProp = row ? "column-gap" : "row-gap", G = gapOf(gapProp);
       // Auto off, by the menu or by a gap typed over Auto (ux review, step 1): back to the layer's own justify-content from
       // before the toggle turned Auto on (none: the classes' again), else flex-start, which ends a spread of the classes or
       // one written on the layer before.
       const autoOff = () => { const own = inline("justify-content"), was = beforeAuto.get(el); beforeAuto.delete(el); return was != null && /^space-between$/.test(own.trim()) ? was : "flex-start"; };
       // In Auto the field reads Auto, as Figma's gap, and takes a number like its neighbours: the number ends Auto, one step.
       // "Auto", nothing, or Auto left as it was, writes nothing.
-      const gap = fld({ name: "Gap", lead: row ? "gap" : "gap-v", key: "gap", value: spread ? "Auto" : len(gapNow), placeholder: /^\d/.test(c[gapProp] || "") ? fmt(c[gapProp]) : "0", kind: kindOf("gap", "spacing"),
-        chip: spread ? null : chipOf(gapProp, gapNow), detach: () => write("Detach gap", inline("gap") ? { gap: c[gapProp] } : { [gapProp]: c[gapProp] }),
+      const gap = fld({ name: "Gap", lead: row ? "gap" : "gap-v", key: "gap", value: spread ? "Auto" : len(G.own), placeholder: /^\d/.test(c[gapProp] || "") ? fmt(c[gapProp]) : "0", kind: kindOf("gap", "spacing"),
+        [spread ? "under" : "chip"]: G.chip, detach: G.detach, // Auto over a token: it reads Auto, and the token waits under it
         commit: (v) => {
-          if (!spread) return write("Gap", { gap: v === "" ? "" : asToken(pixels(v)), [gapProp]: "" });
+          if (!spread) return write("Gap", G.writes(v === "" ? "" : asToken(pixels(v))));
           if (v === "" || /^auto$/i.test(v)) return;
-          write("Gap", { gap: asToken(pixels(v)), [gapProp]: "", "justify-content": autoOff() });
+          write("Gap", { ...G.writes(asToken(pixels(v))), "justify-content": autoOff() });
         },
         // Auto is in the field's menu, as Figma's gap (review 2, 2026-12-04): one row, checked when on; chosen again, it is off.
         // Closed, the menu is its chevron only: the field's value already reads Auto.
@@ -9002,12 +9539,14 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
       body.push(h("div", { class: "g top" }, h("div", {}, lbl("Alignment"), h("div", { class: spread ? "grid9 spread" : "grid9", role: "group", "aria-label": "Alignment", "data-field": "Alignment" }, ...cells)), h("div", {}, lbl("Gap", "Gap"), gap), h("span", {})));
     }
     if (grid && !media) {
-      const count = (v) => (v && v !== "none" ? shorthand(v).length : 0);
+      const G = gapOf("column-gap");
+      const count = (v) => (v && v !== "none" ? shorthand(v).length : 0), many = count(c["grid-template-columns"]) || 1;
       // Columns: a whole number from 1 to 100; anything else leaves them as they are.
       const columns = (v) => { const t = typedNumber(v); if (!t || t.unit || !Number.isInteger(t.n) || t.n < 1 || t.n > 100) return v && notify(`Columns take a whole number from 1 to 100; “${typedNow?.text ?? v}” was not used.`); write("Columns", { "grid-template-columns": `repeat(${t.n}, minmax(0, 1fr))` }); };
-      body.push(g(fld({ name: "Columns", lead: "flow-horizontal", key: "grid-template-columns", value: String(count(c["grid-template-columns"]) || 1), commit: columns }),
-        fld({ name: "Gap", lead: "gap", key: "gap", value: len(inline("gap")), placeholder: /^\d/.test(c["column-gap"] || "") ? fmt(c["column-gap"]) : "0", kind: kindOf("gap", "spacing"),
-          chip: chipOf("column-gap", inline("gap") || inline("column-gap")), detach: () => write("Detach gap", inline("gap") ? { gap: c["column-gap"] } : { "column-gap": c["column-gap"] }), commit: (v) => write("Gap", { gap: v === "" ? "" : asToken(pixels(v)) }) }), null));
+      body.push(g(fld({ name: "Columns", lead: "flow-horizontal", key: "grid-template-columns", value: String(many), commit: columns, // Detach writes the token's own tracks: the px in force would freeze them
+          ...loneToken("columns", "grid-template-columns", () => `${many} column${many === 1 ? "" : "s"}`, (chip) => c[chip.name].trim()) }),
+        fld({ name: "Gap", lead: "gap", key: "gap", value: len(G.own), placeholder: /^\d/.test(c["column-gap"] || "") ? fmt(c["column-gap"]) : "0", kind: kindOf("gap", "spacing"),
+          chip: G.chip, detach: G.detach, commit: (v) => write("Gap", G.writes(v === "" ? "" : asToken(pixels(v)))) }), null));
     }
     // Margin, only when a side isn't 0, set here or by the classes: seen when it is there, never offered (B2; Min and Max's rule). A side
     // changed is written for itself, so what the classes give the others stays theirs; emptied, its declaration goes. On an instance it
@@ -9031,15 +9570,17 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
     })();
     if (boxy) {
       // Padding: across and down; or each side.
-      const now = inline("padding") ? fourSides(inline("padding")) : null, inForce = ["top", "right", "bottom", "left"].map((s) => c[`padding-${s}`] || "0px");
+      // Each side as the layer itself has it, whichever of its declarations says so last; else as its classes do.
+      const own = sidesSet(list, "padding", c), inForce = ["top", "right", "bottom", "left"].map((s) => c[`padding-${s}`] || "0px");
       // Each side's token, as written here or by the classes; a side the classes bind stays bound when another is changed.
-      const chips = ["top", "right", "bottom", "left"].map((k, i) => chipOf(`padding-${k}`, now ? now[i] : inline(`padding-${k}`)));
-      const sides = now || inForce.map((v, i) => (chips[i] ? `var(${chips[i].name})` : v)), setSides = (next, label = "Padding") => write(label, { padding: shortest(next.map((v) => asToken(pixels(String(v).trim())) || "0px")) });
-      const pair = (a, b) => (a === b ? a : "Mixed"), shown = len;
+      const chips = ["top", "right", "bottom", "left"].map((k, i) => chipOf(`padding-${k}`, own[i] || ""));
+      const sides = inForce.map((v, i) => own[i] ?? (chips[i] ? `var(${chips[i].name})` : v));
+      const setSides = (next, label = "Padding") => { const to = next.map((v) => asToken(pixels(String(v).trim())) || "0px"); write(label, paddingWrites(list, [0, 1, 2, 3].filter((i) => !sameLength(to[i], sides[i])), to, c)); };
+      const pair = (a, b) => (sameLength(a, b) ? a : "Mixed"), shown = len;
       const across = pair(sides[3], sides[1]), down = pair(sides[0], sides[2]), each = openParts.has("padding");
       /** The chip of a field that covers some sides: their one token, when they share it. */
       const chipFor = (at) => { const list = at.map((i) => chips[i]); return list.every((x) => x && x.name === list[0].name) ? { ...list[0], own: list.every((x) => x.own) } : null; };
-      const pad = (name, lead, key, value, placeholder, apply, at) => fld({ name, lead, key, value: now ? shown(value) : "", placeholder: shown(placeholder), step: "padding", kind: kindOf("padding", "spacing"), parts: at.map((i) => sides[i]), open: each,
+      const pad = (name, lead, key, value, placeholder, apply, at) => fld({ name, lead, key, value: at.some((i) => own[i] != null) ? shown(value) : "", placeholder: shown(placeholder), step: "padding", kind: kindOf("padding", "spacing"), parts: at.map((i) => sides[i]), open: each,
         chip: chipFor(at), detach: () => setSides(sides.map((v, i) => (at.includes(i) ? inForce[i] : v)), "Detach padding"),
         commit: (v) => v !== "" && apply(...[v].flat()) }); // a side emptied stays as it was: one side cannot be taken out of the shorthand
       body.push(lbl("Padding"), g(
@@ -9061,7 +9602,7 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
   // ── Appearance: opacity and corner radius
   {
     // Opacity as a percent, whether CSS has it as 0.875 or as 87.5%: shown by the number rule, written as typed (87.5 is 0.875).
-    const op = inline("opacity"), percentOf = (v) => { const t = typedNumber(v); return !t ? 100 : t.unit === "%" ? t.n : t.n * 100; }, opNow = percentOf(op || c.opacity || "1");
+    const op = inline("opacity"), percentOf = (v) => { const t = typedNumber(v); return !t ? 100 : t.unit === "%" ? t.n : t.n * 100; }, expr = /\(/.test(op), opNow = percentOf((!expr && op) || c.opacity || "1"); // an expression: the value in force
     const opacityTo = (v) => {
       if (v === "") return op && write("Opacity", { opacity: "" }); // clearing removes the declaration
       const t = typedNumber(v);
@@ -9076,7 +9617,7 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
     const r4own = nowR ? fourSides(nowR) : null, rChips = corners.map((k, i) => chipOf(`border-${k}-radius`, r4own ? r4own[i] : inline(`border-${k}-radius`)));
     const rChip = rChips.every((x) => x && x.name === rChips[0].name) ? { ...rChips[0], own: rChips.every((x) => x.own) } : null;
     const r4 = r4own || radii.map((v, i) => (rChips[i] ? `var(${rChips[i].name})` : v)); // a corner the classes bind stays bound when another is changed
-    const opacityField = fld({ name: "Opacity", lead: "opacity", key: "opacity", value: `${fmt(opNow)}%`, step: "opacity%", commit: opacityTo });
+    const opacityField = fld({ name: "Opacity", lead: "opacity", key: "opacity", value: `${fmt(opNow)}%`, title: expr ? EXPRESSION : "", step: "opacity%", commit: opacityTo, ...loneToken("opacity", "opacity", (v) => `${fmt(percentOf(v))}%`) });
     const body = iconEl ? [h("div", { class: "g labels" }, lbl("Opacity", "Opacity"), h("span", {}), h("span", {})), g(opacityField, null, null)] : [h("div", { class: "g labels" }, lbl("Opacity", "Opacity"), lbl("Corner radius", "Radius"), h("span", {})), g(
       opacityField,
       fld({ name: "Radius", lead: "radius", key: "border-radius", value: rToken ? tokenShort(rToken) : nowR && !/\s/.test(nowR) ? fmt(nowR) : nowR ? "Mixed" : "", placeholder: one ? fmt(radii[0]) : "Mixed", step: "border-radius", kind: kindOf("corner radius", "radius"), parts: r4, open: each,
@@ -9157,9 +9698,12 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
         for (let n = Math.ceil(a / 100) * 100; n <= b; n += 100) if (n >= 100 && n <= 900) has.add(n);
       }
       const weights = [...new Set([...(has.size ? has : Object.keys(WEIGHTS).map(Number)), Number(wNow)])].sort((a, b) => a - b);
-      const weight = h("select", { "aria-label": "Weight", class: wOwn ? "" : "unset", onchange: (e) => write("Weight", { "font-weight": e.target.value === "reset" ? "" : e.target.value }) },
+      // On a token its name is the first row, ticked, as Font's; another weight drops it, a plain choice seen in the field.
+      const wChip = chipOf("font-weight", wOwn), weightName = () => WEIGHTS[wNow] || wNow;
+      const weight = h("select", { "aria-label": "Weight", class: wChip ? (wChip.own ? "token" : "token inherit") : wOwn ? "" : "unset", onchange: (e) => { const v = e.target.value; if (v !== wChip?.name) write("Weight", { "font-weight": v === "reset" ? "" : v.startsWith("--") ? `var(${v})` : v }); } },
+        ...(wChip ? [h("option", { value: wChip.name, "data-menu": tokenShort(wChip.name), "data-hint": weightName() }, tokenShort(wChip.name)), h("hr")] : []),
         ...weights.map((n) => h("option", { value: String(n) }, WEIGHTS[n] || String(n))), ...(wOwn ? [h("hr"), h("option", { value: "reset" }, "Reset weight")] : []));
-      weight.value = wNow;
+      weight.value = wChip?.name || wNow;
       // Font family: the design system's family tokens (--font-*), never Baker's fonts or the Mac's. Closed, the field says the
       // token bound, or else the first family in force; the menu names each token with its first family on the right.
       const famOwn = inline("font-family"), stackNow = String(c["font-family"] || "").trim();
@@ -9181,7 +9725,8 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
       }
       body.push(h("div", { class: "g full" }, familyField, h("span", {})),
         h("div", { class: "g labels" }, lbl("Weight"), lbl("Size", "Font size"), h("span", {})),
-        g(h("label", { class: "fld pick", "data-field": "Weight" }, weight),
+        g(h("label", { class: "fld pick", "data-field": "Weight", title: wChip ? chipTitle(wChip, weightName) : null }, weight,
+            wChip ? detachBtn(() => { keepFocus = { css: '.fld[data-field="Weight"] select', until: Date.now() + 2500 }; write("Detach weight", { "font-weight": c["font-weight"] }); }) : null),
           fld({ name: "Font size", lead: "", key: "font-size", ...shownAs("font-size"), placeholder: fmt(c["font-size"] || ""), step: "font-size", kind: kindOf("font size", "type"),
             chip: chipOf("font-size", inline("font-size")), detach: () => write("Detach font size", { "font-size": c["font-size"] }), commit: (v) => write("Font size", { "font-size": v === "" ? "" : asToken(pixels(v)) }) }), null),
         h("div", { class: "g labels" }, lbl("Line height", "Line height"), lbl("Letter spacing", "Letter spacing"), h("span", {})),
@@ -9272,20 +9817,45 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
     const imageLike = el.localName === "img" || el.localName === "svg" || (!ownText && el.children.length === 1 && el.firstElementChild.localName === "svg");
     const home = textLayer ? "text-shadow" : imageLike ? "filter" : "box-shadow";
     const NAME = { "box-shadow": "box-shadow", "text-shadow": "text-shadow", filter: "filter: drop-shadow()" };
-    const listOf = (prop) => { const own = inline(prop), v = own || (c[prop] && c[prop] !== "none" ? c[prop] : ""); return { own, items: prop === "filter" ? shorthand(v) : splitTop(v, ",").filter(Boolean) }; };
+    const LEN = /^-?(\d*\.?\d+)(px|em|rem)?$/i;
+    // From the classes: a whole token is that token, one effect, as Figma shows an effect style (exact tokens); else each part that is wholly
+    // one of the system's tokens (or one made see-through, as colorRow writes it) is that token, so a change keeps it, and any other part is
+    // as in force. A shadow that can’t be told so is all as in force, and so is everything where the frame can’t say.
+    const MIXED = /^color-mix\(\s*in\s+srgb\s*,\s*var\(\s*(--[\w-]+)\s*\)\s+[\d.]+%\s*,\s*transparent\s*\)$/i;
+    /** One shadow as its class writes it (one), its other parts as they are in force (now); null when they can't be told. */
+    const partly = (one, now) => {
+      const was = now ? shorthand(now) : [], lens = was.filter((p) => LEN.test(p)), colour = was.find((p) => p !== "inset" && !LEN.test(p)); let k = 0, odd = false;
+      const parts = shorthand(one).map((p) => {
+        if (p === "inset") return p;
+        const t = tokenIn(p), length = t ? !normColor(c[t]) : LEN.test(p) || /^(calc|min|max|clamp)\(/i.test(p);
+        if (/^var\(/i.test(p) && !names.has(t)) odd = true; // no token of the system's: a length or a colour, nobody says
+        if (length) { const there = lens[k++]; return t || LEN.test(p) ? p : there; }
+        return t || names.has(MIXED.exec(p)?.[1]) ? p : colour;
+      });
+      return odd || !parts.every(Boolean) ? null : parts.join(" ");
+    };
+    const written = (prop) => {
+      const chip = chipOf(prop, ""), text = named?.values?.[prop]?.text || "", filter = prop === "filter";
+      if (chip) return `var(${chip.name})`;
+      const cut = (v) => (filter ? shorthand(v) : splitTop(v, ",").filter(Boolean)), inside = (v) => (filter ? /^drop-shadow\((.*)\)$/i.exec(v || "")?.[1].trim() : v), items = cut(text), now = cut(c[prop] || "");
+      const out = items.map((x, i) => {
+        if (names.has(tokenIn(x)) || (filter && inside(x) == null && !/^var\(/i.test(x))) return x; // a token of its own, or a filter's other function
+        const one = inside(x), there = items.length === now.length ? inside(now[i]) : null, is = one == null ? null : names.has(tokenIn(one)) ? one : partly(one, there) ?? there;
+        return is && (filter ? `drop-shadow(${is})` : is);
+      });
+      return out.every(Boolean) ? out.join(filter ? " " : ", ") : "";
+    };
+    const listOf = (prop) => { const own = inline(prop), v = own || written(prop) || (c[prop] && c[prop] !== "none" ? c[prop] : ""); return { own, items: prop === "filter" ? shorthand(v) : splitTop(v, ",").filter(Boolean) }; };
     const lists = { "box-shadow": listOf("box-shadow"), "text-shadow": listOf("text-shadow"), filter: listOf("filter") };
-    // A whole box-shadow the classes take from a token is that token, one effect, as Figma shows an effect style (exact tokens).
-    const shadowChip = lists["box-shadow"].own ? null : chipOf("box-shadow", "");
-    if (shadowChip) lists["box-shadow"].items = [`var(${shadowChip.name})`];
     /** One property's list written back whole, inline; emptied, it goes, or is written "none" over what the classes set. */
     const writeList = (prop, items) => write("Effects", { [prop]: items.length ? items.join(prop === "filter" ? " " : ", ") : lists[prop].own ? "" : "none" });
-    const LEN = /^-?(\d*\.?\d+)(px|em|rem)?$/i;
     /** "[inset] x y [blur [spread]] colour", the colour first or last; null when it is anything else (calc(), two var()…). */
     const parse = (text, spread) => {
       const parts = shorthand(text), inset = parts.includes("inset"), rest = parts.filter((p) => p !== "inset");
       const lens = rest.filter((p) => LEN.test(p)), colors = rest.filter((p) => !LEN.test(p));
       if (colors.length > 1 || lens.length < 2 || lens.length > (spread ? 4 : 3) || (colors[0] && !(CSS.supports("color", colors[0]) || /^var\(\s*--[\w.-]+\s*\)$/.test(colors[0])))) return null;
       if (colors[0] && rest.indexOf(colors[0]) !== 0 && rest.indexOf(colors[0]) !== rest.length - 1) return null;
+      if (names.has(tokenIn(colors[0])) && !normColor(c[tokenIn(colors[0])])) return null; // a length's token, not a colour's
       const px = (v) => (/^-?\d*\.?\d+$/.test(v) ? `${v}px` : v);
       return { inset, x: px(lens[0]), y: px(lens[1]), blur: px(lens[2] || "0"), spread: px(lens[3] || "0"), color: colors[0] || "currentcolor" };
     };
@@ -9296,13 +9866,16 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
       if (prop !== "filter") { if (!iconEl) effects.push({ prop, at, text }); return; }
       const m = /^drop-shadow\((.*)\)$/i.exec(text);
       if (m) effects.push({ prop, at, text: m[1].trim() });
+      else if (names.has(tokenIn(text)) && /drop-shadow\(/i.test(c[tokenIn(text)] || "")) effects.push({ prop, at, text, whole: true }); // the token is the drop-shadow() itself
     });
     const shadowTokens = (state.ds.tokens || []).filter((n) => /shadow|elevation/i.test(n) && (c[n] || "").trim()).map((n) => [n, c[n].trim()]);
-    const put = (e, text) => { const items = lists[e.prop].items.slice(); if (text == null) items.splice(e.at, 1); else items[e.at] = e.prop === "filter" ? `drop-shadow(${text})` : text; writeList(e.prop, items); };
+    const put = (e, text) => { const items = lists[e.prop].items.slice(); if (text == null) items.splice(e.at, 1); else items[e.at] = e.prop === "filter" && !e.whole ? `drop-shadow(${text})` : text; writeList(e.prop, items); };
+    /** What a property's list of tokens may hold: a text's shadow takes no spread or inset, a filter only what drop-shadow() takes. */
+    const takenBy = (e) => (e.prop === "box-shadow" ? null : (state.ds.tokens || []).map((t) => [t, (c[t] || "").trim()]).filter(([, v]) => v && (e.whole ? /drop-shadow\(/i.test(v) && CSS.supports("filter", v) : /\s/.test(v) && (e.prop === "filter" ? CSS.supports("filter", `drop-shadow(${v})`) : CSS.supports(e.prop, v)))));
     const body = effects.map((e, i) => {
       // A var() of no system token is an expression, not a token (ux review of step 2, B).
       const raw = tokenIn(e.text), token = raw && (names.has(raw) ? raw : lists[e.prop].items.length === 1 ? usedBy(e.prop) : null);
-      const n = i + 1, spread = e.prop === "box-shadow", s = raw ? null : parse(e.text, spread), own = !!lists[e.prop].own;
+      const n = i + 1, spread = e.prop === "box-shadow", s = raw ? null : parse(e.text, spread), own = !!lists[e.prop].own, from = own ? null : named?.values?.[e.prop]?.from || null;
       const kind = h("select", { "aria-label": `Effect ${n} type`, onchange: (ev) => { if (!s) return; put(e, unparse({ ...s, inset: ev.target.value === "inner" }, spread)); } },
         h("option", { value: "drop" }, "Drop shadow"), h("option", { value: "inner", disabled: !spread, title: spread ? false : "CSS has no inner shadow for text, images and icons" }, "Inner shadow"));
       kind.value = s?.inset ? "inner" : "drop"; kind.disabled = !s;
@@ -9311,7 +9884,7 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
       // gives those no spread or inset that a token may hold.
       const why = s ? NAME[e.prop] : token ? "A token sets this shadow: detach the token to change its type" : EXPRESSION;
       if (!s) kind.title = why;
-      const shadowKind = kindOf("shadows", "shadow", "shadow", spread);
+      const shadowKind = kindOf("shadows", "shadow", "shadow", spread, takenBy(e));
       const typeField = h("label", { class: "fld pick", "data-field": `Effect ${n}`, title: why }, h("span", { class: "lead" }, icon("effect", { size: 12 })), kind);
       if (s && shadowKind.tokens.length && spread) { // a shadow of its own: Choose token in its type field, written through a hidden input as typed
         typeField.append(h("input", { type: "text", hidden: true, "aria-label": `Effect ${n} token`, "data-key": `effect-${i}`, onchange: (ev) => { const v = ev.target.value.trim(); if (v) put(e, asToken(v)); } }),
@@ -9320,9 +9893,9 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
       }
       const rows = [h("div", { class: "g full" }, typeField, ico(`Remove effect ${n}`, "minus", () => put(e, null)))];
       if (!s) { // a token is the value; what does not read as one shadow is an expression, shown so, and Inspect has it
-        const chip = token ? (shadowChip && e.prop === "box-shadow" ? shadowChip : { name: token, own: true, from: null }) : null;
+        const chip = token ? { name: token, own, from } : null;
         const value = fld({ name: `Effect ${n} value`, key: `effect-${i}`, value: token ? tokenShort(token) : "Expression", title: token ? NAME[e.prop] : EXPRESSION, kind: shadowKind,
-          chip: chip && { ...chip, title: chipTitle(chip, shadowWords) }, detach: () => { const items = lists[e.prop].items; put(e, items.length === 1 ? c[e.prop] : (c[token] || "").trim()); },
+          chip: chip && { ...chip, title: chipTitle(chip, shadowWords) }, detach: () => { const now = lists[e.prop].items.length === 1 ? c[e.prop] : (c[token] || "").trim(); put(e, e.whole ? now : /^drop-shadow\((.*)\)$/i.exec(now)?.[1].trim() ?? now); },
           commit: (v) => put(e, v === "" ? null : asToken(v)) });
         if (!chip) { const input = value.querySelector("input"); input.readOnly = true; input.classList.add("expr"); }
         rows.push(h("div", { class: "g full" }, value, h("span", {})));
@@ -9334,8 +9907,8 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
       rows.push(g(num1("X", "x", "X", "shadow-x"), num1("Y", "y", "Y", "shadow-y"), null),
         h("div", { class: "g labels" }, lbl("Blur", `Effect ${n} blur`), lbl("Spread", `Effect ${n} spread`), h("span", {})),
         g(num1("blur", "blur", "", "shadow-blur"), spread ? num1("spread", "spread", "", "shadow-spread") : fld({ name: `Effect ${n} spread`, key: `effect-${i}-spread`, value: "0", off: true, title: "Text, image and icon shadows have no spread in CSS", commit: () => {} }), null),
-        // The colour row is the panel's colour control (step 3 gives it Baker's own picker).
-        colorRow(`Effect ${n}`, e.prop, { value: s.color, set: (v) => put(e, unparse({ ...s, color: v }, spread)),
+        // The colour row is the panel's colour control (step 3 gives it Baker's own picker). A class's token for it is its chip, dimmed.
+        colorRow(`Effect ${n}`, e.prop, { value: s.color, given: own ? null : { from }, set: (v) => put(e, unparse({ ...s, color: v }, spread)),
           live: (v) => { const items = lists[e.prop].items.slice(), one = unparse({ ...s, color: v }, spread); items[e.at] = e.prop === "filter" ? `drop-shadow(${one})` : one; return [[el, e.prop, items.join(e.prop === "filter" ? " " : ", ")]]; } }));
       return h("div", { class: "effect" }, ...rows);
     });
@@ -9347,17 +9920,18 @@ function designParts(screen, el, layer, computed, look, faces = [], named = null
     // on a text is its text-shadow (no spread, no inset), on an image a drop-shadow(); a token shadow goes only to a box. A
     // filter's other functions stay.
     const putList = (list) => {
-      const mine = list.map((e) => { if (e.prop === home) return e.text; const sh = parse(e.text, e.prop === "box-shadow"); return sh ? unparse({ ...sh, inset: home === "box-shadow" && sh.inset }, home === "box-shadow") : null; }).filter(Boolean);
+      const wrap = (t) => (home === "filter" ? `drop-shadow(${t})` : t);
+      const mine = list.map((e) => { if (e.prop === home) return e.whole ? e.text : wrap(e.text); const sh = parse(e.text, e.prop === "box-shadow"); return sh ? wrap(unparse({ ...sh, inset: home === "box-shadow" && sh.inset }, home === "box-shadow")) : null; }).filter(Boolean);
       if (!mine.length) return;
       const changes = {};
       for (const prop of ["box-shadow", "text-shadow", "filter"]) {
-        const kept = prop === "filter" ? lists.filter.items.filter((x) => !/^drop-shadow\(/i.test(x)) : [], next = prop === home ? [...kept, ...(home === "filter" ? mine.map((t) => `drop-shadow(${t})`) : mine)] : kept;
+        const kept = prop === "filter" ? lists.filter.items.filter((x, at) => !effects.some((e) => e.prop === "filter" && e.at === at)) : [], next = prop === home ? [...kept, ...mine] : kept;
         if (next.join() !== lists[prop].items.join()) changes[prop] = next.length ? next.join(prop === "filter" ? " " : ", ") : lists[prop].own ? "" : "none";
       }
       write("Effects", changes);
     };
     const sec = part("Effects", { add, empty: !effects.length }, ...body);
-    partActs.set(sec, { take: () => (effects.length ? effects.map((e) => ({ prop: e.prop, text: e.text })) : null), put: putList });
+    partActs.set(sec, { take: () => (effects.length ? effects.map((e) => ({ prop: e.prop, text: e.text, ...(e.whole ? { whole: true } : {}) })) : null), put: putList });
     out.push(sec);
   }
 
@@ -9487,8 +10061,26 @@ function prototypeParts(sel) {
   return isDrawn(el) ? lockDrawn(tap) : tap; // no link from a part the system's script drew (C15 §6); its holder's works as ever
 }
 
+/** The Detach button of a toast that says a token is in the way, where no field has one: it writes the values in force now, one step, on the
+ *  layer the toast is about, wherever it is by now, whatever is selected. bound: [{ prop, token }], a margin side by side. Nothing is written,
+ *  and why is said (F6), when its file was left, its layer is gone, it isn't on its token any more, or the frame doesn't answer. */
+function detachAction(screen, el, name, field, bound) {
+  const side = (prop) => ["margin-top", "margin-right", "margin-bottom", "margin-left"].indexOf(prop), listOf = (node) => declarations(node.getAttribute("style") || "");
+  const own = (list, prop) => (side(prop) < 0 ? list.findLast(([p]) => p === prop)?.[1] : sidesSet(list, "margin")[side(prop)]) || "", were = bound.map((b) => own(listOf(el), b.prop));
+  const here = () => (state.screens.includes(screen) ? nowOn(screen, el) : null), props = bound.map((b) => b.prop); // a screen of the file in front, else its step would go in another file's history
+  return { label: "Detach", name: "Detach token", run: async () => {
+    const now = here(), item = now && canvas.items.find((i) => i.frame.screen === screen && !i.bitmap);
+    if (!now) return layerLost();
+    const [c, used] = item ? await Promise.all([stylesOf(item.frame, now, props), tokensOf(item.frame, now, props)]) : [];
+    if (here() !== now) return layerLost(); // gone, or its file left, while it was asked
+    if (!c || !used?.values) return notify(SILENT_ONE);
+    const list = listOf(now), gone = bound.find((b, i) => own(list, b.prop) !== were[i] || (!were[i] && !used.values[b.prop]?.names.includes(b.token)));
+    if (gone) return notify(NUMBER_SAYS.gone(field, tokenShort(gone.token)));
+    edit(screen, now, `${name} detach ${field.toLowerCase()}`, () => restyle(now, side(props[0]) < 0 ? { [props[0]]: c[props[0]] } : marginWrites(list, props.map(side), props.map((p) => c[p]))));
+  } };
+}
 /** The Inspect tab's code-level layout of a layer: what Design does not show as Figma would. */
-function codeLayout(screen, el, layer, computed) {
+function codeLayout(screen, el, layer, computed, named = null) {
   const c = computed || {}, list = declarations(el.getAttribute("style") || ""), inline = (prop) => (list.findLast(([p]) => p === prop) || [])[1] || "";
   const write = (label, changes) => {
     for (const [p, v] of Object.entries(changes)) if (v && cssIgnored(p, String(v))) { notify(`“${v}” is not a value for ${p}; nothing was changed.`); return renderRight(); }
@@ -9500,11 +10092,19 @@ function codeLayout(screen, el, layer, computed) {
     select.value = now;
     return h("div", { class: "row", "data-field": label, title: prop }, h("span", {}, label), select);
   };
+  // The system's token a value set here is, or, with none set, a class's: { name, from }, or null.
+  const system = new Set(state.ds.tokens || []), tokenOf = (prop, own) => { const t = /^var\(\s*(--[\w.-]+)\s*\)$/.exec(own || "")?.[1], used = named?.values?.[prop], n = own && !t ? null : t && system.has(t) ? t : used?.names.find((x) => system.has(x)); return n ? { name: n, from: own ? null : used.from } : null; };
   const text = (label, prop, sides = false) => {
-    const now = inline(prop), inForce = sides ? ["top", "right", "bottom", "left"].map((s) => c[`${prop}-${s}`] || "0px") : null;
-    const input = h("input", { type: "text", "aria-label": `${label} (${prop})`, "data-key": prop, value: now, placeholder: sides ? shortest(inForce) : c[prop] || "", spellcheck: "false", title: `${prop}: ${now || (sides ? shortest(inForce) : c[prop] || "")}`, // the whole value, where the field cuts it list: sides ? "tokens-length" : false,
-      onchange: (e) => write(label, { [prop]: e.target.value.trim() === "" ? "" : sides ? shortest(fourSides(e.target.value).map((v) => pixels(v))) : e.target.value.trim() }),
-      onkeydown: (e) => { if (e.key === "Enter") return e.target.blur(); if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return; const from = e.target.value || e.target.placeholder, next = stepped(prop === "z-index" && /^auto$/i.test(from) ? "0" : from, prop, e); /* a stacking order not set steps from 0 */ if (next == null) return; e.preventDefault(); keepFocus = { key: prop, until: Date.now() + 2500 }; write(label, { [prop]: next }); } });
+    const now = inline(prop), SIDE = ["top", "right", "bottom", "left"], inForce = sides ? SIDE.map((s) => c[`${prop}-${s}`] || "0px") : null;
+    // Over a token no number is written: the toast says so and has Detach, for this tab has none (V4; panel-tokens-rest-ux.md §6).
+    const own = sides ? sidesSet(list, prop).map((v) => v || "") : [now], on = own.map((v, i) => tokenOf(sides ? `${prop}-${SIDE[i]}` : prop, v)), bound = on.some(Boolean);
+    const held = () => notify(sides ? `${label} uses a token here. Detach it to type a value.` : NUMBER_SAYS.typed(label, tokenShort(on[0].name)), null,
+      detachAction(screen, el, layer.name, label, on.flatMap((t, i) => (t ? [{ prop: sides ? `${prop}-${SIDE[i]}` : prop, token: t.name }] : []))));
+    const typed = (v) => bound && (sides ? fourSides(v).some((x, i) => on[i] && typedNumber(x || "")) : typedNumber(v)); // a number on a side that has one
+    const by = !now && bound ? ` · ${[...new Set(on.filter(Boolean).map((t) => tokenShort(t.name)))].join(", ")}${on.find((t) => t?.from) ? ` · from ${on.find((t) => t?.from).from}` : ""}` : "";
+    const input = h("input", { type: "text", "aria-label": `${label} (${prop})`, "data-key": prop, value: now, placeholder: sides ? shortest(inForce) : c[prop] || "", spellcheck: "false", title: `${prop}: ${now || (sides ? shortest(inForce) : c[prop] || "")}${by}`, // the whole value, where the field cuts it list: sides ? "tokens-length" : false,
+      onchange: (e) => { if (typed(e.target.value.trim())) { held(); return renderRight(); } write(label, { [prop]: e.target.value.trim() === "" ? "" : sides ? shortest(fourSides(e.target.value).map((v) => pixels(v))) : e.target.value.trim() }); },
+      onkeydown: (e) => { if (e.key === "Enter") return e.target.blur(); if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return; if (bound) { e.preventDefault(); return held(); } const from = e.target.value || e.target.placeholder, next = stepped(prop === "z-index" && /^auto$/i.test(from) ? "0" : from, prop, e); /* a stacking order not set steps from 0 */ if (next == null) return; e.preventDefault(); keepFocus = { key: prop, until: Date.now() + 2500 }; write(label, { [prop]: next }); } });
     return h("div", { class: "row", "data-field": label, title: prop }, h("span", {}, label), input);
   };
   return h("section", { id: "code-layout" }, h("h2", {}, "Layout"),
@@ -9640,6 +10240,7 @@ function pictureUseOff(m) {
   if (item && (item.frame.stuck || item.frame.unloaded)) return { name, why: DROP_WORDS.stuck(screenLabel(screen)) };
   const part = partOfInstance(el);
   if (part) return { name, why: PICTURE_CARD.part(name, part.getAttribute(INSTANCE)) };
+  if (labelledBox(el, state.ds?.standIn) && !el.hasAttribute(INSTANCE)) return { name, why: null }; // a labelled placeholder (item 5): the picture takes its place
   if (!pictureHost(el) || (el.localName === "picture" && !el.querySelector("img"))) return { name, why: PICTURE_CARD.cant(name) };
   // A1 (coordinator, 2026-12-24): Use on writes an img or a picture only. A box, a frame or a screen is the target of a fill, which
   // the Design tab can’t show yet (V8). Image fills (Features’ step 7) turn it on here: a box then gets background-image, cover, centre.
@@ -9647,11 +10248,13 @@ function pictureUseOff(m) {
   return { name, why: null };
 }
 /** Use on (§5.1): the img’s src, or a picture’s img’s with its srcset, sizes and sources set aside, in one step. The selection stays
- *  (quiet edit). An instance root’s write is an override (C24). → { said, step } or { why }; {} when the edit said why itself. */
+ *  (quiet edit). An instance root’s write is an override (C24). → { said, step } or { why }; {} when the edit said why itself.
+ *  On a labelled placeholder it is async: the box is measured first (usePlaceholder). */
 function pictureUse(m) {
   const u = pictureUseOff(m);
   if (u.why) return { why: u.why };
   const screen = state.screens.find((s) => s.file === m.target.file), el = layerById(screen, m.target.layer);
+  if (labelledBox(el, state.ds?.standIn) && !/^(img|picture)$/.test(el.localName)) return usePlaceholder(m, u, screen, el);
   const img = el.localName === "picture" ? el.querySelector("img") : el, src = assetSrc(m.picture.name), said = PICTURE_CARD.used(u.name);
   if (img.getAttribute("src") === src && !img.hasAttribute("srcset") && !img.hasAttribute("sizes") && !el.querySelector("source")) return { said }; // the same picture: nothing written (V11)
   const done = state.done, run = el.hasAttribute(INSTANCE) ? asPart : (f) => f();
@@ -9660,6 +10263,32 @@ function pictureUse(m) {
     img.removeAttribute("srcset"); img.removeAttribute("sizes"); img.setAttribute("src", src);
   }, null, true));
   return state.done > done ? { said, step: state.history[state.done - 1] } : {};
+}
+/** Use on a labelled placeholder (item 5; ux ruling R5, 2026-12-26): one img takes its place and keeps its box. The layer’s id is kept
+ *  (D4), its classes, label, padding, border and background go, and its size and place are written inline from the CSS in force,
+ *  as written where it is relative and as drawn where it is fixed (want.js useOnStyle). One undo step gives back the placeholder byte
+ *  for byte; the selection stays where it is (a selected placeholder is followed to the picture, its layer). A frame that can’t be
+ *  measured writes nothing and says why. */
+async function usePlaceholder(m, u, screen, el) {
+  const free = holdSwitches(); // a file switch pressed while it is measured waits: the step goes to this file
+  try {
+    const item = canvas.items.find((it) => it.frame.screen === screen && !it.bitmap) || canvas.items.find((it) => it.frame.screen === screen), frame = item?.frame;
+    const parent = el.parentElement && el.parentElement !== screen.doc.documentElement ? el.parentElement : null;
+    const [box, computed, written, outer, pc] = frame ? await Promise.all([rectOf(frame, el), stylesOf(frame, el, [...USE_COMPUTED]), writtenOf(frame, el, [...USE_WRITTEN]),
+      parent ? rectOf(frame, parent) : null, parent ? stylesOf(frame, parent, ["padding-left", "padding-right", "border-left-width", "border-right-width"]) : null]) : [];
+    if (!box || !computed || !written || !Number.isFinite(box.width) || !Number.isFinite(box.height)) return { why: PICTURE_CARD.cant(u.name) };
+    // Changed while it was measured, or its file read again (a new screen in its place): judged again on the screen as it is now, which
+    // measures again or says why it can't (F6). Never written into a screen no longer shown.
+    if (!state.screens.includes(screen) || layerById(screen, m.target.layer) !== el || !el.isConnected) return pictureUse(m);
+    const num = (v) => { const x = parseFloat(v); return Number.isFinite(x) ? x : 0; };
+    const fill = outer && pc ? outer.width - num(pc["padding-left"]) - num(pc["padding-right"]) - num(pc["border-left-width"]) - num(pc["border-right-width"]) : null;
+    const label = el.getAttribute(state.ds.standIn) || el.textContent, alt = useOnAlt(label, m.words, altOf);
+    const next = parseOne(screen, "<img>"), done = state.done;
+    next.setAttribute("src", assetSrc(m.picture.name)); next.setAttribute("alt", alt);
+    next.setAttribute("style", useOnStyle(written, computed, box, fill));
+    replace(screen, el, next, `Image ${altOf(m.words)}`, next, undefined, "keep");
+    return state.done > done ? { said: PICTURE_CARD.used(u.name), step: state.history[state.done - 1] } : {};
+  } finally { free(); }
 }
 /** Add as a new layer (§5.1, ux gap note B8): as a drop at the centre of the view. A drawn frame takes it Absolute and centred; the
  *  empty canvas, a new frame; a screen in flow, after the layer selected on it, else it is refused with DROP_WORDS.root. */
@@ -9897,12 +10526,16 @@ function arrange(action, more = "") { // more: what a cut says of its copy, in t
   if (wrap) return void notify(`This is part of ${wrap.getAttribute(INSTANCE)}. Change it on ${wrap.getAttribute(INSTANCE)}.`);
   if (action === "up" || action === "down") return move(screen, el, action === "up" ? -1 : 1, layer.name);
   if (el.parentElement === screen.doc.body) { notify(ROOT_ARRANGE); return; }
-  if (action === "duplicate") return duplicate(screen, el, layer.name);
+  // The step carries the selection before and after it, as several layers' does (arrangeMany): its undo selects the layer that came back, or the
+  // one copied, never what holds it (H1; found 2026-12-26: ⌘Z of a ⌫, then ⌫, took the parent away).
+  const before = [selKey(sel)], start = state.done, carries = (to) => { const over = layerEl(screen, to), after = [over ? selKey({ item: sel.item, el: over }) : { file: screen.file, theme: sel.item.frame.theme, whole: true }]; for (const s of state.history.slice(start, state.done)) s.sel = { before, after }; };
+  if (action === "duplicate") { const copy = duplicate(screen, el, layer.name); return void (state.done > start && carries(copy)); }
   // Removing a layer is an edit like any other: one undoable step, nothing on disk until Save.
   const parent = el.parentElement;
   const at = state.done;
   edit(screen, parent, `${action === "cut" ? "Cut" : "Delete"} ${layer.name}`, () => el.remove(), parent);
   codeOfStep(at, el);
+  if (state.done > start) carries(parent);
   notify(`${action === "cut" ? "Cut" : "Deleted"} ${layer.name}.${more && ` ${more}`}`, ["⌘Z", "to undo"]);
 }
 
@@ -10194,7 +10827,7 @@ function cutMoved({ cut }, forward) {
   const page = pageTitle(cut.page), n = cut.keys.length;
   if (forward) return void notify(CLIP_WORDS.again(cut.name, page, n));
   notify(CLIP_WORDS.back(cut.name, page, n), null, { label: "Show", run: () => {
-    showPage(cut.page);
+    showPage(cut.page, { fit: true }); // its layers are shown, wherever the page was left
     if (state.page !== cut.page) return;
     setMany(keyedItems(cut.keys).map(({ item, id, el }) => ({ item, el: [...item.frame.screen.doc.querySelectorAll("*")].find((x) => item.frame.screen.ids.get(x) === id) || nowOn(item.frame.screen, el) })).filter((m) => m.el));
   } });
@@ -10814,23 +11447,29 @@ function putIn(item, els, name, to, css = null) {
   }
   const keys = now.map((n) => selKey({ item: it, el: n })), whole = !picked.length || picked.some((m) => !m.el);
   together(() => {
-    if (!apart) return void edit(screen, holds, label, change, now[0]);
+    if (!apart) { state.placed = { how: "moved", put: now }; return void edit(screen, holds, label, change, now[0]); }
     // The other states follow a change layer by layer. One that took the first edit and not the second would lose the layer, or have it
-    // twice: a state takes both or neither, decided before the first (both layers there, each as the default has it).
+    // twice: a state takes both or neither, decided before the first (both: Baker is sure of both there, matchOf). What is said of the others is
+    // decided then too (found): after the edits the two may read apart that were alike before. names: of both, so the layer moved keeps its own.
     const ends = [old, into].map((n) => n.closest(`[${LAYER}]`)), ids = ends.map((n) => n?.getAttribute(LAYER)), was = ends.map((n) => n?.outerHTML);
-    const both = new Set(!ids.every(Boolean) ? [] : state.screens.filter((s) => s !== screen && ids.every((id, i) => {
-      const twin = s.doc.querySelector(`[${LAYER}="${id}"]`); return twin?.outerHTML === was[i] && !state.multi?.some((m) => m.el === twin);
-    })));
-    state.apart = new Set();
+    const here = sideOf(screen.doc), slug = slugOf(screen.file), judged = new Map();
+    for (const s of ids.every(Boolean) ? state.screens : []) {
+      if (s === screen || slugOf(s.file) !== slug) continue;
+      const there = sideOf(s.doc), found = ends.map((n) => matchOf(here, there, n, slug));
+      const both = found.every((m) => m.sure && !state.multi?.some((x) => x.el === m.el));
+      judged.set(s, { both, found: Object.fromEntries(ids.map((id, i) => [id, found[i]])), names: both ? new Map(found.flatMap((m, i) => [...namesBy(was[i], m.el)])) : null });
+    }
+    state.apart = "later"; // neither of the two edits is followed as it is written: both are, below
     try {
       edit(screen, old, label, () => { for (const n of now) n.remove(); }, old);
       if (state.done > start) edit(screen, into, label, change, now[0]);
       if (state.done === start || !screen.doc.contains(now[0])) return;
-      state.apart = both;
-      const group = state.history[start].group, n = follow(screen, ids[0], was[0], group);
-      follow(screen, ids[1], was[1], group);
-      if (n) batch.states += n;
-    } finally { state.apart = null; }
+      state.apart = judged; state.placed = { how: "moved", put: now };
+      const group = state.history[start].group;
+      follow(screen, ids[0], was[0], group);
+      const again = follow(screen, ids[1], was[1], group);
+      batch.states -= again; // the same states, counted once; taken off after, as follow adds its own to batch.states
+    } finally { state.apart = state.placed = null; }
   }, false, picked.filter((m) => m.el).map((m) => ({ item: m.item, id: idOf(m.item.frame.screen, m.el), el: m.el })));
   if (whole) state.multi = [...(state.multi || [])]; // a whole screen selected since, or nothing: together leaves it as it is
   for (const s of state.history.slice(start, state.done)) if (!s.followed) Object.assign(s, { label, sel: { before: keys, after: keys } });
@@ -12163,7 +12802,7 @@ function answerAbout(screen) {
   return null;
 }
 /** Whether the latest answer of all shows this screen's refusal: the designer is looking at the chat, so autosave says nothing (§4). */
-const shownInChat = (screen) => { const last = state.flow ? [...chat()].reverse().find((m) => m.role === "model" && !m.pending && m.kind !== "research" && m.kind !== "picture") : null; /* a web search answers no screen, nor does a picture */ return !!last && answerAbout(screen) === last; };
+const shownInChat = (screen) => { const last = state.flow ? [...chat()].reverse().find((m) => m.role === "model" && !m.pending && m.kind !== "research" && m.kind !== "picture" && m.kind !== "picture-offer") : null; /* a web search answers no screen, nor does a picture */ return !!last && answerAbout(screen) === last; };
 /** The line an answer's row (or a prompt answer with no rows) shows while its screen is refused (§4), or "". */
 const refusedRow = (screen) => (screen?.refused && stillUnsaved(screen) ? keptWhy(screen) || [`Not saved: ${screen.refused.words ? WORDS_WHY : unchecked(screen.refused.why) ? "Claudesign couldn’t check it." : "it holds code that could run when it’s opened again."}`, reasonLine(screen.refused.why), KEEP_ONE].filter(Boolean).join(" ") : "");
 /** Several refused screens (ux, 2026-12-23): their names, three at most; and a tooltip's lines, one for each with its own reason, ten at most. */
@@ -12549,6 +13188,7 @@ async function writeScreens(flow, work, auto) {
       }
       if (!res.ok) throw Object.assign(new Error(`${screen.file}: ${res.status}`), { res });
       none = false;
+      if (typeof cardPicture === "object") cardPicture.wrote(flow); // a screen saved: the file's card picture is asked for once the saves settle (card-picture.js); the checks run this on its own
       const answer = await Promise.resolve().then(() => res.json()).catch(() => null); // its pictures not kept in this file (b4eb167): data, checked as such
       if (Array.isArray(answer?.missingPictures)) for (const m of answer.missingPictures) if (m && typeof m.src === "string" && (m.shown === null || m.shown === undefined || typeof m.shown === "string")) missing.push({ screen: screen.file, src: m.src, shown: typeof m.shown === "string" && m.shown.trim() ? m.shown.trim() : null });
       if (typeof answer?.unkept === "string") refused.unkept.push({ screen: screen.file, why: answer.unkept });
@@ -12737,6 +13377,14 @@ function anchorOf(screen, el, name) {
   const id = el.getAttribute(LAYER);
   return path.length <= 40 && path.every((i) => i >= 0 && i < 2000) ? { ...(id && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id) ? { id } : {}), path, tag: el.localName, sig: sigOf(el), name: String(name || "").replace(/[\u0000-\u001f]/g, " ").slice(0, 80) } : null;
 }
+/** The names on this screen now, kept for each of these comments' layers that is there by its own name: when one is deleted or cut, the layer that
+ *  takes its place stood beside it and is another one (layerFor). Kept only while the layer is found so: what an answer wrote since is no old
+ *  neighbour. Page memory, on the screen (C8, D3): read anew from disk, it is not known. */
+function keepBeside(screen, anchors) {
+  if (!anchors.some((a) => a.id)) return;
+  const names = new Set([...screen.doc.querySelectorAll(`[${LAYER}]`)].map((n) => n.getAttribute(LAYER)));
+  for (const a of anchors) if (a.id && names.has(a.id)) (screen.beside ||= new Map()).set(a.id, names);
+}
 /** The layer a comment was placed on, in the screen as it is now: where it was, or wherever the same layer went. */
 function layerFor(screen, a) {
   // By its own name, if it has one: exact, wherever it went. Otherwise (an older comment, a layer whose name was lost) by where and what it is.
@@ -12747,7 +13395,7 @@ function layerFor(screen, a) {
   }
   let at = screen.doc.body;
   for (const i of a.path) at = at?.children[i];
-  if (at?.localName !== a.tag) at = null;
+  if (at?.localName !== a.tag || screen.beside?.get(a.id)?.has(at.getAttribute(LAYER))) at = null; // it stood beside the comment's layer (keepBeside): that one is gone, and this isn't it (C21)
   if (at && sigOf(at) === a.sig) return at;
   // A twin with an id of its own other than the comment's is another layer, never the one the comment was on: that one, moved,
   // would have been found by its id above. So a pin on a part that is gone (dropped by Replace with component…) stays at its
@@ -12786,10 +13434,12 @@ async function placePins() {
   const mine = ++followSeq, flow = state.flow, next = new Map(), clamp = (v) => Math.min(1, Math.max(0, v));
   const spotKey = () => { const c = comments.lit && comments.list.find((x) => x.id === comments.lit), p = c && spotOf(c); return p ? `${p.x},${p.y}` : ""; };
   const files = new Map();
-  for (const c of comments.list) if (c.layer && !c.resolved) files.set(c.screen, [...(files.get(c.screen) || []), c]);
-  for (const [file, list] of files) {
+  for (const c of comments.list) if (c.layer) files.set(c.screen, [...(files.get(c.screen) || []), c]);
+  for (const [file, all] of files) {
     const items = canvas.items.filter((i) => i.frame.screen.file === file), item = items.find((i) => !i.bitmap) || items[0];
     if (!item || item.held) continue; // a held place has no layers: its comments stay at their stored spot (#39 §6)
+    keepBeside(item.frame.screen, all.map((c) => c.layer)); // a resolved one's too: it can be reopened after its layer is deleted
+    const list = all.filter((c) => !c.resolved);
     const els = list.map((c) => layerFor(item.frame.screen, c.layer)), drawn = els.filter(Boolean), rects = drawn.length ? await rectsOf(item.frame, drawn) : [];
     if (mine !== followSeq || state.flow !== flow) return;
     list.forEach((c, i) => {
@@ -13143,6 +13793,10 @@ function redQuestion(under, on = { capture: true }, alive = () => true) {
 }
 /** The name a frame goes by in a link's wording. */
 const frameTitle = (file) => nameOf(file).label;
+/** A file with no screen on any page, as this page knows it (item 3): the one in front, or one kept from this session. Another
+ *  file is left to the server, which refuses it in the same words. A blank frame the designer made is a screen (C12). */
+const NOTHING_TO_SYNC = "There’s nothing designed in this file yet, so there’s nothing to sync.";
+const nothingDesigned = (ref) => (ref === state.flow ? !state.screens.length : sessions.has(ref) ? !sessions.get(ref).screens?.length : false);
 async function shareDialog(ref = state.flow, at = null) {
   if (!ref) return;
   const d = $("manage"), said = h("p", { class: "hint", id: "share-said", role: "status" });
@@ -13388,6 +14042,7 @@ async function shareDialog(ref = state.flow, at = null) {
   async function syncTo(id, replace = null) {
     const dest = dests?.find((x) => x.id === id);
     if (!dest || busyOf(dest) || own(dest).why) return; // off for a reason: its line and tooltip say why (C3 §3)
+    if (nothingDesigned(ref)) { told.set(id, NOTHING_TO_SYNC); return void repaintEntry(id); } // no screen on any page (item 3): nothing starts; Pull stays
     told.delete(id); press(dest, "sync");
     if (state.flow === ref && autosaving() && unsaved().length) await save({ auto: true }); // what is published is the file as saved
     if (autosaving()) { // a screen that couldn't be saved stops it, as it stops ⌘E: the disk has another version than the one the designer sees
@@ -13686,7 +14341,7 @@ async function exportFlow() {
     if (refused.length) { notify(`“${screenLabel(refused[0])}” isn’t saved, so the flow wasn’t exported. ${refusedWhy(refused[0])}`, ["⌘Z", "Undo"]); return; } // #39 §2: nothing done (words, ux review 2026-12-15)
     const n = unsaved().length;
     if (n) { notify(`Save first: ${n} ${n === 1 ? "screen has" : "screens have"} edits the export would leave out.`); return; }
-    if (!state.screens.length) { notify("This flow has no built screens to export."); return; }
+    if (!state.screens.length) { notify("There’s nothing designed in this file yet, so there’s nothing to export."); return; } // a file with no screen yet (item 3; W1)
     // ⌘E has no button to show it busy: the bar under the top bar does (after 180 ms, as busy.js), until the file is downloaded.
     busy(true);
     let res = null;
@@ -13739,7 +14394,7 @@ addEventListener("beforeunload", (e) => {
   if (chatSaver.waitingAny() && !chatSaver.fits()) e.preventDefault();
   if (chatSaver.stoppedAny()) e.preventDefault(); // a stopped chat with messages waiting: no send will take them, a reload loses them
 });
-addEventListener("beforeunload", (e) => { if ([...systemEditors.values()].some((x) => x.dirty()) || unsavedNow().length || [...sessions].some(([ref, s]) => ref !== state.flow && dirtyIn(s))) e.preventDefault(); });
+addEventListener("beforeunload", (e) => { if (systemEdits() || unsavedNow().length || [...sessions].some(([ref, s]) => ref !== state.flow && dirtyIn(s))) e.preventDefault(); });
 /** The Mac app started Baker's server again under this page, kept with its unsaved edits. The token is per run: the old
  *  one is let go here and in model-state.js, or every write after the restart is refused as from a page out of date. A model
  *  request that is still pending died with the old server: its block settles (F15). With autosave on, what is unsaved is
@@ -16095,16 +16750,17 @@ function renderLeft() {
 }
 
 // ── Right panel: inspector ──────────────────────────────────────────────────
-/** How a state stands to its screen's default: the default says who follows it; a state says what it changes. */
+/** How a state stands to its screen's default: the default says who follows it; a state says what it changes, and where no change reaches it
+ *  though it changed nothing: layers Baker isn't sure are the same (ux, canvas-follow-unsure-ux.md §6, 2026-12-26). */
 function statesSection(screen) {
   const all = state.screens.filter((s) => slugOf(s.file) === slugOf(screen.file));
   if (all.length < 2) return null;
   const base = defaultOf(screen);
   if (base === screen) return h("section", { id: "states" }, h("h2", {}, "States"), h("p", { class: "note" }, following() ? `This is the default of ${all.length} states. A change to a layer here follows into every state where that layer is still the same.` : `This is the default of ${all.length} states. Changes here stay here: following is turned off.`));
-  const own = [...ownLayers(screen)], layers = layersOf(screen), item = canvas.items.find((i) => i.frame.screen === screen);
+  const changed = ownLayers(screen), own = [...changed], layers = layersOf(screen), item = canvas.items.find((i) => i.frame.screen === screen);
   const S = nameOf(screen.file).screen, D = nameOf(base.file).state; // the screen and its default state, as the designer reads them (names review, 2026-12-06)
   return h("section", { id: "states" }, h("h2", {}, "States"),
-    h("p", { class: "note" }, own.length ? `A state of ${S}. It changes ${own.length} ${own.length === 1 ? "layer" : "layers"}; the rest follows “${D}”.` : `A state of ${S}, the same as “${D}” so far.`),
+    h("p", { class: "note" }, own.length ? `A state of ${S}. It changes ${own.length} ${own.length === 1 ? "layer" : "layers"}; the rest follows “${D}”${changed.alike ? ", except layers Claudesign isn’t sure are the same" : ""}.` : `A state of ${S}, the same as “${D}” so far.`),
     ...own.slice(0, 12).map((el) => h("button", { type: "button", class: "fit-item", title: "Select this layer", onclick: () => item && select(item, el) }, findLayer(layers, el)?.name || "Layer")));
 }
 /** A screen's own account of whether it keeps to the design system: nothing off, or each thing that is, leading to its layer;
@@ -16725,8 +17381,12 @@ function mergePart(sec, secs, layers) {
           let ms;
           try { ms = all ? [] : await Promise.all(acts.map((a, i) => (go[i] ? a.measure() : null))); } finally { absWaiting.delete(press); }
           if (press.cancelled) return; // ⌘Z while they were measured
-          const was = editGroup; editGroup = Date.now() + Math.random();
-          try { together(() => acts.forEach((a, i) => { if (go[i]) a.write(all ? null : ms[i]); }), "position"); } finally { editGroup = was; }
+          const placed = (placing = []);
+          try {
+            const was = editGroup; editGroup = Date.now() + Math.random();
+            try { together(() => acts.forEach((a, i) => { if (go[i]) a.write(all ? null : ms[i]); }), "position"); } finally { editGroup = was; }
+          } finally { placing = null; }
+          sayPlaced(placed);
         } }, icon("absolute", { size: 14 })));
     }
     if (!abs) {
@@ -16734,7 +17394,7 @@ function mergePart(sec, secs, layers) {
       xy.textContent = `X ${shared(0)} · Y ${shared(1)}`; xy.title = "Some of them are placed by their parent’s auto layout";
     } else if (!one) {
       const why = "They are in different parents";
-      for (const f of sec.querySelectorAll('[data-field="X"], [data-field="Y"]')) { f.classList.add("off"); f.title = why; f.querySelector("input").disabled = true; }
+      for (const f of sec.querySelectorAll('[data-field="X"], [data-field="Y"]')) { f.classList.add("off"); f.title = why; for (const x of f.querySelectorAll("input, button")) x.disabled = true; }
       for (const b of aligns) b.disabled = true;
       aligns[0]?.closest(".g").setAttribute("title", why);
       for (const c of sec.querySelectorAll(".cons select, .cons button")) { c.disabled = true; c.closest(".fld")?.classList.add("off"); }
@@ -16805,11 +17465,16 @@ function mergeControls(sec, secs) {
     }
     else {
       const shown = (i) => (i.classList.contains("token") ? `token ${i.value}` : i.value || i.placeholder);
-      if (!differ(shown)) { if (!c.value && twins.some((t) => t.value)) c.value = c.placeholder; continue; } // set on some, in force on others, the same: as set
+      if (!differ(shown)) {
+        if (!c.value && twins.some((t) => t.value)) c.value = c.placeholder; // set on some, in force on others, the same: as set
+        // All on Auto, over different tokens or over none: no one token is named. Detach stays when each has one (V3, V5).
+        if (differ((t) => t.closest(".fld")?.dataset.under || "")) { const f = c.closest(".fld"), acts = tokenFields.get(f); f.removeAttribute("data-under"); f.title = ""; if (!f.querySelector(".slot") && acts?.canChoose) f.insertBefore(slotBtn("choose", (b) => acts.choose(b)), c.nextSibling); }
+        continue;
+      }
       const f = c.closest(".fld"), chip = c.classList.contains("token");
       Object.assign(c, { value: "Mixed", placeholder: "", title: "", hidden: false, readOnly: false });
       c.classList.remove("token", "inherit", "expr"); c.classList.add("mixed"); c.style.minWidth = "5.5ch"; c.style.removeProperty("--chip");
-      f?.querySelector(".detach")?.remove(); f?.querySelector(".chip")?.remove(); if (chip && f) f.title = "";
+      f?.querySelector(".detach")?.remove(); f?.querySelector(".chip")?.remove(); if (chip && f && !f.classList.contains("off")) f.title = ""; // off, its title is the reason (F7)
       // Mixed, the field offers Choose token, which binds every one of them (ux spec item 3).
       const acts = f && tokenFields.get(f);
       if (acts?.canChoose && !f.querySelector(".choose")) f.insertBefore(slotBtn("choose", (b) => acts.choose(b)), c.nextSibling);
@@ -16853,7 +17518,9 @@ function mergeControls(sec, secs) {
     const c = e.target;
     if (!routed(c) || c.localName !== "input" || c.type !== "text" || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
     e.stopPropagation(); e.preventDefault();
-    together(() => { for (const t of twinsOf(c)) t.dispatchEvent(new KeyboardEvent("keydown", { key: e.key, shiftKey: e.shiftKey, altKey: e.altKey, cancelable: true })); }); // each from its own value
+    const all = twinsOf(c), go = all.filter((t) => !numberFields.get(t)?.bound), n = all.length - go.length; // one with a token there is left and counted, as when a number is typed (V4)
+    if (go.length) together(() => { for (const t of go) t.dispatchEvent(new KeyboardEvent("keydown", { key: e.key, shiftKey: e.shiftKey, altKey: e.altKey, cancelable: true })); }); // each from its own value
+    if (n) notify(go.length ? NUMBER_SAYS.token(n, all.length) : NUMBER_SAYS.tokens);
   }, true);
   sec.addEventListener("click", (e) => {
     const c = e.target.closest?.("button");
@@ -17016,13 +17683,15 @@ const dragging = numberDrag($("right"), {
   trying(run) { trying = []; try { run(); return trying; } finally { trying = null; } },
   styled(el, changes) { const one = el.cloneNode(false); if (changes) restyle(one, changes); return declarations(one.getAttribute("style") || ""); },
   live(screens) { for (const it of canvas.items) if (screens.includes(it.frame.screen) && !it.held) canvas.dropBitmap(it); canvas.settle(); },
-  draw(screen, el, steps) { previewed.add(screen); for (const it of canvas.items) if (it.frame.screen === screen && !it.held) preview(it.frame, steps.map(([p, v]) => [el, p, v])); },
+  draw(screen, el, steps) { previewed.add(screen); for (const it of canvas.items) if (it.frame.screen === screen && !it.held) preview(it.frame, inForceLast(steps).map(([p, v]) => [el, p, v])); },
   drawnBack, settled: (screens) => screens.forEach((s) => previewed.delete(s)),
   follow: followDrag,
   hold() { let settle; const mine = (liveMove = { done: new Promise((r) => (settle = r)) }); return () => { if (liveMove === mine) liveMove = null; settle(); queueSave(); }; },
   write(run, token) { choosing = token; try { together(run); } finally { choosing = false; } }, typed: asTyped,
   keepChip(name) { keepFocus = { css: `.fld:not(.color)[data-field="${CSS.escape(name)}"] .chip`, until: Date.now() + 2500 }; },
 });
+/** Declarations as a live style takes them one by one: those marked !important last, without the word, which a browser refuses in a value. */
+const inForceLast = (steps) => { const word = /\s*!important\s*$/i; return [...steps.filter(([, v]) => !word.test(v)), ...steps.filter(([, v]) => word.test(v)).map(([p, v]) => [p, v.replace(word, "")])]; };
 let followed = false, followNext = false;
 /** The selection's outline and size, and the room shown, after what a drag has just drawn: one question at a time to the frames. */
 async function followDrag() {
@@ -17120,7 +17789,7 @@ function drawRight(right) {
   }
 
   const el = sel.el, layer = findLayer(layersOf(screen), el);
-  const base = defaultOf(screen), twin = base !== screen && !looking() ? sameIn(base, el) : null;
+  const resets = looking() ? null : resetSection(screen, el, layer.name);
   // What is selected heads Inspect: its name and what it is (an instance, a placeholder, an element of the markup). The code is
   // here, not in its name (V10): the element as written, tag and classes, cut in the middle (V2), the start tag in its tooltip.
   const written = layer.instance ? "instance" : [el.localName, ...el.classList].join("."), startTag = `<${el.localName}${el.classList.length ? ` class="${el.getAttribute("class").trim()}"` : ""}>`;
@@ -17137,15 +17806,14 @@ function drawRight(right) {
         el.classList.length ? h("section", { id: "classes" }, h("h2", {}, "Classes"), h("div", { class: "classes" }, ...[...el.classList].map((c) => h("code", {}, c)))) : null);
       return dressRight();
     }
-    const code = [codeLayout(screen, el, layer, sel.computed), styleSection(screen, el, layer), classSection(screen, el, layer), attributeSection(screen, el, layer)], part = partOfInstance(el);
+    const code = [codeLayout(screen, el, layer, sel.computed, sel.named), styleSection(screen, el, layer), classSection(screen, el, layer), attributeSection(screen, el, layer)], part = partOfInstance(el);
     if (part) lockDrawn(code, PART_OF(part.getAttribute(INSTANCE))); // read only: a part of an instance takes its link and its words, nothing else (Q1)
     else if (layer.instance && turnsIntoLayer(el)) lockDrawn(code, OLDER_FORM(el.getAttribute(INSTANCE)));
     right.replaceChildren(inspectorTabs(), head, ...(box ? [h("section", { id: "box", title: "X and Y from its parent's top left; its size before any rotation, as Design shows them" }, h("h2", {}, "Box"), metrics([["X", fmt(box.x)], ["Y", fmt(box.y)], ["W", fmt(box.w)], ["H", fmt(box.h)]]))] : sel.unread ? stuckLine(sel.item.frame) : [h("p", { class: "empty" }, sel.silent ? SILENT_ONE : "Measuring…")]),
-      ...code, checkSection(screen, sel.item, el));
+      ...code, ...[checkSection(screen, sel.item, el)].filter(Boolean)); // none to show is left out, never the word “null” (W3)
     return dressRight();
   }
-  const out = [inspectorTabs(), twin && twin.outerHTML !== el.outerHTML && h("section", { id: "own-layer" }, h("h2", {}, "This state"), h("p", { class: "note" }, `Changed in this state. In “${nameOf(base.file).state}” it is different, and changes made there no longer reach it.`),
-      h("button", { type: "button", class: "quiet", id: "reset-layer", title: `Reset to ${nameOf(base.file).state}`, onclick: () => { const copy = screen.doc.importNode(twin, true); replace(screen, el, copy, `Reset ${layer.name} to ${nameOf(base.file).state}`, copy); } }, `Reset to ${nameOf(base.file).state}`))];
+  const out = [inspectorTabs(), resets];
   // The head (name, element, Stand-in) is Inspect's only. The name is in the layers list; an instance says so in its Component section.
 
 
@@ -17494,6 +18162,9 @@ function holdToast() {
 // kept, is never replaced by a later toast while it waits (2026-12-22; F6). These show in the order they came, each for as long as
 // it takes to read while another waits behind it, then the newest of the others.
 const TYPED_HOLD = 8000;
+// Words that count as told once they are seen (seen: the states a change didn't follow into) stand in one toast with what the same change says besides
+// (“Deleted Card.”, “… left as it is.”), after it, with their button: said in one task, neither replaces the other (the coordinator, 2026-12-26; F6).
+let saidNow = null; // what this task has said: { text, hint, action, title, seen }
 let typedHold = null, keepSaying = null; // { timer, waiting: the toasts' arguments, in the order they show }; keepSaying: what sayKept says
 function endTypedHold() { // the hold over: what waits is returned to be shown (waitingNow)
   const h = typedHold;
@@ -17507,8 +18178,13 @@ function waitingNow([next, ...then]) {
   notify(...next.slice(0, 4), { ...next[4], then });
   if (typeof autoToast === "object" && autoToast?.waits === next) Object.assign(autoToast, { el: toastEl.firstChild, waits: null });
 }
-function notify(text, hint = null, action = null, title = "", { stay = false, hold = false, kept = keepSaying, then = [] } = {}) { // title: the message's tooltip, when the toast shows it cut (V2); stay: no close of its own, so it shows until the next toast (work that wasn't kept); hold: the typed-text toast's 8 s (above)
-  if (typedHold) return void (typedHold.waiting = [...saidOnce(typedHold.waiting, text), [text, hint, action, title, { stay, hold, kept }]]); // in the held toast's 8 s: the newest waits, behind what is said once
+function notify(text, hint = null, action = null, title = "", { stay = false, hold = false, kept = keepSaying, then = [], seen = null } = {}) { // title: the message's tooltip, when the toast shows it cut (V2); stay: no close of its own, so it shows until the next toast (work that wasn't kept); hold: the typed-text toast's 8 s (above); seen: called each time it shows
+  if (!stay && !hold && !then.length) {
+    const other = saidNow?.text !== text && (seen || saidNow?.seen) ? saidNow : null, mine = { text, hint, action, title, seen }, [a, b] = other?.seen && !seen ? [mine, other] : [other, mine];
+    if (other) { text = `${a.text} ${b.text}`; hint = a.hint || b.hint; action = a.action || b.action; title = a.title || b.title ? `${a.title || a.text} ${b.title || b.text}` : ""; seen = () => { a.seen?.(); b.seen?.(); }; }
+    saidNow = { text, hint, action, title, seen }; queueMicrotask(() => { saidNow = null; });
+  }
+  if (typedHold) return void (typedHold.waiting = [...saidOnce(typedHold.waiting, text), [text, hint, action, title, { stay, hold, kept, ...(seen && { seen }) }]]); // in the held toast's 8 s: the newest waits, behind what is said once
   if (hold || then.length) typedHold = { waiting: then, timer: 0 }; // from now, also while a dialog opening delays it
   const toast = (toastEl ||= $("toast"));
   if (!toastWatched) {
@@ -17556,6 +18232,7 @@ function notify(text, hint = null, action = null, title = "", { stay = false, ho
     if (had && !toast.contains(document.activeElement) && toastFrom?.isConnected) toastFrom.focus({ preventScroll: true, focusVisible: ring });
     toast.hidden = false;
     placeToast(true);
+    seen?.();
     clearTimeout(noticeUntil);
     const read = Math.max(6000, toast.textContent.trim().split(/\s+/).length * 300);
     noticeUntil = stay || hold || then.length ? 0 : setTimeout(close, read);

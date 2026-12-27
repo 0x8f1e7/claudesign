@@ -531,6 +531,50 @@ function bring(was, sent, next) {
   return { next, yours };
 }
 
+const TABLED = new Set(["tr", "td", "th", "thead", "tbody", "tfoot", "caption", "col", "colgroup"]); // what the next parse drops or moves when it stands outside its table
+const IN = { tr: "table, thead, tbody, tfoot", td: "tr", th: "tr", thead: "table", tbody: "table", tfoot: "table", caption: "table", colgroup: "table", col: "table, colgroup" };
+/** Whether a part of a table stands outside its table somewhere under root. */
+const looseCells = (root) => [...root.querySelectorAll(Object.keys(IN).join())].some((n) => !n.parentElement.matches(IN[n.localName]));
+/** An answer that waits whole behind its button: as the model made it, with nothing brought to it. */
+const wait = (x) => { x.unsure = true; x.next = x.answer.cloneNode(true); if (x.sent) namesBack(x.sent, x.next); };
+/** What was deleted while the model worked and came back in a box the answer sent without the one it was deleted from: taken out again, the
+ *  rest of the answer stays (coordinator, 2026-12-26). Known by its name: it stood on the screen as the model was given it (given, or sent),
+ *  and doesn't now; on another screen of the answer only with the same words or picture, and when none of them has it any more. A layer of it
+ *  the designer has elsewhere is there once, where they have it; one the answer put or wrote in it stays, in its place. A box of the answer's own that
+ *  held nothing else goes with it. A piece of a sentence (a bold, a link, an icon) never goes by itself, which would leave a hole in the words: it goes
+ *  with its line, or stays with it. x.again: something of x was taken out. Nothing is touched where nothing came back. */
+function takenAgain(items) {
+  const idOf = (n) => n.getAttribute(LAYER), on = items.filter((x) => x.was).map((x) => ({ x, here: idsIn(x.was), then: x.given || x.sent ? byName(x.given || x.sent) : new Map() }));
+  const same = (n, s) => !!s && n.localName === s.localName && textOf(n) === textOf(s) && pictureOf(n) === pictureOf(s);
+  for (const { x, here, then } of on) {
+    if (x.unsure) continue; // left as it was anyway
+    const root = x.next, all = () => allOf(root).filter((n) => n !== root && n.hasAttribute(LAYER));
+    const like = (el, b) => [...el.querySelectorAll(b.localName)].filter((o) => read(o) === read(b)).length;
+    const isNew = (b) => (b.hasAttribute(LAYER) ? !here.has(idOf(b)) && !then.has(idOf(b)) : like(root, b) > like(x.was, b)); // with no name: one more like it than the designer has
+    const sentAs = (id) => [{ then, x }, ...on].find((y) => y.then.has(id)); // as it was given, on this screen or another of the answer
+    // New in a deleted box: a layer with a name nobody had, or with none while every old one of its tag still has its own. Not a piece of an old line.
+    const wrote = (c, n) => { const s = sentAs(idOf(n))?.then.get(idOf(n)), has = idsIn(n); if (!s || s.localName !== n.localName || n.hasAttribute(INSTANCE) || c.localName === "br" || TABLED.has(c.localName) || TABLED.has(n.localName)) return false; // the last: out of a deleted row or cell it would stand between the rows
+      for (let b = c.parentElement; ; b = b.parentElement) { if (direct(b)) return false; if (b === n) break; }
+      return c.hasAttribute(LAYER) ? !here.has(idOf(c)) && !sentAs(idOf(c)) : [...s.querySelectorAll(c.localName)].every((o) => !o.hasAttribute(LAYER) || has.has(idOf(o))); };
+    const inLine = (n) => { const y = sentAs(idOf(n)), p = y?.then.get(idOf(n)).parentElement, q = p && byName(y.x.was).get(idOf(p)), at = n.parentElement; return !!p && !!(direct(p) || (q && direct(q))) && (!!direct(at) || (at.hasAttribute(LAYER) && idOf(at) === idOf(p))); }, whole = [];
+    const take = (n) => {
+      const stays = [], alone = (id) => ![...root.querySelectorAll(`[${LAYER}]`)].some((o) => idOf(o) === id && !n.contains(o));
+      for (const c of allOf(n)) if (c !== n && !stays.some((k) => k.contains(c) || (idOf(k) && idOf(k) === idOf(c))) && (c.hasAttribute(LAYER) && here.has(idOf(c)) ? alone(idOf(c)) : wrote(c, n))) stays.push(c);
+      if (stays.length && (TABLED.has(n.localName) || stays.some((c) => TABLED.has(c.localName)))) return wait(x); // a layer still on the screen that the answer put in a deleted row, or a row or cell it put in a deleted table: no place for it once that goes
+      let box = n.parentElement; for (const c of stays) n.before(c); n.remove(); x.again = true;
+      while (box !== root && !box.firstElementChild && !box.textContent.trim() && !box.hasAttribute(INSTANCE) && isNew(box)) { const up = box.parentElement; box.remove(); box = up; }
+    };
+    const back = (n) => { const id = idOf(n); return then.has(id) ? !here.has(id) : !on.some((y) => y.here.has(id)) && on.some((y) => same(n, y.then.get(id))); };
+    for (const n of all()) if (!x.unsure && root.contains(n) && back(n) && !whole.some((k) => k.contains(n))) { if (inLine(n)) whole.push(n); else take(n); }
+    // A layer of a deleted one, which the designer had moved elsewhere, and which the answer has in a box of its own too.
+    const moved = new Set(); for (const [id, s] of then) if (id && !here.has(id)) for (const c of allOf(s)) if (c !== s && c.hasAttribute(LAYER) && here.has(idOf(c))) moved.add(idOf(c));
+    for (const id of moved) {
+      const own = [...x.was.querySelectorAll(`[${LAYER}]`)].filter((n) => idOf(n) === id), at = own.map((n) => parentName(n, x.was)); let l = all().filter((n) => idOf(n) === id);
+      for (const n of [...l]) if (!x.unsure && l.length > own.length && root.contains(n) && !at.includes(parentName(n, root)) && !inLine(n)) { take(n); l = l.filter((o) => o !== n && root.contains(o)); }
+    }
+  }
+}
+
 /** One answer of a model, for the screens it is about, settled together. Each item: { was (a layer or a whole screen as it is now, or null
  *  for a screen just built), next (what the answer makes of it, in no document), sent (`was` as the model was given it; none: as it is
  *  now), given (optional: the whole of it as the model was given it, where sent is a part of that on the screen as it is now), bodyOf(instance) → its component's body as the instance is read against, or null (nothing is known of it: left as it is), said
@@ -544,7 +588,10 @@ function bring(was, sent, next) {
 export function keepAnswer(list, { asInstanceOf, newId = () => "", peers = () => [] }) {
   const trees = list.flatMap((x) => [x.sent || x.was]).filter(Boolean);
   const known = (name) => [...trees.flatMap((t) => [t, ...t.querySelectorAll(`[${INSTANCE}="${name}"]`)]).filter((n) => n.getAttribute(INSTANCE) === name).map(jsonOf), ...peers(name)];
-  const items = list.map((x) => { const answer = x.next.cloneNode(true), own = broughtSince(x.was, x.sent, x.next); x = { ...x, next: own.next }; const raw = x.next.cloneNode(true), a = [x.next, ...x.next.querySelectorAll("*")], b = [raw, ...raw.querySelectorAll("*")]; return { was: x.was || null, sent: x.sent || null, given: x.given || null, raw, answer, rawOf: (el) => b[a.indexOf(el)], said: x.said, bodyOf: x.bodyOf, unsure: !own.sure, own: own.yours, ...keepIn(x.was || null, x.next, { bodyOf: x.bodyOf, asInstanceOf, newId, sent: x.sent || null, peers: known }) }; });
+  const merged = list.map((x) => { const answer = x.next.cloneNode(true), own = broughtSince(x.was, x.sent, x.next); return { ...x, next: own.next, answer, unsure: !own.sure, yours: own.yours, again: false }; });
+  takenAgain(merged);
+  for (const x of merged) if (x.was && !x.unsure && looseCells(x.next) && !looseCells(x.answer) && !looseCells(x.was)) wait(x); // the merge itself made it: rows the designer still has, whose table the answer took away and whose new one they deleted
+  const items = merged.map((x) => { const raw = x.next.cloneNode(true), a = [x.next, ...x.next.querySelectorAll("*")], b = [raw, ...raw.querySelectorAll("*")]; return { was: x.was || null, sent: x.sent || null, given: x.given || null, raw, answer: x.answer, rawOf: (el) => b[a.indexOf(el)], said: x.said, bodyOf: x.bodyOf, unsure: x.unsure, own: x.yours || x.again, ...keepIn(x.was || null, x.next, { bodyOf: x.bodyOf, asInstanceOf, newId, sent: x.sent || null, peers: known }) }; });
   backstop(items, (x, el) => x.bodyOf(el));
   for (const x of items) if (x.unsure && !x.back) { x.back = true; x.next = x.was.cloneNode(true); }
   const leave = (x) => { if (x.was && !x.back) { x.back = true; x.next = x.was.cloneNode(true); } };

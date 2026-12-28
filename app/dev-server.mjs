@@ -403,11 +403,35 @@ async function durableWrite(file, data) {
 async function syncDir(dir) { const h = await fs.open(dir, "r").catch(() => null); if (!h) return; try { await h.sync().catch(() => {}); } finally { await h.close(); } }
 /** Whether something is at `p`: false only when nothing is; one that can't be looked at throws. */
 const isThere = (p) => fs.stat(p).then(() => true, (e) => { if (e?.code === "ENOENT") return false; throw e; });
+/** The first folder on the way to `rel` (a path in the system's folder `dir`) that is not inside that folder by its real path: { at, lost },
+ *  its path there, and whether it is a link that can't be followed; null when there is none. A save, a delete, a put back and an update
+ *  change only what is inside: a folder that is a link to one elsewhere is read, never written through (Components, 2026-12-28). One not
+ *  there yet is made inside. The system's own folder may itself be a link. */
+async function outsideAt(dir, rel) {
+  const segs = path.posix.dirname(rel).split("/"), none = (e) => { if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return null; throw e; };
+  if (segs[0] === ".") return null; // beside project/: in the system's own folder
+  const top = await fs.realpath(dir);
+  for (let i = 1; i <= segs.length; i++) {
+    const at = path.join(dir, ...segs.slice(0, i)), st = await fs.lstat(at).catch(none);
+    if (!st) return null;
+    const real = st.isSymbolicLink() ? await fs.realpath(at).catch(none) : top;
+    if (real === null || (real !== top && !real.startsWith(top + path.sep))) return { at: segs.slice(0, i).join("/"), lost: real === null };
+  }
+  return null;
+}
+/** The first of `rels` that is outside (outsideAt), or null. */
+const anyOutside = async (dir, rels) => { for (const rel of new Set(rels)) { const at = await outsideAt(dir, rel); if (at) return at; } return null; };
+/** Why, in words: what outsideAt gave. */
+const outsideSaid = ({ at, lost }) => { const c = /^project\/components\/([^/]+)/.exec(at)?.[1]; return `${c ? `${c}’s folder` : at === "project/components" ? "The components’ folder" : at.startsWith(".history") ? "The folder of its earlier versions" : "The folder of its files"} is a link ${lost ? "that can’t be followed, and Claudesign changes only what is inside the design system" : "to a place outside the design system, and Claudesign changes only what is inside it"}.`; };
 /** Put a system back as its journal says: each listed file from its kept bytes (removed when it was new), each folder the save
  *  made removed when empty (innermost first), each removed component moved back; then the stage and the journal go. Can run again:
  *  one that can't finish throws with the journal still there, so the next save or start does (found fault, 2026-12-27: a component it
- *  couldn't look at stayed in the history, and the journal that would have brought it back went). */
+ *  couldn't look at stayed in the history, and the journal that would have brought it back went). Nothing is changed when a folder on
+ *  either side is outside the system now (outsideAt): it throws, and waits the same way. */
 async function undoSystemSave(dir, history, journal) {
+  const rels = [...journal.files.map((f) => f.rel), ...journal.made, ...journal.moved.map((n) => `project/components/${n}`)], kept = `.history/${path.basename(history)}`;
+  const outside = await anyOutside(dir, [`${kept}/${SAVE_JOURNAL}`, ...rels, ...rels.map((rel) => `${kept}/${rel}`)]);
+  if (outside) throw Object.assign(new Error("a folder of it is outside the design system"), { outside });
   for (const { rel, had, stamps } of journal.files) {
     const at = under(dir, rel);
     if (!at) continue;
@@ -2200,7 +2224,7 @@ async function systemLibrary(flow) {
   for (const c of Array.isArray(info.components) ? info.components : []) {
     if (!c || typeof c.name !== "string") continue;
     const main = await mainFor(profile, c), props = `/profiles/${profile.id}/props/${c.name}.props.json`;
-    components.push({ name: c.name, linkable: !!main.markup, ...(main.markup ? { markup: main.markup, version: main.version } : { why: main.why }), summary: typeof c.summary === "string" ? c.summary : "", props: schemas.has(props) ? props : null });
+    components.push({ name: c.name, linkable: !!main.markup, ...(main.markup ? { markup: main.markup, version: main.version } : { why: main.why }), summary: typeof c.summary === "string" ? c.summary : "", props: schemas.has(props) ? props : null, ...(profile.variantsLeftOut && Object.hasOwn(profile.variantsLeftOut, c.name) ? { variantsWhy: profile.variantsLeftOut[c.name] } : {}) }); // variantsWhy: its variants file was left out, in words
   }
   const now = new Map(components.filter((c) => c.linkable).map((c) => [c.name, c]));
   return { system: { id: profile.id, name: profile.name, present: true }, ...partsLeftOut(profile.client?.componentsLeftOut), components, copies,
@@ -7470,8 +7494,9 @@ async function saveSystem(req, res, origin) {
   if (!body) return;
   return systemTurn(() => saveSystemNow(req, res, body));
 }
+const undoReason = (e) => (e?.outside ? outsideSaid(e.outside) : readReason(e));
 /** `which` save stopped part way, and why it can't be undone yet: “Wait a moment” only for a cause that passes (readReason). */
-const notPutBack = (e, which = "an earlier save") => `This design system wasn’t saved: ${which} stopped part way, and Claudesign hasn’t been able to undo it yet. Your changes are still here. ${readReason(e)}`;
+const notPutBack = (e, which = "an earlier save") => `This design system wasn’t saved: ${which} stopped part way, and Claudesign hasn’t been able to undo it yet. Your changes are still here. ${undoReason(e)}`;
 async function saveSystemNow(req, res, body) {
   const id = typeof body.id === "string" && SYSTEM_ID.test(body.id) && Object.hasOwn(PROFILES, body.id) ? body.id : null;
   if (!id) return send(res, 404, "No such design system");
@@ -7531,6 +7556,10 @@ async function saveSystemNow(req, res, body) {
   const stamp = new Date().toISOString().replace(/[-:.]/g, ""), history = path.join(dir, ".history", stamp);
   const tokensCss = path.join(dir, "project", "tokens.css");
   const touched = [...Object.keys(files), "project/design-system.json", "baker.json", ...(compiled != null && (await exists(tokensCss)) ? ["project/tokens.css"] : [])];
+  // Only what is inside the system's own folder is changed (outsideAt): asked before anything is written, and again at the last look.
+  const places = [...touched, ...remove.map((n) => `project/components/${n}`), `.history/${stamp}`], refuseOutside = (at) => send(res, 409, `${outsideSaid(at)} Your changes are still here.`);
+  const refuseUnseen = (e) => send(res, 500, `${unreadWhy("this design system", "it wasn’t saved", e)} Your changes are still here.`); // a look that fails refuses, both times
+  try { const at = await anyOutside(dir, places); if (at) return refuseOutside(at); } catch (e) { return refuseUnseen(e); }
   const before = new Map();
   // One that is there and can't be read stops the save: taken for a new file, it was kept nowhere, and a put back removed it.
   for (const rel of new Set(touched)) {
@@ -7584,6 +7613,9 @@ async function saveSystemNow(req, res, body) {
     const now = await fs.readFile(path.join(dir, rel)).catch(() => null), had = before.get(rel);
     if (now === null ? had !== null : had === null || !now.equals(had)) { await fs.rm(history, { recursive: true, force: true }).catch(() => {}); return changedMeanwhile(rel); }
   }
+  let left;
+  try { left = await anyOutside(dir, places); } catch (e) { await fs.rm(history, { recursive: true, force: true }).catch(() => {}); return refuseUnseen(e); }
+  if (left) { if (!left.at.startsWith(".history")) await fs.rm(history, { recursive: true, force: true }).catch(() => {}); return refuseOutside(left); }
   // 2. Put in place, one rename each (same volume); the system is read again; the journal's removal is the commit.
   try {
     for (const name of moved) {
@@ -8539,21 +8571,27 @@ async function pulledSystem(req, res, origin) {
   // its place, through the rule its reader uses; what fails it is left out and said, and what is here stays. A kind the
   // artifact does not carry (published before 2026-12-19, or by another tool) stays here as it is, as before. Either way
   // what is in place is kept in the update's history and swapped back in with it (applyUpdate).
-  const carried = {}, carriedNotes = [], fromArt = path.join(staged, "project", "baker");
+  // A component's variants file the rule leaves out is left out alone: a good one here stays (keepVariants), said in the same note.
+  const carried = {}, carriedNotes = [], theirs = {}, fromArt = path.join(staged, "project", "baker");
   for (const c of CARRIED) {
     const offered = await c.present(fromArt), brought = offered ? await c.take(fromArt, { strict: true }) : null;
+    const left = offered && c.kind === "props" ? await c.left(fromArt, "artifact") : [];
+    let stay = false; // whether one here stays in place of one left out
     if (brought?.length) {
       carried[c.kind] = true;
       for (const rel of await c.paths(staged)) await fs.rm(path.join(staged, rel), { recursive: true, force: true }); // what was here (the top-level copy above)
       for (const [n, raw] of brought) { const to = path.join(staged, c.local(n)); await fs.mkdir(path.dirname(to), { recursive: true }); await fs.writeFile(to, c.place ? await c.place(n, raw, current) : raw, "utf8"); }
-      if (c.kind === "props") {
-        const out = (await fs.readdir(path.join(fromArt, PROPS.folder), { withFileTypes: true }).catch(() => [])).filter((e) => !e.name.startsWith(".")).length - brought.length;
-        if (out > 0) carriedNotes.push(`${out} of the artifact’s property ${out === 1 ? "schema isn’t" : "schemas aren’t"} one Claudesign can read, so ${out === 1 ? "it was" : "they were"} left out.`);
-      }
+      for (const [n, , raw] of left) { theirs[n] = hashOf(raw ?? ""); try { if (await keepVariants(n, current, staged)) stay = true; } catch (e) { logEvent("a design system's folder couldn't be read", { code: e?.code || null }); return fail(unreadWhy(systemFilesOf(id), "nothing was changed", e), 500); } }
     } else {
-      if (offered && (brought === null || c.kind === "props")) carriedNotes.push(`The artifact’s ${c.kind === "props" ? "property schemas" : "Claudesign settings and rules"} aren’t ones Claudesign can read, so the ones here were kept.`);
+      if (offered && brought === null) carriedNotes.push("The artifact’s Claudesign settings and rules aren’t ones Claudesign can read, so the ones here were kept.");
+      if (c.kind === "props") stay = (await c.take(current)).length > 0;
       if (c.kind === "props" && await exists(path.join(current, PROPS.folder))) await fs.cp(path.join(current, PROPS.folder), path.join(staged, PROPS.folder), { recursive: true, filter: (src) => !path.basename(src).startsWith(".") });
       // baker.json and its rules are files beside project/: the top-level copy above already holds this system's own.
+    }
+    if (offered && c.kind === "props") { // one note: those left out, a file among them that is no variants file (or past the number read), and what stays
+      const others = (await fs.readdir(path.join(fromArt, PROPS.folder)).catch(() => [])).filter((n) => !n.startsWith(".")).length - (brought?.length || 0) - left.length;
+      const out = left.length ? leftOutSaid(left, others) : others > 0 ? `The artifact keeps ${others === 1 ? "a file" : `${others} files`} beside its variants that Claudesign doesn’t read, so ${others === 1 ? "it was" : "they were"} left out.` : "";
+      if (out) carriedNotes.push(out + (stay ? " The ones here were kept." : ""));
     }
     for (const rel of await c.paths(fromArt)) await fs.rm(path.join(fromArt, rel), { recursive: true, force: true });
   }
@@ -8573,7 +8611,7 @@ async function pulledSystem(req, res, origin) {
   try {
     a = await hashesUnder(path.join(current, "project")); b = await hashesUnder(path.join(staged, "project"));
     for (const [dir, to] of [[current, a], [staged, b]]) Object.assign(to, await carriedHashes(dir));
-  } catch (e) { logEvent("a design system's folder couldn't be read", { code: e?.code || null }); return fail(unreadWhy(`the files of “${heldName(PROFILES[id]?.name || name)}”`, "nothing was changed", e), 500); }
+  } catch (e) { logEvent("a design system's folder couldn't be read", { code: e?.code || null }); return fail(unreadWhy(systemFilesOf(id, name), "nothing was changed", e), 500); }
   const summary = { version, from: { release: was.release || "", at: was.from?.lastChange?.at || "" }, to: { release: now.release || "", at: now.from?.lastChange?.at || "", by: shownBy(now.from?.lastChange?.by, req.who), note: text(now.from?.lastChange?.note, 400) },
     changed: Object.keys(b).filter((p) => p in a && a[p] !== b[p]).length, added: Object.keys(b).filter((p) => !(p in a)).length, removed: Object.keys(a).filter((p) => !(p in b)).length, skipped, notes: [...carriedNotes, ...(notes || [])].slice(0, 5) };
   // D11 said before Apply (F7): the components whose preview holds code, and the words, so the page can disable Apply update
@@ -8588,7 +8626,7 @@ async function pulledSystem(req, res, origin) {
   if (keptSaid) summary.notes = [keptSaid, ...summary.notes].slice(0, 5);
   Object.assign(summary, partsLeftOut(leftOutParts)); // the components past the limit Baker reads, said in notes too (folder.mjs); absent at none (W3)
   // MS-2: the account that fetched it, kept when the update is applied (the record's own when it cannot be told).
-  pendingUpdate.set(id, { dir: staged, summary, version, assets: placed, name, carried, account: (await accountNow()) || (await sourceAccount(id)) });
+  pendingUpdate.set(id, { dir: staged, summary, version, assets: placed, name, carried, theirs, account: (await accountNow()) || (await sourceAccount(id)) });
   await closeSyncWindow(pull.dir);
   // A system just made from an artifact has nothing of its own to keep: what was fetched is put in place at once.
   if ((await readJson(path.join(current, "source.json")))?.fresh === true) {
@@ -8612,14 +8650,19 @@ async function applyUpdateNow(id) {
   if (nameTakenBy(pending.name, id)) return { failed: true, taken: true };
   // A save that stopped part way is undone first: undone after, at the next start, it would put old bytes over this update (found fault,
   // 2026-12-27). Not undone, nothing is applied and the update still waits.
-  try { await recoverSystemSave(id); } catch (e) { logEvent("a system's save not put back", { code: e?.code || null }); return { failed: true, why: `The update wasn’t applied: an earlier save of this design system stopped part way, and Claudesign hasn’t been able to undo it yet. ${readReason(e)}` }; }
+  try { await recoverSystemSave(id); } catch (e) { logEvent("a system's save not put back", { code: e?.code || null }); return { failed: true, why: `The update wasn’t applied: an earlier save of this design system stopped part way, and Claudesign hasn’t been able to undo it yet. ${undoReason(e)}` }; }
   // Its link and what comes, read before anything moves: either not to be read once the update was in place answered “nothing was changed” (found
   // fault, 2026-12-27). Nothing is applied, and the update still waits.
   let source, comes;
   try { source = await systemSource(id); } catch (e) { return { failed: true, why: linkUnread(PROFILES[id].name, e, "the update wasn’t applied") }; }
+  // Asked before anything moves (outsideAt): what is here goes into its history, so that is inside the system too. A look that fails refuses.
+  const dir = path.join(PROFILE_DIR, id), stamp = new Date().toISOString().replace(/[-:.]/g, ""), history = path.join(dir, ".history", `${stamp}-update`);
+  try { const at = await anyOutside(dir, [`.history/${stamp}-update/project`]); if (at) return { failed: true, why: `The update wasn’t applied. ${outsideSaid(at)}` }; }
+  catch (e) { return { failed: true, why: unreadWhy("this design system", "the update wasn’t applied", e) }; }
+  // A variants file here that stays (the artifact's was left out) goes as it is now, not as it was when the update was fetched.
+  if (pending.carried?.props === true) try { for (const n of Object.keys(pending.theirs)) await keepVariants(n, dir, pending.dir); } catch (e) { return { failed: true, why: unreadWhy(systemFilesOf(id), "the update wasn’t applied", e) }; }
   try { comes = await publishFiles(id, pending.dir); } catch (e) { return { failed: true, why: unreadWhy("the update’s files", "it wasn’t applied", e?.readError || e) }; }
   pendingUpdate.delete(id);
-  const dir = path.join(PROFILE_DIR, id), stamp = new Date().toISOString().replace(/[-:.]/g, ""), history = path.join(dir, ".history", `${stamp}-update`);
   await fs.mkdir(history, { recursive: true });
   await fs.rename(path.join(dir, "project"), path.join(history, "project"));
   try { await fs.rename(path.join(pending.dir, "project"), path.join(dir, "project")); }
@@ -8642,6 +8685,7 @@ async function applyUpdateNow(id) {
   }
   // What the artifact holds: a kind it did not carry is not on it, so the next Publish sends it.
   const held = Object.fromEntries(Object.entries(comes).filter(([p]) => { const c = carriedOf(p); return !c || pending.carried?.[c.kind] === true; }));
+  for (const [n, hash] of Object.entries(pending.theirs)) if (`baker/props/${n}` in held) held[`baker/props/${n}`] = hash; // its own, not the one kept here: Publish offers that one
   if (source) await fs.writeFile(path.join(dir, "source.json"), JSON.stringify({ artifact: source.artifact, version: pending.version, pulledAt: new Date().toISOString(), ...(source.follows ? { follows: true } : {}), files: held, ...(accountOfRecord(pending.account) ? { account: pending.account } : {}) }, null, 2) + "\n", "utf8");
   await fs.writeFile(path.join(dir, ASSET_IDS), JSON.stringify(pending.assets || {}, null, 1) + "\n", "utf8");
   await fs.rm(pending.dir, { recursive: true, force: true });
@@ -8715,8 +8759,14 @@ const CARRIED = [
       for (const e of (await fs.readdir(path.join(dir, PROPS.folder), { withFileTypes: true }).catch(() => [])).sort((x, y) => (x.name < y.name ? -1 : 1))) {
         if (!e.isFile() || !PROPS.name.test(e.name) || out.length >= PROPS.max) continue;
         const raw = await readText(path.join(dir, PROPS.folder, e.name), Infinity);
-        if (PROPS.ok(raw) && textOk(raw)) out.push([e.name, raw]);
+        if (PROPS.ok(raw)) out.push([e.name, raw]);
       }
+      return out;
+    },
+    /** Each one that rule leaves out, by name: [its file, what is said of it, its text]. `from` as in variantsLeftOutSaid. */
+    async left(dir, from) {
+      const out = [];
+      for (const n of (await fs.readdir(path.join(dir, PROPS.folder)).catch(() => [])).filter((x) => PROPS.name.test(x)).sort()) { const raw = await readText(path.join(dir, PROPS.folder, n), Infinity), why = PROPS.why(raw); if (why !== null) out.push([n, PROPS.said(n, why, from), raw]); }
       return out;
     } },
   { kind: "baker", remote: "baker", local: (name) => name,
@@ -8760,6 +8810,21 @@ async function carriedUnfit(id) {
   for (const c of CARRIED) if ((await c.present(dir)) && (await c.take(dir)) === null) out.push(c.kind);
   return out;
 }
+/** The component variants a system keeps here, as a publish names them, the left-out ones too: one of these is never taken for deleted. */
+const variantsHere = async (id) => new Set(((await listThere(path.join(PROFILE_DIR, id, PROPS.folder))) || []).filter((n) => PROPS.name.test(n)).map((n) => `baker/props/${n}`));
+/** A system's own files, as a sentence names them. */
+const systemFilesOf = (id, name = id) => `the files of “${heldName(PROFILES[id]?.name || name)}”`;
+/** One of them, put with the update's as it is in `from` when it is a good one, else none there: whether it was. One that is there and
+ *  can't be read throws (readThere): it is never taken for none, which let the update put it away. */
+async function keepVariants(name, from, to) {
+  const at = path.join(to, PROPS.folder, name), raw = await readThere(path.join(from, PROPS.folder, name)), good = PROPS.ok(raw);
+  if (good) await fs.writeFile(at, raw, "utf8"); else await fs.rm(at, { force: true });
+  return good;
+}
+/** What is said of the ones left out (CARRIED's left): three by name, then how many more, with `others` left out for another reason. */
+const leftOutSaid = (left, others = 0) => { const more = Math.max(0, left.length - 3) + others; return left.slice(0, 3).map(([, said]) => said).join(" ") + (more > 0 ? ` ${more} more ${more === 1 ? "was" : "were"} left out too.` : ""); };
+/** The variants files kept here that the rule leaves out (CARRIED's left). */
+const variantsLeft = (id) => CARRIED.find((c) => c.kind === "props").left(path.join(PROFILE_DIR, id));
 /** What each carried kind says in words, for what was not carried. */
 const CARRIED_WORDS = { props: "its property schemas", baker: "its Claudesign settings and rules" };
 /** The files of a design system that a publish may send, as path under project/ → hash: its own (none under a carried folder's
@@ -8776,9 +8841,11 @@ async function publishPlan(id) {
   const refused = record && isObj(record.notCarried) ? record.notCarried : {}, unfit = await carriedUnfit(id);
   const now = await publishFiles(id), all = await hashesUnder(path.join(PROFILE_DIR, id, "project"));
   const changed = Object.keys(now).filter((p) => (!held || held[p] !== now[p]) && !(carriedOf(p) && refused[p] === now[p])).sort();
-  // A kind kept here that is not fit to send (carriedUnfit) is neither sent nor removed: the artifact keeps the copy it has.
-  const removed = held ? Object.keys(held).filter((p) => typeof p === "string" && publishable(p) && SYSTEM_FILE.test("project/" + p) && !(p in now) && !unfit.includes(carriedOf(p)?.kind)).sort() : [];
-  return { now, changed, removed, held, left: Object.keys(all).filter((p) => p.startsWith("assets/") && !publishable(p)).length };
+  // What is kept here and not fit to send (a kind, carriedUnfit; one component's variants, by its file) is neither sent nor removed: the
+  // artifact keeps the copy it has, and the record keeps it too (stay).
+  const here = await variantsHere(id), gone = held ? Object.keys(held).filter((p) => typeof p === "string" && publishable(p) && SYSTEM_FILE.test("project/" + p) && !(p in now)).sort() : [];
+  const stays = (p) => unfit.includes(carriedOf(p)?.kind) || here.has(p), removed = gone.filter((p) => !stays(p)), stay = Object.fromEntries(gone.filter(stays).map((p) => [p, held[p]]));
+  return { now, changed, removed, stay, held, left: Object.keys(all).filter((p) => p.startsWith("assets/") && !publishable(p)).length };
 }
 // ── A large design system is published in parts (2026-12-07) ──
 // One Claude Code session reads every file it sends, whole, before it publishes them (the Artifact tool's rule), and what
@@ -8995,7 +9062,7 @@ async function publishSystem(req, res, origin) {
   const partial = await publishPartial(id, source, true), sent = partial ? Object.fromEntries(Object.entries(partial.sent).filter(([f, h]) => plan.now[f] === h)) : {};
   const changed = partial ? plan.changed.filter((f) => !Object.hasOwn(sent, f)) : plan.changed;
   const removed = partial ? [...new Set([...plan.removed, ...Object.keys(partial.sent).filter((f) => !Object.hasOwn(plan.now, f))])].sort() : plan.removed;
-  if (source && !partial && !plan.changed.length && !plan.removed.length) { const unfit = await carriedUnfit(id); return send(res, 409, unfit.length ? `Nothing to publish: ${unfit.map((k) => CARRIED_WORDS[k]).join(" and ")} aren’t sent while Claudesign couldn’t read them back as they are, or they hold code.` : "Nothing to publish: the artifact has what Claudesign has"); }
+  if (source && !partial && !plan.changed.length && !plan.removed.length) { const unfit = await carriedUnfit(id), left = leftOutSaid(await variantsLeft(id)); return send(res, 409, unfit.length ? `Nothing to publish: ${unfit.map((k) => CARRIED_WORDS[k]).join(" and ")} aren’t sent while Claudesign couldn’t read them back as they are, or they hold code.${left ? ` ${left}` : ""}` : left ? `Nothing to publish. ${left}` : "Nothing to publish: the artifact has what Claudesign has"); }
   const dir = path.join(ARTIFACT_DIR(), PUBLISH_DIR), out = path.join(dir, "out"), first = !(await exists(path.join(ARTIFACT_DIR(), PUBLISH_TRUSTED)));
   await fs.rm(dir, { recursive: true, force: true });
   await fs.mkdir(path.join(out, "project"), { recursive: true });
@@ -9023,7 +9090,7 @@ async function publishSystem(req, res, origin) {
   const word = (p) => (/^[A-Za-z0-9_\/.@:+-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
   const tool = `${word(process.execPath)} ${word(path.join(HERE, "artifact.mjs"))}`;
   const parts = await publishParts(out, copied, removed, { ...(plan.held || {}), ...(partial ? partial.sent : {}) });
-  pendingPublish = { id, dir, mode, now: plan.now, held: plan.held, force: body.force, title, lastChange, label: `Claudesign · ${lastChange.release || lastChange.note}`.slice(0, 60), parts, at: 0,
+  pendingPublish = { id, dir, mode, now: plan.now, held: plan.held, stay: plan.stay, force: body.force, title, lastChange, label: `Claudesign · ${lastChange.release || lastChange.note}`.slice(0, 60), parts, at: 0,
     artifact: partial ? partial.artifact : mode === "update" ? source.artifact : "", version: partial ? partial.version : "", base: mode === "update" ? source.version : "", sent,
     kept: !!partial, stopped: !!partial?.stopped, since: new Date().toISOString(), ready: `${tool} ds-ready ${id}`, done: `${tool} ds-published ${id}`, step: `${tool} ds-part ${id}`, show: `${tool} ds-show ${id}`, go: false };
   await writePublishPart(pendingPublish, origin);
@@ -9122,19 +9189,20 @@ async function publishedSystem(req, res, origin) {
   // artifact has it (the version it held before, or nothing), and as refused at this content, so the next Publish does not
   // send it again until it changes; it is said once (F6).
   // One refused before and not offered since (publishPlan) stays so while it is unchanged.
-  const left = body.without === "baker" ? [...(p.parts[p.at].optional || [])] : [], files = { ...p.now }, notCarried = {}, before = (await readJson(path.join(PROFILE_DIR, id, "source.json")))?.notCarried;
+  const left = body.without === "baker" ? [...(p.parts[p.at].optional || [])] : [], files = { ...p.now, ...p.stay }, notCarried = {}, before = (await readJson(path.join(PROFILE_DIR, id, "source.json")))?.notCarried;
   const sentNow = new Set(p.parts.flatMap((part) => [...part.files, ...(part.optional || [])]));
   for (const [f, h] of Object.entries(isObj(before) ? before : {})) if (carriedOf(f) && p.now[f] === h && !sentNow.has(f)) left.push(f);
   for (const f of left) { if (p.held && typeof p.held[f] === "string") files[f] = p.held[f]; else delete files[f]; notCarried[f] = p.now[f]; }
   // Said once, in the words of what it was: what the artifact refused now, and what is kept beside the system but was not sent
   // because it does not pass the rule a read of it would use (code in it, a setting Baker can't read).
   const refusedNow = body.without === "baker" ? p.parts[p.at].optional || [] : [], unfit = await carriedUnfit(id);
-  for (const [f, h] of Object.entries(p.held || {})) if (unfit.includes(carriedOf(f)?.kind) && !(f in p.now)) files[f] = h; // the artifact's copy, kept
   const kinds = (list) => { const by = {}; for (const f of list) { const c = carriedOf(f); if (c) by[c.kind] = (by[c.kind] || 0) + 1; } return Object.entries(by).map(([k, n]) => (k === "props" ? `its property ${n === 1 ? "schema" : "schemas"}` : CARRIED_WORDS[k])); };
   const and = (words) => (words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words.at(-1)}` : words[0] || "");
   const said = [];
   if (refusedNow.length) said.push(`Published, except ${and(kinds(refusedNow))}: the artifact didn’t take ${refusedNow.length === 1 ? "it, so it stays" : "them, so they stay"} only in Claudesign. Publish doesn’t send ${refusedNow.length === 1 ? "it" : "them"} again until ${refusedNow.length === 1 ? "it changes" : "they change"}.`);
   if (unfit.length) said.push(`${refusedNow.length ? "And" : "Published, but"} ${and(unfit.map((k) => CARRIED_WORDS[k]))} weren’t sent: Claudesign couldn’t read them back as they are, or they hold code.`);
+  const leftHere = leftOutSaid(await variantsLeft(id)); // a component's variants the rule leaves out, each by its name
+  if (leftHere) said.push(`${said.length ? "" : "Published, but "}${leftHere}`);
   await fs.writeFile(path.join(PROFILE_DIR, id, "source.json"), JSON.stringify({ artifact: p.mode === "update" ? source.artifact : url, version, ...(source?.pulledAt ? { pulledAt: source.pulledAt } : {}), publishedAt: new Date().toISOString(), files, ...(left.length ? { notCarried } : {}), ...(account ? { account } : {}) }, null, 2) + "\n", "utf8");
   await fs.rm(path.join(PROFILE_DIR, id, PUBLISHING), { force: true });
   publishSaid.delete(id);

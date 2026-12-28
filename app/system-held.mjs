@@ -4,7 +4,7 @@
 // screen's markup is. Baker's own attributes (data-bk-*) are never a system's: a main that has them can't be taken into a file
 // (instance-fill.mjs, unusable), so a preview carrying them is refused too. An author's own ids (data-layer) are left alone (D4).
 // Pure: reads the text it is given, writes nothing.
-import { heldByText } from "./strip-code.mjs";
+import { heldByText, plainName, valueRuns } from "./strip-code.mjs";
 
 /** A component's preview, by its path in a system's folder: its name, or null. */
 const PREVIEW = /^project\/components\/([A-Za-z][A-Za-z0-9]{0,39})\/preview\.html$/;
@@ -29,6 +29,42 @@ export function heldPages(files) {
   const entries = files && typeof files === "object" && !Array.isArray(files) ? Object.entries(files) : [];
   return [...new Set(entries.filter(([rel, text]) => typeof rel === "string" && rel.startsWith("project/") && /\.html$/i.test(rel) && !PREVIEW.test(rel)
     && typeof text === "string" && heldByText(text)).map(([rel]) => rel.slice("project/".length)))].sort();
+}
+
+// A component's variants file (props/<Component>.props.json; the format: renderer/src/props/engine.mjs) puts markup, attributes and
+// words on a screen, so it is read by the rule its preview is: what it makes or swaps in (make, html) as a preview's markup, each
+// attribute it sets (attrs) by the code rule for one attribute, and the attribute it keeps the words in (stash) by its name: a
+// data-… one, aria-label, title or label, and of Baker's own only data-bk-label. Found wherever they stand, so a key Baker doesn't know hides nothing; a note, a
+// name or a source is only words, and is not asked about.
+const OWN = /^data-(?:bk-|layer$)/i, WORDS_IN = /^(?:data-.|(?:aria-label|title|label)$)/i;
+/** Why the variants file `file` (its JSON, read) is left out: "code", "marks" (Baker's own attributes), "place" (where it keeps the
+ *  words), "unread" (a value that is no words, or a name no attribute can have); null when nothing is wrong with it. Pure; it never throws. */
+export function variantsWhy(file) {
+  const words = (v) => { try { return String(v); } catch { return null; } }, todo = [file]; // as the page writes a value that isn't text
+  while (todo.length) {
+    const o = todo.pop();
+    if (!o || typeof o !== "object") continue;
+    for (const k of ["make", "html"]) {
+      if (o[k] == null) continue;
+      const html = words(o[k]);
+      if (html === null) return "unread";
+      if (heldByText(`<div>${html}</div>`)) return "code";
+      if (/[\s/"']data-bk-/i.test(html)) return "marks";
+    }
+    for (const [k, v] of Object.entries(o.attrs ?? {})) {
+      const value = words(v);
+      if (value === null || !plainName(k)) return "unread";
+      if (valueRuns(k, value)) return "code";
+      if (/^data-bk-/i.test(k)) return "marks";
+    }
+    if (o.stash && o.stash !== "data-bk-label") {
+      const name = words(o.stash);
+      if (OWN.test(name)) return "marks";
+      if (!WORDS_IN.test(name) || !plainName(name)) return "place";
+    }
+    for (const v of Object.values(o)) if (v && typeof v === "object") todo.push(v);
+  }
+  return null;
 }
 
 /** A name inside a refusal: no markup, no control character, curly quotes only (W1, W4), at most 60 characters. */
@@ -92,3 +128,8 @@ export function markedComponentsSaid(names) {
   if (list.length === 2) return `“${list[0]}” and “${list[1]}” hold Claudesign’s own editing marks, which a design system can’t keep.`;
   return `“${list[0]}” and ${list.length - 1} more components hold Claudesign’s own editing marks, which a design system can’t keep.`;
 }
+
+/** What is said of a component whose variants file is left out, by variantsWhy's reason ("unread" for one that can't be read at all); `from`
+ *  "artifact" for the artifact's own, on a read-back. */
+const LEFT_WHY = { code: "holds code that would run in a screen", marks: "holds Claudesign’s own editing marks, which a design system can’t keep", place: "keeps the component’s words in a place Claudesign doesn’t allow", unread: "can’t be read" };
+export const variantsLeftOutSaid = (name, why, from) => `“${said(name)}”’s variants ${from === "artifact" ? "on the artifact " : ""}were left out: the file that lists them ${LEFT_WHY[why] || LEFT_WHY.unread}.`;

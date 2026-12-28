@@ -21,6 +21,7 @@ import { quietReference } from "../strip-code.mjs"; // what a model reads of the
 import path from "node:path";
 import { readTokens, tokenNames } from "./tokens.mjs";
 import { svgHolds } from "../svg-read.mjs";
+import { variantsWhy, variantsLeftOutSaid } from "../system-held.mjs"; // what a component’s variants file may hold
 import { readThere, listThere } from "../file-lists.mjs"; // only ENOENT is none: a file or a folder that is there and can't be read throws
 
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -108,10 +109,13 @@ export function bakerOf(raw) {
 export const RULES = Object.freeze({ name: /^[A-Za-z0-9_][A-Za-z0-9._-]*\.(md|txt)$/, max: LIMITS.doc });
 /** A system's property schemas (props/<Component>.props.json beside project/): the one rule for what is one, read here and by
  *  a publish to the system's artifact and its read-back (dev-server.mjs, CARRIED): its folder, a file's name, how many are
- *  taken (the first, by name), and whether a file's text is one (JSON with a nodes list, within the size cap). */
+ *  taken (the first, by name), why a file's text is left out (JSON with a nodes list, within the size cap, that holds nothing its
+ *  preview couldn't: variantsWhy, system-held.mjs; null when it is one), and what is said of one left out. */
 export const PROPS = Object.freeze({
   folder: "props", name: /^[A-Za-z][A-Za-z0-9]{0,59}\.props\.json$/, max: LIMITS.components,
-  ok(raw) { if (typeof raw !== "string" || raw.length > LIMITS.json) return false; try { const j = JSON.parse(raw); return !!j && Array.isArray(j.nodes); } catch { return false; } },
+  why(raw) { if (typeof raw !== "string" || raw.length > LIMITS.json) return "unread"; let j; try { j = JSON.parse(raw); } catch { return "unread"; } return j && Array.isArray(j.nodes) ? variantsWhy(j) : "unread"; },
+  ok: (raw) => PROPS.why(raw) === null,
+  said: (file, why, from) => variantsLeftOutSaid(file.replace(/\.props\.json$/, ""), why, from),
 });
 
 /** Read one design-system folder: { profile, notes }, or an Error saying what is wrong with it. Also used to check a folder before it is taken in. */
@@ -274,11 +278,12 @@ ${scripts.map((f) => `<script src="${base}${f}"></script>`).join("\n")}
   // Property schemas for the inspector (props/<Component>.props.json beside project/): what a component's variants,
   // states and texts are, as the system's own authors wrote them down. Baker derives none; a system without them
   // gets the generic properties only. A schema is data: read as JSON, served as JSON, never run.
-  const schemaNames = [];
+  const schemaNames = [], variantsLeftOut = {}; // variantsLeftOut: component → what is said of it (the page's: a model is told nothing of it, M6)
   for (const e of ((await listThere(path.join(dir, PROPS.folder), { withFileTypes: true })) || []).sort((x, y) => (x.name < y.name ? -1 : 1))) {
     if (!e.isFile() || !PROPS.name.test(e.name) || schemaNames.length >= PROPS.max) continue;
     const raw = await fs.readFile(path.join(dir, PROPS.folder, e.name), "utf8").catch(() => null);
-    if (PROPS.ok(raw)) schemaNames.push(e.name); else notes.push(`props/${e.name} is not a property schema; left out`);
+    const why = PROPS.why(raw);
+    if (why === null) schemaNames.push(e.name); else notes.push(variantsLeftOut[e.name.replace(/\.props\.json$/, "")] = PROPS.said(e.name, why));
   }
   const schemaBase = `/profiles/${id}/props/`;
   // A font's keyed address, and a served stylesheet with each url(…) that names one of the system's fonts put there: tokens.json's
@@ -293,7 +298,7 @@ ${scripts.map((f) => `<script src="${base}${f}"></script>`).join("\n")}
 
   return {
     profile: {
-      id, name,
+      id, name, variantsLeftOut,
       client: {
         devices, themes,
         layers: baker.layerPrefix ? { classPrefix: baker.layerPrefix } : { all: true },
@@ -317,7 +322,7 @@ ${scripts.map((f) => `<script src="${base}${f}"></script>`).join("\n")}
       fontAddresses: () => Object.fromEntries([...fonts].map((rel) => [rel, `${keyed}${rel}`])),
       async resolve(pathname) {
         if (pathname.startsWith("/_blob/")) return blob(pathname.slice(7));
-        if (pathname.startsWith(schemaBase)) { const n = pathname.slice(schemaBase.length); return schemaNames.includes(n) ? { body: await fs.readFile(path.join(dir, "props", n), "utf8"), type: types[".json"] } : null; }
+        if (pathname.startsWith(schemaBase)) { const n = pathname.slice(schemaBase.length); if (!schemaNames.includes(n)) return null; const raw = await fs.readFile(path.join(dir, "props", n), "utf8"); return { body: PROPS.ok(raw) ? raw : '{"nodes":[]}', type: types[".json"] }; } // one changed since it was read: no variants until it is read again
         if (!pathname.startsWith(base)) return null;
         const rel = pathname.slice(base.length);
         if (rel === "tokens.css") return { body: clean(tokensCss), type: types[".css"] };
